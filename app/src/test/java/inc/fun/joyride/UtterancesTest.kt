@@ -41,6 +41,13 @@ class UtterancesTest {
 
     @Test fun quietSpeechIsHeard() = assertEquals(1, cut(silence(20), speech(.01), silence(40)).size)
 
+    @Test fun speechThatGoesOnForLongIsNotLost() {
+        for (shift in 0 until 5) {
+            val found = cut(silence(20), sound(700) { if ((it + shift) % 5 < 3) .1 else .005 }, silence(40))
+            assertTrue("${found.map { it.size }}", found.sumOf { it.size } >= 700 * Utterances.FRAME)
+        }
+    }
+
     @Test fun steadyHumThatBeginsLaterIsNoUtterance() = assertEquals(0, cut(silence(20), sound(700) { .02 }).size)
 
     @Test fun aClickIsNoUtterance() = assertEquals(0, cut(silence(20), sound(2) { .3 }, silence(60)).size)

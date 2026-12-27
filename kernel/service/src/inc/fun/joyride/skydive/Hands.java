@@ -84,6 +84,8 @@ final class Hands implements AutoCloseable {
     private Look seen;
     private int[] thumb;
     private volatile boolean stopped = true;
+    /** Counts what was said, so that the end of one message does not take away the next. Main thread only. */
+    private int told;
     private JSONObject ms;
 
     private static class Refused extends Exception {
@@ -223,8 +225,9 @@ final class Hands implements AutoCloseable {
             SkydiveOverlays own = overlays;
             own.targetChanged(false);
             own.announce(text);
+            int mine = ++told;
             main.postDelayed(() -> {
-                if (overlays != own) return;
+                if (overlays != own || told != mine) return;
                 if (stay) rest(); else closeOverlays();
             }, MESSAGE_MS + 200);
         });

@@ -66,7 +66,7 @@ object Ride {
         scope.launch {
             withContext(Dispatchers.IO) { ax.hands.ask(JSONObject().put("op", "greet")) }
             // Stopped while the greeting was on its way.
-            if (!voice) ax.hands.stop()
+            if (!active) ax.hands.stop()
         }
         waitForWords()
         return true
@@ -104,12 +104,10 @@ object Ride {
             }
             newest = mine
             waitForWords()
-            job?.let {
-                if (it.isActive) ax.hands.stop()
-                it.cancelAndJoin()
-            }
-            // Another sentence or the user's stop came while the old request ended.
-            if (mine == newest) job = scope.launch { carryOut(ax, text) }
+            if (job?.isActive == true) ax.hands.stop()
+            // Not waited for: it may still be asking the model, but touches nothing any more.
+            job?.cancel()
+            job = scope.launch { carryOut(ax, text) }
         }
     }
 
@@ -123,8 +121,9 @@ object Ride {
                 val server = ModelServer(ax)
                 val ways = Ways(File(ax.noBackupFilesDir, "ways.jsonl"), "${Build.MODEL} / Android ${Build.VERSION.SDK_INT}")
                 // Durations and kinds of steps only: requests, screens and answers stay out of the log.
-                // A stopped request may still wait for the model: it must not go on inside the next one.
-                Agent({ order -> ensureActive(); ax.hands.ask(order) }, server::ask, ways) { Log.i(TAG, it) }.run(request)
+                // A stopped request may still wait for the model or the phone: it must not go on inside the next one.
+                Agent({ order -> synchronized(ax.hands) { ensureActive(); ax.hands.ask(order) } },
+                    { messages, think -> ensureActive(); server.ask(messages, think) }, ways) { Log.i(TAG, it) }.run(request)
             }
         } catch (e: CancellationException) {
             throw e
@@ -134,6 +133,7 @@ object Ride {
             Log.w(TAG, "Request failed", e)
             "Something went wrong, so I stopped."
         }
+        currentCoroutineContext().ensureActive()
         outcome = if (message == null) "done" else "said: $message"
         tell(ax, message)
         Log.i(TAG, "finished ${if (message == null) "silently" else "with a message"} in ${SystemClock.elapsedRealtime() - began} ms")

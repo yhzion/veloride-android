@@ -51,8 +51,9 @@ internal class Utterances {
             quietSum += level
         }
         if (quiet < END && taken.size < LONGEST) return null
-        // A hum ends only because the room has got used to it: its end is as loud as the rest.
-        val speech = loud >= FEWEST && quiet > 0 && loudSum / loud >= 2 * quietSum / quiet
+        // A hum ends only because the room has got used to it: its end is as loud as the rest. Long before the
+        // longest utterance, so whoever is loud then is still speaking.
+        val speech = loud >= FEWEST && (quiet == 0 || loudSum / loud >= 2 * quietSum / quiet)
         val all = if (speech) ShortArray(taken.size * FRAME).also { all ->
             taken.forEachIndexed { i, part -> part.copyInto(all, i * FRAME) }
         } else null

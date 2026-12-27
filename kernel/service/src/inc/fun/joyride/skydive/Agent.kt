@@ -141,7 +141,8 @@ private fun shown(view: JSONObject) = view.list("elements").filter { it.getStrin
 /** The first longer number in [text] that [view] does not show: a model in a hurry fills in what it believes. */
 internal fun unseen(text: String, view: JSONObject): String? {
     val there = view.list("elements").joinToString(" ") { it.getString("label") + " " + it.getString("state") } + " " + view.words("texts").joinToString(" ")
-    return numbers.findAll(text).map { it.value }.firstOrNull { it !in there }
+    // 8:05 on the screen is 08:05 in many an answer.
+    return numbers.findAll(text).map { it.value }.firstOrNull { it.trimStart('0') !in there }
 }
 
 /** What a last step brought about, by which it is known again; values that run or are computed do not count. */
@@ -153,10 +154,11 @@ private fun same(a: JSONObject, b: JSONObject) = a.getString("package") == b.get
     a.getJSONArray("elements").toString() == b.getJSONArray("elements").toString() && a.getJSONArray("texts").toString() == b.getJSONArray("texts").toString()
 
 private const val NOTHING = "nothing visible changed"
+private const val REPAINTED = "done, the picture changed"
 
 internal fun difference(before: JSONObject, after: JSONObject): String {
     if (before.getString("package") != after.getString("package")) return "done, now in ${after.getString("app")}"
-    if (same(before, after)) return if (after.optBoolean("repainted")) "done, the picture changed" else NOTHING
+    if (same(before, after)) return if (after.optBoolean("repainted")) REPAINTED else NOTHING
     fun quote(words: List<String>) = words.take(5).joinToString { "\"${it.take(30)}\"" }
     val old = shown(before)
     val new = shown(after)
@@ -237,6 +239,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
 
     /** What to tell the owner, or null when the request was simply carried out. */
     fun run(request: String): String? {
+        val until = System.nanoTime() + LIMIT_MS * 1_000_000
         val detail = looks.containsMatchIn(request)
         val steps = mutableListOf<String>()
         var path: MutableList<JSONObject>? = mutableListOf()
@@ -266,7 +269,6 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         }
         val apps = hands(JSONObject().put("op", "apps")).words("apps")
 
-        val until = System.nanoTime() + LIMIT_MS * 1_000_000
         val places = linkedSetOf<String>()
         val tried = mutableMapOf<String, Int>()
         var think = 0
@@ -295,13 +297,14 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 }
                 if (!settles(request, said)) {
                     timing("model $thought ms, not found here")
-                    if (++lost == MOST_LOST) return said
+                    if (++lost == MOST_LOST) return if (places.isEmpty()) said else nowhere(places, false)
                     steps += "FAILED: \"$said\" is not what he asked for. It is somewhere else: go back and try the next likely place where you have not been, or use a search field"
                     think = THOUGHTFUL
                     astray = true
                     if (replayed.isNotEmpty()) {
                         replayed = emptyList()
-                        misfit = way?.request
+                        // Whatever comes of the search, this way does not lead there.
+                        way?.let { ways.forget(it.request) }
                     }
                     return@repeat
                 }
@@ -349,8 +352,9 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             if (did.isNotEmpty()) {
                 acted = true
                 ownHand = false
-                if (once != null) tried.merge(once, 1, Int::plus)
                 val change = difference(view, after)
+                // The next photo is another place, although all the words around it are the same.
+                if (once != null && change != REPAINTED) tried.merge(once, 1, Int::plus)
                 val kept = did.map { durable(it.order, view) }
                 if (change == NOTHING || after.has("refused") || null in kept) path = null
                 else for (step in kept.filterNotNull()) {

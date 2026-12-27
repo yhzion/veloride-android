@@ -187,6 +187,7 @@ class AgentTest {
 
     @Test fun numberThatIsNotOnTheScreenIsNotBelieved() {
         assertEquals("17", unseen("안드로이드 17이에요.", view("item|안드로이드|")))
+        assertNull(unseen("08:05이에요.", view("item|8:05|")))
         val said = Agent(settings(), model("open 설정", "say 안드로이드 16이에요.", "tap \"휴대전화 정보\"", "say 17이에요."), Ways(folder.newFile(), "a")).run("버전이 뭐야?")
         assertEquals("17이에요.", said)
     }
@@ -202,6 +203,24 @@ class AgentTest {
             val screen = messages.getJSONObject(messages.length() - 1).get("content").toString().substringAfter("Elements:").substringBefore("Steps already")
             if ("마우스" in screen) "back" else if ("일반" in screen) "tap \"일반\"" else "open 설정"
         }, ways).run("버전이 뭐야?"))
+    }
+
+    @Test fun failedSearchTellsWhereItWasAndForgetsTheWay() {
+        val ways = Ways(folder.newFile(), "a")
+        ways.learn("버전이 뭐야?", listOf(JSONObject().put("do", "open").put("name", "설정"), JSONObject().put("do", "tap").put("label", "일반")), emptyList(), answer = true)
+        val said = Agent(settings(), model("say 이 화면에 없어요.", "open 설정", "tap \"휴대전화 정보\"", "say 화면에 없어요.", "say 화면에 없어요.", "say 화면에 없어요.", "say 화면에 없어요."), ways).run("버전이 뭐야?")
+        assertEquals("여러 곳을 찾아봤지만 못 찾았어요. 찾아본 곳: 설정, 휴대전화 정보", said)
+        assertNull(ways.exact("버전이 뭐야?"))
+    }
+
+    @Test fun theSameButtonMayLeadToOnePictureAfterAnother() {
+        var pressed = 0
+        assertNull(Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> view("button|다음|", app = "사진", repainted = true).put("did", 1).also { pressed++ }
+            else -> view("button|다음|", app = "사진")
+        } }, model("tap \"다음\"", "tap \"다음\"", "tap \"다음\"", "tap \"다음\"", "tap \"다음\"", "done"), Ways(folder.newFile(), "a")).run("다섯 장 넘겨 줘"))
+        assertEquals(5, pressed)
     }
 
     /** A phone on which [refused] comes of pressing 최근 통화, and anything else leads to another screen. */
