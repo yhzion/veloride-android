@@ -29,6 +29,7 @@ import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction;
 import android.view.accessibility.AccessibilityWindowInfo;
+import android.widget.Toast;
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -84,7 +85,7 @@ final class Hands implements AutoCloseable {
     private Look seen;
     private int[] thumb;
     private volatile boolean stopped = true;
-    /** Counts what was said, so that the end of one message does not take away the next. Main thread only. */
+    /** Counts what was said and begun since, so that the end of one message closes nothing newer. Main thread only. */
     private int told;
     private JSONObject ms;
 
@@ -140,10 +141,29 @@ final class Hands implements AutoCloseable {
     }
 
     /** Nothing is touched any more from now on, also not by a batch that is under way. */
-    void stop() {
+    void halt() {
         stopped = true;
         synchronized (changed) { changed.notifyAll(); }
+    }
+
+    /** The end of the session: the cursor goes too. */
+    void stop() {
+        halt();
         main.post(this::closeOverlays);
+    }
+
+    /**
+     * The end of the session in {@code message}: nothing is touched any more, the cursor goes, and the words stay
+     * for five seconds where a message was. Main thread only.
+     */
+    void over(String message) {
+        halt();
+        SkydiveOverlays own = overlays;
+        overlays = null;
+        boolean pill = false;
+        try { pill = own != null && own.showEndPill(message); }
+        catch (RuntimeException e) { Log.w(TAG, "could not show the end message", e); }
+        if (!pill) Toast.makeText(ax, message, Toast.LENGTH_LONG).show();
     }
 
     @Override public void close() {
@@ -169,16 +189,17 @@ final class Hands implements AutoCloseable {
                         look(out, in);
                     }
                     case "start" -> {
-                        begin(false);
+                        begin();
                         leave();
                         if (in.optBoolean("look", true)) look(out, in);
                     }
                     case "greet" -> {
-                        begin(true);
+                        greet();
                         leave();
                     }
+                    case "ready" -> main.post(() -> { if (overlays != null) overlays.ready(); });
                     case "say" -> say(in.getString("text"), in.optBoolean("stay"));
-                    case "end" -> main.post(in.optBoolean("stay") ? this::rest : this::closeOverlays);
+                    case "end" -> { if (!in.optBoolean("stay")) main.post(this::closeOverlays); }
                     default -> throw new Refused("unknown op");
                 }
             } catch (Refused | JSONException e) {
@@ -194,41 +215,44 @@ final class Hands implements AutoCloseable {
         }
     }
 
-    /**
-     * A new request, or a [greeting] before the first one: Joyride's cursor appears, and what an earlier
-     * one said is gone before the first picture.
-     */
-    private void begin(boolean greeting) {
+    /** A new request: Joyride's cursor appears, or stays where it is, and what an earlier one said is gone before the first picture. */
+    private void begin() {
         pressedOnce = false;
         stopped = false;
         thumb = null;
         CompletableFuture<Boolean> ready = new CompletableFuture<>();
         main.post(() -> {
-            boolean before = overlays != null;
-            closeOverlays();
-            overlays = new SkydiveOverlays(ax, MESSAGE_MS);
-            overlays.connected(greeting);
-            overlays.targetChanged(true);
-            ready.complete(before);
+            if (overlays == null) overlays = new SkydiveOverlays(ax, MESSAGE_MS);
+            told++;
+            ready.complete(overlays.begin());
         });
+        // A message that was up is still in the picture until the next frames are drawn.
         if (ready.join()) SystemClock.sleep(50);
     }
 
-    /** The cursor waits for the next request. */
-    private void rest() {
-        if (overlays != null) overlays.targetChanged(true);
+    /** A voice session opens: Joyride's cursor comes up with "Connecting..." and waits for a "ready" op. */
+    private void greet() {
+        pressedOnce = false;
+        stopped = false;
+        thumb = null;
+        CompletableFuture<Void> shown = new CompletableFuture<>();
+        main.post(() -> {
+            told++;
+            if (overlays == null) overlays = new SkydiveOverlays(ax, MESSAGE_MS); else overlays.connect();
+            shown.complete(null);
+        });
+        shown.join();
     }
 
     private void say(String text, boolean stay) {
         main.post(() -> {
             if (overlays == null) return;
             SkydiveOverlays own = overlays;
-            own.targetChanged(false);
             own.announce(text);
             int mine = ++told;
+            if (stay) return;
             main.postDelayed(() -> {
-                if (overlays != own || told != mine) return;
-                if (stay) rest(); else closeOverlays();
+                if (overlays == own && told == mine) closeOverlays();
             }, MESSAGE_MS + 200);
         });
     }

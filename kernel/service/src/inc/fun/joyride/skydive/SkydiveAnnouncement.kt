@@ -11,10 +11,8 @@ import android.text.style.CharacterStyle
 import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.animation.LinearInterpolator
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import inc.`fun`.joyride.R
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -70,13 +68,7 @@ internal class SkydiveAnnouncement(context: Context, private val durationMs: Lon
         gravity = Gravity.CENTER_VERTICAL
         background = bubble
         words.setLineSpacing(bubble.lineGap.toFloat(), 1f)
-        if (!besideCursor) addView(ImageView(context).apply {
-            setImageResource(R.drawable.cursor)
-            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, dp(24), dp(24))
-        addView(words, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
-            if (!besideCursor) marginStart = dp(8)
-        })
+        addView(words, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {

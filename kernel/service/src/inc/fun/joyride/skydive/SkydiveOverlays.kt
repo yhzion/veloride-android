@@ -1,6 +1,9 @@
 package inc.`fun`.joyride.skydive
 
+import android.app.KeyguardManager
 import android.graphics.*
+import android.graphics.drawable.GradientDrawable
+import android.os.PowerManager
 import android.view.*
 import android.view.WindowManager.LayoutParams.*
 import android.widget.*
@@ -30,16 +33,37 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         addView(banner, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
             .apply { setMargins(dp(16), topInset + dp(8), dp(16), dp(48)) })
     }
+    /** Joy says "Connecting..." until [ready] or [begin]. */
+    private var connecting = true
     init {
+        ax.dismissEndAlert()
         pointer.connecting()
         wm.addView(layer, layout(MATCH_PARENT, MATCH_PARENT, FLAG_NOT_TOUCHABLE or FLAG_KEEP_SCREEN_ON))
     }
 
-    fun connected(voice: Boolean) {
-        if (voice) pointer.greet() else pointer.finishConnecting()
+    /** The connection is there: the greeting takes the place of "Connecting..." for a moment. Nothing once a request has begun. */
+    fun ready() {
+        if (!connecting) return
+        connecting = false
+        targetChanged(true)
+        pointer.greet()
     }
 
-    fun dismissGreeting() = pointer.dismissGreeting()
+    /** A voice session opens while Joy is still there with the answer to an earlier request. */
+    fun connect() {
+        connecting = true
+        targetChanged(true)
+        pointer.connecting()
+    }
+
+    /** A request begins: the greeting and what was said are gone. Joy stays where it is. Whether a message was up. */
+    fun begin(): Boolean {
+        val said = banner.visibility == View.VISIBLE
+        connecting = false
+        targetChanged(true)
+        pointer.finishConnecting()
+        return said
+    }
 
     fun announce(value: String) = banner.show(value).also { if (it) pointer.dismissGreeting() }
 
@@ -61,6 +85,36 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         ink.clear()
         pointer.targetChanged(available)
         banner.dismiss()
+    }
+
+    /** The cursor goes and [message] stands where a message was for five seconds. False when the screen is locked or dark. */
+    fun showEndPill(message: String): Boolean {
+        close()
+        if (SkydiveWindows.instance !== ax || ax.getSystemService(KeyguardManager::class.java)!!.isKeyguardLocked ||
+            !ax.getSystemService(PowerManager::class.java)!!.isInteractive) return false
+        val notice = TextView(ax).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            background = GradientDrawable().apply {
+                setColor(0xff101014.toInt())
+                cornerRadius = dp(32).toFloat()
+                setStroke(maxOf(1, dp(1) - 1), 0x55ffffff)
+            }
+            text = message
+            textSize = 14f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(Color.WHITE)
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            setPadding(dp(17), dp(8), dp(17), dp(8))
+            minimumHeight = dp(36)
+        }
+        wm.addView(notice, layout(WRAP_CONTENT, WRAP_CONTENT, FLAG_NOT_TOUCHABLE).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = topInset + dp(6)
+            title = "Veloride session end"
+        })
+        ax.keepEndPill(notice, 5_000L)
+        return true
     }
 
     override fun close() {

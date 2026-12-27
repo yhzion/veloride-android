@@ -6,6 +6,11 @@
     <string name="controls_hint">Tap %1$s.\nBlocked? Return to Veloride.</string>
     <string name="home_credit">An experiment by <a href="https://x.com/fundotinc">fun.inc</a>\nNot affiliated with OpenAI</string>
     <string name="more_options">More options</string>
+    <string name="session_limit">Session limit</string>
+    <plurals name="session_minutes">
+        <item quantity="one">%1$d minute</item>
+        <item quantity="other">%1$d minutes</item>
+    </plurals>
     <string name="replay_setup">Replay setup</string>
     <string name="widget_name">Start Veloride</string>
     <string name="widget_description">Ask Joy to do something.</string>
@@ -61,7 +66,11 @@
     <string name="model_testing">Testing %1$s with a picture…</string>
     <string name="model_ready">%1$s is ready. It read a test picture in %2$.1f s.</string>
     <string name="listening">Listening</string>
-    <string name="listening_home">I’m listening. Say what you want done.</string>
+    <string name="mute_microphone">Mute microphone</string>
+    <string name="unmute_microphone">Unmute microphone</string>
+    <string name="microphone_muted">Microphone muted</string>
+    <string name="connecting_muted">Connecting with microphone muted…</string>
+    <string name="working">Working</string>
     <string name="listening_stop">Tap to stop listening and control.</string>
     <string name="listening_channel">Voice session</string>
     <string name="microphone_needed">Allow microphone access to talk to Joy.</string>
@@ -83,4 +92,5 @@
     <string name="update_refused">Android didn’t install the update.</string>
     <string name="skip">Skip for now</string>
     <string name="sign_in_channel">Sign-in</string>
+    <string name="pill_timeout">Max session length hit</string>
 </resources>
