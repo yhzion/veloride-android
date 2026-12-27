@@ -45,6 +45,25 @@ class AgentTest {
         assertEquals("설정에 있어요. tap 하세요.", understand("say 설정에 있어요. tap 하세요.", keypad).say)
     }
 
+    @Test fun valuesAreEnteredWithTheKeysOnTheScreen() {
+        val pad = view("button|1|", "button|2|", "button|3|", "button|0|", "button|00|", "button|−|", "button|시작|")
+        fun keys(reply: String) = understand(reply, pad).steps.map { it.order.getInt("id") }
+        // An hour and a half fills hours, minutes and seconds from the right.
+        assertEquals(listOf(1, 3, 4, 4, 4), keys("dial 1:30:00"))
+        assertEquals(listOf(3, 2, 4), keys("dial 0:03:20"))
+        assertEquals(listOf(4, 1, 2, 7), keys("dial 012\ntap \"시작\""))
+        assertEquals(listOf(3, 4, 6, 1), keys("dial 30 - 1"))
+        assertEquals(listOf(1, 2, 4, 4, 4), keys("dial 12,000"))
+        assertNotNull(understand("dial 9", pad).wrong)
+        assertNotNull(understand("dial 9", keypad).wrong)
+    }
+
+    @Test fun sumsOfMoneyReachTheModelInFigures() {
+        for ((said, sent) in mapOf("구만 원 보내 줘" to "90000 원 보내 줘", "십이만 오천원" to "125000원", "이천삼백 원" to "2300 원", "일억 원" to "100000000 원",
+            "만 오천 원만" to "15000 원만", "3만 5천 원" to "3만 5천 원", "이천 가는 길 알려 줘" to "이천 가는 길 알려 줘", "천천히 내려 줘" to "천천히 내려 줘"))
+            assertEquals(sent, figures(said))
+    }
+
     @Test fun formsWithPointsAndTextKeepTheirValues() {
         assertEquals("""{"do":"zoom","way":"in","x":500,"y":345}""", understand("zoom in 500,345", keypad).steps.single().order.toString().let { JSONObject(it) }
             .let { """{"do":"${it["do"]}","way":"${it["way"]}","x":${it["x"]},"y":${it["y"]}}""" })
@@ -221,6 +240,42 @@ class AgentTest {
             else -> view("button|다음|", app = "사진")
         } }, model("tap \"다음\"", "tap \"다음\"", "tap \"다음\"", "tap \"다음\"", "tap \"다음\"", "done"), Ways(folder.newFile(), "a")).run("다섯 장 넘겨 줘"))
         assertEquals(5, pressed)
+    }
+
+    @Test fun anAdvertisementInTheWayDoesNotEndTheRequest() {
+        val replies = mutableListOf("open 설정", "say 광고가 떠 있어요.", "tap \"휴대전화 정보\"", "done")
+        val said = Agent(settings(), { messages, _ ->
+            if (messages.length() == 1) "WAIT" else replies.removeAt(0)
+        }, Ways(folder.newFile(), "a")).run("휴대전화 정보로 가 줘")
+        assertNull(said)
+        assertTrue(replies.isEmpty())
+    }
+
+    @Test fun whatIsAddedWhileTheModelThinksCountsAtOnce() {
+        val wish = Asked("일반으로 가 줘")
+        val ways = Ways(folder.newFile(), "a")
+        val asked = mutableListOf<String>()
+        val replies = mutableListOf("open 설정", "tap \"일반\"", "tap \"휴대전화 정보\"", "done")
+        val orders = mutableListOf<String>()
+        val phone = settings()
+        assertNull(Agent({ order -> order.optJSONArray("steps")?.let { orders += it.toString() }; phone(order) }, { messages, _ ->
+            asked += messages.getJSONObject(messages.length() - 1).getJSONArray("content").getJSONObject(1).getString("text")
+            if (asked.size == 2) wish.add("아니 휴대전화 정보로")
+            replies.removeAt(0)
+        }, ways).run(wish.first) { wish.words })
+        // The press that was chosen before he said it is not carried out.
+        assertEquals(2, orders.size)
+        assertTrue("아니 휴대전화 정보로" in asked[2] && "일반으로 가 줘" in asked[2])
+        assertNull(ways.exact("일반으로 가 줘"))
+    }
+
+    @Test fun onlyWhatIsSaidToJoyCounts() {
+        assertEquals(Heard.NEW, sort("집으로 가 줘", null) { "NEW" })
+        assertEquals(Heard.MORE, sort("회사로", "집으로 가 줘") { "more." })
+        assertEquals(Heard.NONE, sort("감사합니다.", null) { "NONE" })
+        // An answer that is none, and stopping when nothing is being done.
+        assertEquals(Heard.NONE, sort("감사합니다.", null) { "I think it is thanks" })
+        assertEquals(Heard.NONE, sort("그만", null) { "STOP" })
     }
 
     /** A phone on which [refused] comes of pressing 최근 통화, and anything else leads to another screen. */
