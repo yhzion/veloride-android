@@ -273,7 +273,8 @@ class OverlayTest {
                     override fun run() {
                         if (cursor.alpha != 1f) faded.countDown()
                         tips.add(cursor.x + cursor.pivotX)
-                        if (cursor.x + cursor.pivotX > w / 2 || cursor.y + cursor.pivotY > h / 2) faded.countDown()
+                        // The frame in which the size changes calls this before the new size is laid out.
+                        if (pointer.width == w / 2 && (cursor.x + cursor.pivotX > w / 2 || cursor.y + cursor.pivotY > h / 2)) faded.countDown()
                         if (abs(cursor.x + cursor.pivotX - x / 2) < .001f &&
                             abs(cursor.y + cursor.pivotY - y / 2) < .001f) arrived.countDown()
                         else if (cursor.isAttachedToWindow) cursor.postOnAnimation(this)
