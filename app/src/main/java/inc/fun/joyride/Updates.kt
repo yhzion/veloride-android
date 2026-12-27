@@ -86,6 +86,8 @@ internal object Updates {
     private var work: Job? = null
     private var opened = false
     private var asked = false
+    /** The latest package session; a word on an earlier one says nothing about it. */
+    @Volatile private var session = -1
     val state = current.asStateFlow()
 
     val newer: Release? get() = when (val now = current.value) {
@@ -160,7 +162,9 @@ internal object Updates {
         }
     }
 
-    fun notInstalled(problem: Int?) {
+    /** [id]: the package session that came to nothing, if there was one. */
+    fun notInstalled(problem: Int?, id: Int = session) {
+        if (id != session) return
         val release = newer ?: return
         current.value = UpdateState.Found(release, problem)
     }
@@ -188,7 +192,7 @@ internal object Updates {
             connection.disconnect()
         }
         val own = installed(app)
-        val new = app.packageManager.getPackageArchiveInfo(file.path, signed) ?: throw Untrusted("not a package")
+        val new = app.packageManager.getPackageArchiveInfo(file.path, signedFile) ?: throw Untrusted("not a package")
         if (new.packageName != own.packageName || new.longVersionCode != release.code || new.longVersionCode <= own.longVersionCode)
             throw Untrusted("another app or version")
         if (signers(new).isEmpty() || signers(new) != signers(own)) throw Untrusted("another signature")
@@ -203,6 +207,9 @@ internal object Updates {
             setSize(file.length())
             setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
         })
+        session = id
+        // A question of Android's that was left open is out of date now.
+        for (old in installer.mySessions) if (old.sessionId != id) installer.abandonSession(old.sessionId)
         var handed = false
         try {
             installer.openSession(id).use { session ->
@@ -228,6 +235,9 @@ internal object Updates {
     }
 
     private val signed = PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+    /** Android 13 reads the certificates of a file only when asked in the old way too. */
+    @Suppress("DEPRECATION")
+    private val signedFile = PackageManager.PackageInfoFlags.of((PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES).toLong())
     private fun installed(context: Context) = context.packageManager.getPackageInfo(context.packageName, signed)
     private fun signers(info: PackageInfo) = info.signingInfo?.apkContentsSigners.orEmpty().toSet()
 
@@ -239,14 +249,17 @@ internal object Updates {
 /** What became of the package that was handed to Android. After a success this process no longer exists. */
 class InstallResult : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        val id = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
         when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                val question = intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java) ?: return Updates.notInstalled(R.string.update_failed)
+                val question = intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java) ?: return Updates.notInstalled(R.string.update_failed, id)
                 context.startActivity(question.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                // Android says nothing when its question is left without an answer, so the button must be back by then.
+                Updates.notInstalled(null, id)
             }
             PackageInstaller.STATUS_SUCCESS -> Unit
-            PackageInstaller.STATUS_FAILURE_ABORTED -> Updates.notInstalled(null)
-            else -> Updates.notInstalled(R.string.update_refused)
+            PackageInstaller.STATUS_FAILURE_ABORTED -> Updates.notInstalled(null, id)
+            else -> Updates.notInstalled(R.string.update_refused, id)
         }
     }
 }
