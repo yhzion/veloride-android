@@ -62,6 +62,11 @@ private val promise = Regex("(게요|겠습니다|할까요\\??|I'll .*|I will .
 /** Only questions about what is seen are worth the slower, larger picture. */
 private val looks = Regex("뭐|뭔|무엇|무슨|설명|읽어|번역|누구|어떤|이름|what|who|read|translate|describe", RegexOption.IGNORE_CASE)
 private val digit = Regex("\\d")
+private val numbers = Regex("\\d{2,}")
+private val begins = Regex("^(?:tap|hold|type|open|scroll|drag|zoom|back|home|wait|enter|done|say)\\b")
+/** A model that has thought may put a sentence before the command, even on the same line. */
+private val preface = Regex("^.*?[.!?…:]\\s*(?=(?:tap|hold) [\"\\d]|type \"|open \\S|scroll (?:down|up|left|right)\\b|drag \\d|zoom (?:in|out) \\d|" +
+    "(?:back|home|wait|enter|done)\\s*$|say \\S)", RegexOption.DOT_MATCHES_ALL)
 
 internal fun JSONObject.list(name: String): List<JSONObject> = getJSONArray(name).let { a -> List(a.length()) { a.getJSONObject(it) } }
 private fun JSONObject.words(name: String): List<String> = getJSONArray(name).let { a -> List(a.length()) { a.getString(it) } }
@@ -98,7 +103,8 @@ internal fun understand(reply: String, view: JSONObject): Reply {
     val called = names(view)
     val steps = mutableListOf<Step>()
     fun order(what: String, vararg rest: Pair<String, Any>) = JSONObject().put("do", what).apply { rest.forEach { (k, v) -> put(k, v) } }
-    val lines = reply.lines().map { it.trim() }
+    val text = reply.trim().let { if (begins.containsMatchIn(it)) it else preface.replaceFirst(it, "") }
+    val lines = text.lines().map { it.trim() }
     for ((n, line) in lines.withIndex()) {
         fun add(order: JSONObject) { steps += Step(order, line) }
         fun id(name: String) = called.indexOf(name) + 1
@@ -132,6 +138,13 @@ internal fun understand(reply: String, view: JSONObject): Reply {
 private fun shown(view: JSONObject) = view.list("elements").filter { it.getString("head").isNotEmpty() }
     .map { e -> e.getString("head") + e.getString("state").let { if (it.isEmpty()) "" else " [$it]" } }
 
+/** The first longer number in [text] that [view] does not show: a model in a hurry fills in what it believes. */
+internal fun unseen(text: String, view: JSONObject): String? {
+    val there = view.list("elements").joinToString(" ") { it.getString("label") + " " + it.getString("state") } + " " + view.words("texts").joinToString(" ")
+    // 8:05 on the screen is 08:05 in many an answer.
+    return numbers.findAll(text).map { it.value }.firstOrNull { it.trimStart('0') !in there }
+}
+
 /** What a last step brought about, by which it is known again; values that run or are computed do not count. */
 internal fun outcome(before: JSONObject, after: JSONObject): List<String> =
     if (before.getString("package") != after.getString("package")) emptyList()
@@ -141,10 +154,11 @@ private fun same(a: JSONObject, b: JSONObject) = a.getString("package") == b.get
     a.getJSONArray("elements").toString() == b.getJSONArray("elements").toString() && a.getJSONArray("texts").toString() == b.getJSONArray("texts").toString()
 
 private const val NOTHING = "nothing visible changed"
+private const val REPAINTED = "done, the picture changed"
 
 internal fun difference(before: JSONObject, after: JSONObject): String {
     if (before.getString("package") != after.getString("package")) return "done, now in ${after.getString("app")}"
-    if (same(before, after)) return if (after.optBoolean("repainted")) "done, the picture changed" else NOTHING
+    if (same(before, after)) return if (after.optBoolean("repainted")) REPAINTED else NOTHING
     fun quote(words: List<String>) = words.take(5).joinToString { "\"${it.take(30)}\"" }
     val old = shown(before)
     val new = shown(after)
@@ -183,11 +197,12 @@ internal fun conversation(apps: List<String>, view: JSONObject, steps: List<Stri
 
 /** Ways that worked, for this kind of phone and version of Android; [file] holds one per line. */
 internal class Ways(private val file: java.io.File, private val device: String) {
-    class Way(val request: String, val steps: JSONArray, val outcome: List<String>)
+    /** [answer]: it leads to where something can be read, which has to be read anew each time. */
+    class Way(val request: String, val steps: JSONArray, val outcome: List<String>, val answer: Boolean)
 
     private val rows = runCatching { file.readLines().map(::JSONObject) }.getOrDefault(emptyList()).toMutableList()
     private fun mine() = rows.filter { it.getString("device") == device }
-    private fun way(row: JSONObject) = Way(row.getString("request"), row.getJSONArray("steps"), row.words("outcome"))
+    private fun way(row: JSONObject) = Way(row.getString("request"), row.getJSONArray("steps"), row.words("outcome"), row.optBoolean("answer"))
 
     fun exact(request: String): Way? = mine().firstOrNull { it.getString("request") == request }?.let(::way)
 
@@ -201,9 +216,9 @@ internal class Ways(private val file: java.io.File, private val device: String) 
         return reply.toIntOrNull()?.let { known.getOrNull(it - 1) }?.let(::way)
     }
 
-    fun learn(request: String, steps: List<JSONObject>, outcome: List<String>) {
+    fun learn(request: String, steps: List<JSONObject>, outcome: List<String>, answer: Boolean = false) {
         forget(request)
-        rows += JSONObject().put("device", device).put("request", request).put("steps", JSONArray(steps)).put("outcome", JSONArray(outcome))
+        rows += JSONObject().put("device", device).put("request", request).put("steps", JSONArray(steps)).put("outcome", JSONArray(outcome)).put("answer", answer)
         save()
     }
 
@@ -216,14 +231,15 @@ internal class Ways(private val file: java.io.File, private val device: String) 
 
 /**
  * Carries out one request: looks, asks the model for the next step, acts, looks again.
- * [hands] is [Hands.ask]; [ask] sends a conversation to the model. Both block.
+ * [hands] is [Hands.ask]; [ask] sends a conversation to the model, which may think first if told so. Both block.
  */
-internal class Agent(private val hands: (JSONObject) -> JSONObject, private val ask: (JSONArray) -> String, private val ways: Ways,
+internal class Agent(private val hands: (JSONObject) -> JSONObject, private val ask: (JSONArray, Boolean) -> String, private val ways: Ways,
     private val timing: (String) -> Unit = {}) {
     private fun op(name: String, detail: Boolean) = JSONObject().put("op", name).put("detail", detail)
 
     /** What to tell the owner, or null when the request was simply carried out. */
     fun run(request: String): String? {
+        val until = System.nanoTime() + LIMIT_MS * 1_000_000
         val detail = looks.containsMatchIn(request)
         val steps = mutableListOf<String>()
         var path: MutableList<JSONObject>? = mutableListOf()
@@ -231,66 +247,158 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         var acted = false
         var replayed = emptyList<JSONObject>()
         var misfit: String? = null
-        var known = ways.exact(request)
+        val exact = ways.exact(request)
         // Worded as before, no look is needed: every target is checked on the live screen anyway.
-        var view = hands(op("start", detail).put("look", known == null))
-        if (known == null && !view.has("error")) known = ways.alike(request, ask)
-        if (known != null && !view.has("error")) {
+        var view = hands(op("start", detail).put("look", exact == null))
+        val way = exact ?: if (view.has("error")) null else ways.alike(request) { ask(it, false) }
+        if (way != null && !view.has("error")) {
             val began = System.nanoTime()
-            view = hands(op("path", detail).put("steps", JSONArray(known.steps.toString())))
+            view = hands(op("path", detail).put("steps", JSONArray(way.steps.toString())))
             timing("known way ${ms(began)} ms" + reason(view))
-            val done = known.steps.let { a -> List(view.optInt("did")) { a.getJSONObject(it) } }
+            val done = way.steps.let { a -> List(view.optInt("did")) { a.getJSONObject(it) } }
             val whole = !view.has("error") && !view.has("refused")
-            if (whole && known.outcome.isNotEmpty() && shown(view).containsAll(known.outcome)) return null
+            if (whole && way.outcome.isNotEmpty() && shown(view).containsAll(way.outcome)) return null
             if (done.isNotEmpty()) steps += done.joinToString(" ; ") { "${it.getString("do")} ${it.optString("label", it.optString("name", it.optString("way")))}".trim() } +
-                " -> done, now in ${view.optString("app")}" + if (whole) ". These are all the steps that fulfilled this request last time" else ""
+                " -> done, now in ${view.optString("app")}" + when {
+                    !whole -> ""
+                    way.answer -> ". Last time the answer was on this screen"
+                    else -> ". These are all the steps that fulfilled this request last time"
+                }
             path?.addAll(done)
-            if (whole) replayed = done else misfit = known.request
+            if (whole) replayed = done else misfit = way.request
         }
         val apps = hands(JSONObject().put("op", "apps")).words("apps")
+
+        val places = linkedSetOf<String>()
+        val tried = mutableMapOf<String, Int>()
+        var think = 0
+        var lost = 0
+        var idle = 0
+        var doubted = false
+        var astray = false
+        var ownHand = false
         repeat(MAX_STEPS) {
             if (view.has("error")) return blocked(view.getString("error"))
+            if (System.nanoTime() > until) return nowhere(places, ownHand)
             val began = System.nanoTime()
-            val reply = understand(ask(conversation(apps, view, steps, request, view.getString("image"))), view)
+            val reply = understand(ask(conversation(apps, view, steps, request, view.getString("image")), think > 0), view)
+            if (think > 0) think--
             val thought = ms(began)
-            if (reply.done || reply.say != null) {
+            val said = reply.say
+            // Where he has to press himself, saying so is the end.
+            if (said != null && !ownHand) {
+                val made = if (steps.isEmpty() || doubted) null else unseen(said, view)
+                if (made != null) {
+                    timing("model $thought ms, a number that is not there")
+                    steps += "FAILED: $made is not on this screen. Answer only with what it shows; if the fact is elsewhere, go there"
+                    doubted = true
+                    think = THOUGHTFUL
+                    return@repeat
+                }
+                if (!settles(request, said)) {
+                    timing("model $thought ms, not found here")
+                    if (++lost == MOST_LOST) return if (places.isEmpty()) said else nowhere(places, false)
+                    steps += "FAILED: \"$said\" is not what he asked for. It is somewhere else: go back and try the next likely place where you have not been, or use a search field"
+                    think = THOUGHTFUL
+                    astray = true
+                    if (replayed.isNotEmpty()) {
+                        replayed = emptyList()
+                        // Whatever comes of the search, this way does not lead there.
+                        way?.let { ways.forget(it.request) }
+                    }
+                    return@repeat
+                }
+            }
+            if (reply.done || said != null) {
                 timing("model $thought ms, end")
                 // Nothing was left to do: it was as wanted already, and the way stays for the day when it is not.
-                if (reply.done && !acted) return reply.say
+                if (reply.done && !acted) return null
                 misfit?.let(ways::forget)
-                // Only what was brought about is worth repeating: an answer may as well say that nothing was found.
+                // For an answer only the place counts, and an app is always opened at its first screen.
+                val all = path.orEmpty().filter { it.getString("do") != "wait" }
+                val led = if (said == null) all else all.drop(all.indexOfLast { it.getString("do") == "open" }.coerceAtLeast(0))
                 // A way that was too short grows, unless the model just did the same once more.
-                val way = path.orEmpty().filter { it.getString("do") != "wait" }
                 val again = replayed.map { it.toString() }
-                if (reply.done && way.isNotEmpty() && way.drop(replayed.size).none { it.toString() in again }) ways.learn(request, way, result)
-                return reply.say
+                if (!ownHand && led.size > replayed.size && led.drop(replayed.size).none { it.toString() in again })
+                    ways.learn(request, led, if (said == null) result else emptyList(), answer = said != null)
+                return said
             }
             if (reply.wrong != null) {
                 steps += "FAILED: ${reply.wrong}"
+                if (++idle == MOST_IDLE) return nowhere(places, ownHand)
+                think = 1
+                return@repeat
+            }
+            val words = reply.steps.joinToString(" ; ") { it.words }
+            // The same press on the same screen leads to the same place. Points and pinches may be meant to be repeated.
+            val once = if (reply.steps.all { it.order.has("id") || it.order.getString("do") == "open" })
+                words + view.getString("package") + view.getJSONArray("elements") + view.getJSONArray("texts") else null
+            if (once != null && tried.getOrDefault(once, 0) >= 2) {
+                timing("model $thought ms, the same again")
+                if (++idle == MOST_IDLE) return nowhere(places, ownHand)
+                steps += "FAILED: $words was already done twice on this very screen. Take another way"
+                think = THOUGHTFUL
                 return@repeat
             }
             val start = System.nanoTime()
             val after = hands(op("act", detail).put("look", view.getInt("look")).put("steps", JSONArray(reply.steps.map { it.order })))
             timing("model $thought ms, phone ${ms(start)} ms, ${reply.steps.joinToString("+") { it.order.getString("do") }}" + reason(after))
             if (after.has("error")) {
-                steps += reply.steps.joinToString(" ; ") { it.words } + " -> FAILED: " + after.getString("error")
+                steps += "$words -> FAILED: " + after.getString("error")
                 view = hands(op("look", detail))
                 return@repeat
             }
             val did = reply.steps.take(after.getInt("did"))
             if (did.isNotEmpty()) {
                 acted = true
+                ownHand = false
                 val change = difference(view, after)
+                // The next photo is another place, although all the words around it are the same.
+                if (once != null && change != REPAINTED) tried.merge(once, 1, Int::plus)
                 val kept = did.map { durable(it.order, view) }
-                if (change == NOTHING || after.has("refused") || null in kept) path = null else path?.addAll(kept.filterNotNull())
+                if (change == NOTHING || after.has("refused") || null in kept) path = null
+                else for (step in kept.filterNotNull()) {
+                    if (astray && step.getString("do") == "back") path?.let(::undo) else {
+                        astray = false
+                        path?.add(step)
+                    }
+                }
+                if (change != NOTHING) for (step in kept.filterNotNull()) if (step.getString("do") == "open" || step.getString("do") == "tap")
+                    places += step.optString("label", step.optString("name")).take(20)
                 result = outcome(view, after)
                 steps += did.joinToString(" ; ") { it.words } + " -> $change"
+                if (change != NOTHING) idle = 0 else {
+                    think = 1
+                    if (++idle == MOST_IDLE) return "눌러 봤지만 화면이 바뀌지 않아 멈췄어요."
+                }
             }
-            if (after.has("refused")) steps += reply.steps[did.size].words + " -> FAILED: " + after.getString("refused")
+            if (after.has("refused")) {
+                steps += reply.steps[did.size].words + " -> FAILED: " + after.getString("refused")
+                if ("own hand" in after.getString("refused")) ownHand = true
+                if (did.isEmpty() && ++idle == MOST_IDLE) return nowhere(places, ownHand)
+            }
             view = after
-            if (steps.size > 2 && steps.takeLast(3).all { it.endsWith(NOTHING) }) return "눌러 봤지만 화면이 바뀌지 않아 멈췄어요."
         }
-        return "정해 둔 단계 안에 끝내지 못했어요."
+        return nowhere(places, ownHand)
+    }
+
+    /** Whether [reply] settles the request; that something was not found here does not. */
+    private fun settles(request: String, reply: String) = !ask(JSONArray().put(message("user", """Request to a phone assistant: $request
+Its reply: $reply
+FACT: the reply settles the request, like "it is 7", "no, it is off", "you have no new mail", "no alarm is set", or it describes what is asked about.
+LOST: the reply is about the search instead of the thing, like "this screen does not show it", "I can't find the menu", "I couldn't check", "you can see it in the settings".
+One word: FACT or LOST.""")), false).trim().startsWith("LOST", ignoreCase = true)
+
+    /** Takes back the press that led to a place where the thing was not, or remembers going back if there was none. */
+    private fun undo(path: MutableList<JSONObject>) {
+        val led = path.indexOfLast { it.getString("do") != "scroll" }
+        if (led >= 0 && path[led].getString("do") == "tap") path.subList(led, path.size).clear() else path += JSONObject().put("do", "back")
+    }
+
+    private fun nowhere(places: Set<String>, ownHand: Boolean) = when {
+        ownHand -> "남은 버튼은 직접 눌러 주세요."
+        places.isEmpty() -> "어떻게 해야 할지 찾지 못해 멈췄어요."
+        else -> "여러 곳을 찾아봤지만 못 찾았어요. 찾아본 곳: " + places.toList().takeLast(6).joinToString(", ")
     }
 
     private fun blocked(error: String) = when {
@@ -305,5 +413,12 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
 
     private fun ms(since: Long) = (System.nanoTime() - since) / 1_000_000
 
-    private companion object { const val MAX_STEPS = 16 }
+    private companion object {
+        const val MAX_STEPS = 40
+        const val LIMIT_MS = 90_000L
+        /** How many replies the model may think about after it went wrong; otherwise it answers at once. */
+        const val THOUGHTFUL = 3
+        const val MOST_LOST = 5
+        const val MOST_IDLE = 4
+    }
 }

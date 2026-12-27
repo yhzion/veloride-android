@@ -84,6 +84,8 @@ final class Hands implements AutoCloseable {
     private Look seen;
     private int[] thumb;
     private volatile boolean stopped = true;
+    /** Counts what was said, so that the end of one message does not take away the next. Main thread only. */
+    private int told;
     private JSONObject ms;
 
     private static class Refused extends Exception {
@@ -167,12 +169,16 @@ final class Hands implements AutoCloseable {
                         look(out, in);
                     }
                     case "start" -> {
-                        begin();
+                        begin(false);
                         leave();
                         if (in.optBoolean("look", true)) look(out, in);
                     }
-                    case "say" -> say(in.getString("text"));
-                    case "end" -> main.post(this::closeOverlays);
+                    case "greet" -> {
+                        begin(true);
+                        leave();
+                    }
+                    case "say" -> say(in.getString("text"), in.optBoolean("stay"));
+                    case "end" -> main.post(in.optBoolean("stay") ? this::rest : this::closeOverlays);
                     default -> throw new Refused("unknown op");
                 }
             } catch (Refused | JSONException e) {
@@ -188,8 +194,11 @@ final class Hands implements AutoCloseable {
         }
     }
 
-    /** A new request: Joyride's cursor appears, and what an earlier one said is gone before the first picture. */
-    private void begin() {
+    /**
+     * A new request, or a [greeting] before the first one: Joyride's cursor appears, and what an earlier
+     * one said is gone before the first picture.
+     */
+    private void begin(boolean greeting) {
         pressedOnce = false;
         stopped = false;
         thumb = null;
@@ -198,20 +207,29 @@ final class Hands implements AutoCloseable {
             boolean before = overlays != null;
             closeOverlays();
             overlays = new SkydiveOverlays(ax, MESSAGE_MS);
-            overlays.connected(false);
+            overlays.connected(greeting);
             overlays.targetChanged(true);
             ready.complete(before);
         });
         if (ready.join()) SystemClock.sleep(50);
     }
 
-    private void say(String text) {
+    /** The cursor waits for the next request. */
+    private void rest() {
+        if (overlays != null) overlays.targetChanged(true);
+    }
+
+    private void say(String text, boolean stay) {
         main.post(() -> {
             if (overlays == null) return;
             SkydiveOverlays own = overlays;
             own.targetChanged(false);
             own.announce(text);
-            main.postDelayed(() -> { if (overlays == own) closeOverlays(); }, MESSAGE_MS + 200);
+            int mine = ++told;
+            main.postDelayed(() -> {
+                if (overlays != own || told != mine) return;
+                if (stay) rest(); else closeOverlays();
+            }, MESSAGE_MS + 200);
         });
     }
 
