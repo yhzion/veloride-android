@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    # The owner's workstation: its service provides ANDROID_HOME and JAVA_HOME, and Go is installed.
+    # Safe only while this repository is private.
+    runs-on: [self-hosted, linux, x64, veloride]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tailscale node
+        working-directory: native/tailscale
+        run: CGO_CFLAGS="-I$JAVA_HOME/include -I$JAVA_HOME/include/linux" go test ./...
+
+      # The release build is unsigned here: the key stays outside the repository and CI.
+      - name: Unit tests, lint and builds
+        run: ./gradlew --no-daemon --console=plain testDebugUnitTest lintRelease assembleDebugAndroidTest assembleRelease
+
+      - name: Reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports
+          path: app/build/reports
+          retention-days: 7
