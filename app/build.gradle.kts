@@ -8,29 +8,30 @@ android {
     // Package native libraries unchanged so builds match with or without the NDK.
     packaging.jniLibs.keepDebugSymbols += "**/*.so"
     defaultConfig {
-        applicationId = "inc.fun.joyride"
+        // The tailnet login belongs to this id: another one is another device.
+        applicationId = "io.github.yhzion.veloride"
         minSdk = 33
         targetSdk = 37
-        versionCode = 28
-        versionName = "0.1.27"
+        versionCode = 29
+        versionName = "0.2.0"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     sourceSets.named("main") {
         java.directories.add("../kernel/service/src")
         kotlin.directories.add("../kernel/service/src")
-        assets.directories.add("../kernel/runtime")
+        jniLibs.directories.add(layout.buildDirectory.dir("tailnet/jniLibs").get().asFile.path)
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    val releaseStore = providers.environmentVariable("SKYDROID_STORE").orNull
+    val releaseStore = providers.environmentVariable("VELORIDE_STORE").orNull
     if (releaseStore != null) {
-        signingConfigs.create("prototype") {
+        signingConfigs.create("release") {
             storeFile = file(releaseStore)
-            storePassword = providers.environmentVariable("SKYDROID_PASSWORD").get()
-            keyAlias = "skydroid"
+            storePassword = providers.environmentVariable("VELORIDE_PASSWORD").get()
+            keyAlias = "veloride"
             keyPassword = storePassword
         }
     }
@@ -39,18 +40,28 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            if (releaseStore != null) signingConfig = signingConfigs.getByName("prototype")
+            if (releaseStore != null) signingConfig = signingConfigs.getByName("release")
         }
         debug { applicationIdSuffix = ".debug" }
     }
 }
 
+// The app's Tailscale node, built with Go and the NDK.
+for (abi in listOf("arm64-v8a", "armeabi-v7a")) {
+    val build = tasks.register<Exec>("tailnet_${abi.replace('-', '_')}") {
+        val dir = rootProject.file("native/tailscale")
+        val out = layout.buildDirectory.dir("tailnet/jniLibs/$abi").get().asFile
+        inputs.files(fileTree(dir))
+        outputs.dir(out)
+        environment("ANDROID_HOME", androidComponents.sdkComponents.sdkDirectory.get().asFile.path)
+        commandLine(dir.resolve("build.sh").path, abi, out.path)
+    }
+    tasks.named("preBuild") { dependsOn(build) }
+}
+
 dependencies {
     implementation("androidx.activity:activity:1.13.0")
-    implementation("androidx.browser:browser:1.10.0")
-    implementation("io.github.dokar3:quickjs-kt-android:1.0.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
-    implementation("io.github.webrtc-sdk:android:150.7871.10")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     testImplementation("junit:junit:4.13.2")

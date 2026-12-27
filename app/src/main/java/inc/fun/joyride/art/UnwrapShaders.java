@@ -19,8 +19,7 @@ final class UnwrapShaders {
         uniform vec4 tear;        // tip along the seam (-1 to 1), facing side, detached strip, opening
         uniform vec3 body;        // vertical stretch, taper, lean
         uniform vec4 face;        // left and right lid opening, gaze
-        uniform highp int part;   // foil, ribbon, cursor, ChatGPT knot, app tile
-        uniform vec2 scene;    // lamp exposure, twist
+        uniform highp int part;   // foil, ribbon, cursor, app tile (4)
         out vec3 N, V, local, core;
         out vec2 uv;
 
@@ -76,12 +75,6 @@ final class UnwrapShaders {
         void main() {
             vec3 p = point, n = normal;
             if (part == 2 && pattern.x > .5) blink(p, n);
-            if (part == 3) {
-                float c = cos(scene.y), s = sin(scene.y);
-                mat2 spin = mat2(c,s,-s,c);
-                p.xy = spin*p.xy*.635 + vec2(-.135,.014);
-                n.xy = spin*n.xy;
-            }
             if (part < 2 && tear.x > -1.) {
                 // Transport the two surface tangents through the same deformation as the vertex.
                 float s = sign(n.z);
@@ -95,7 +88,7 @@ final class UnwrapShaders {
             local = p;
             p = rotation * p;
             n = rotation * n;
-            if (part == 2 || part == 3) squash(p, n);
+            if (part == 2) squash(p, n);
             vec3 camera = p * object.z;
             camera.z += object.w;
             V = vec3(0., 0., screen.z) - camera;
@@ -132,7 +125,6 @@ final class UnwrapShaders {
         #version 300 es
         precision highp float;
         in vec3 N, V, local, core;
-        uniform vec2 scene;
         in vec2 uv;
         uniform highp int part;
         uniform float illumination;
@@ -215,29 +207,6 @@ final class UnwrapShaders {
         }
 
         """ + PEARL + """
-        vec4 xray(vec3 pearl, float facing, vec3 n) {
-            float rim=1.-facing;
-            vec3 blue=vec3(.054,.48,.98);
-            vec3 ice=vec3(.61,.956,1.);
-            float glow=exp(-8.*abs(length(core)-.26));
-            // Emissive, premultiplied shell. The opaque, depth-tested weave shows through the centre.
-            float veil=.29+.64*smoothstep(.46,1.,rim);
-            float caustic=sin(9.*local.x+5.*local.z+2.*sin(local.y*6.))*sin(8.*local.y-3.*local.x);
-            float haze=sin(local.y*17.+caustic*4.)*sin(17.*local.z+2.*local.x);
-            vec3 lit=vec3(.01,.098,.189)+blue*(.54*glow+.40*rim+.07*caustic+.035*haze)
-                + ice*(1.04*pow(rim,2.23)+.51*pow(max(0.,dot(n,normalize(vec3(-.66,.75,.39)))),12.));
-            lit+=vec3(.19,.54,.72)*pow(1.-abs(caustic),10.)*(.26*glow+.14*rim);
-            if (uv.x>.5) {
-                lit=vec3(.003,.042,.084)+ice*(.89*pow(rim,1.52)+.88*pow(max(0.,dot(n,normalize(vec3(-.4,.4,.84)))),80.));
-                veil=1.;
-            }
-            // Soft, directional kick across the whole shell while the lamp comes up to power.
-            float kick=4.*scene.x*(1.-scene.x);
-            vec4 c=mix(vec4(pearl,1.),vec4(lit,veil),scene.x);
-            c.rgb+=ice*kick*(.067+.29*pow(max(0.,dot(n,normalize(vec3(-.6,.65,.49)))),2.));
-            return c;
-        }
-
         vec3 tile(vec3 pearl, vec3 n) {
             // Reverse the print on the back in object space so it reads normally from behind.
             vec2 coord=vec2(local.x*sign(local.z),-local.y)*.5+.5;
@@ -255,14 +224,9 @@ final class UnwrapShaders {
                 color = vec4(foil(n,v),1.);
                 return;
             }
-            float facing = clamp(dot(n,v),0.,1.);
-            float shine = max(0.,dot(n,normalize(vec3(-.39,.69,.7)+v)));
             vec3 pearl = cursor(n,v);
-            if (part == 3) {
-                pearl = vec3(.09,.358,.682) + vec3(1.35,1.,.74)*pow(1.-facing,.93)
-                    + vec3(.24,.34,.37)*max(0.,n.y) + .39*pow(shine,12.);
-            } else if (part == 4) pearl = tile(pearl,n);
-            color = part == 2 && scene.x > 0. ? xray(pearl, facing, n) : vec4(pearl*illumination, 1.);
+            if (part == 4) pearl = tile(pearl,n);
+            color = vec4(pearl*illumination, 1.);
         }
         """;
 

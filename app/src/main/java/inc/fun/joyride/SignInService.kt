@@ -6,7 +6,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 
-/** Keep Android from freezing the loopback listener while the browser or authenticator is in front. */
+/** Keep Android from freezing the Tailscale node while the browser or authenticator is in front. */
 class SignInService : Service() {
     override fun onBind(intent: Intent?) = null
 
@@ -15,7 +15,7 @@ class SignInService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         val notification = Notification.Builder(this, channel.id)
             .setSmallIcon(R.drawable.notification_cursor)
-            .setContentTitle(getString(R.string.signing_in))
+            .setContentTitle(getString(R.string.tailnet_signing_in))
             .setOngoing(true)
             .build()
         startForeground(2, notification)

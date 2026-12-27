@@ -1,0 +1,137 @@
+package inc.`fun`.joyride
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties.*
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URI
+import java.nio.ByteBuffer
+import java.security.Key
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.spec.GCMParameterSpec
+
+/** The scheme, host and port of an OpenCodeX server as somebody types it; null when it is none. */
+internal fun serverOrigin(typed: String): String? {
+    val text = typed.trim().removeSuffix("/").removeSuffix("/v1")
+    val uri = runCatching { URI(if ("://" in text) text else "http://$text").parseServerAuthority() }.getOrNull() ?: return null
+    val host = uri.host ?: return null
+    if (uri.scheme != "http" && uri.scheme != "https" || uri.rawUserInfo != null || !uri.rawPath.isNullOrEmpty() ||
+        uri.rawQuery != null || uri.rawFragment != null) return null
+    val port = if (uri.port == -1 && uri.scheme == "http") 10100 else uri.port
+    return "${uri.scheme}://$host" + if (port == -1) "" else ":$port"
+}
+
+/** The models that can look at a screen, those served on the server itself first. */
+internal fun screenModels(answer: String): List<String> {
+    val all = JSONObject(answer).getJSONArray("data")
+    return List(all.length()) { all.getJSONObject(it) }.filter { model ->
+        val inputs = model.optJSONObject("capabilities")?.optJSONArray("input_modalities")
+        inputs != null && (0 until inputs.length()).any { inputs.optString(it) == "image" }
+    }.map { it.getString("id") }.sortedWith(compareBy({ !it.startsWith("local/") }, { it }))
+}
+
+internal class ServerFailure(message: String, val status: Int = 0) : Exception(message)
+
+/**
+ * The OpenCodeX server and the model that decides. The address, the API key and the model are kept
+ * encrypted, and requests go through the app's own tailnet node only.
+ */
+internal class ModelServer(context: Context) {
+    private val store = context.getSharedPreferences("server", Context.MODE_PRIVATE)
+    private var saved = runCatching { read() }.getOrNull() ?: JSONObject()
+
+    val origin: String get() = saved.optString("origin")
+    val hasKey get() = saved.optString("key").isNotEmpty()
+    val model: String get() = saved.optString("model")
+    val ready get() = origin.isNotEmpty() && model.isNotEmpty()
+
+    /** Blocks. The models of the server at [origin], which is saved once it has answered; an empty [key] keeps the saved one. */
+    fun connect(origin: String, key: String): List<String> {
+        val used = key.ifEmpty { if (origin == this.origin) saved.optString("key") else "" }
+        val models = screenModels(request(origin, used, "models", null, 15_000))
+        if (origin != this.origin) saved = JSONObject()
+        save(saved.put("origin", origin).put("key", used))
+        return models
+    }
+
+    /** Blocks. Saves [model] after it has shown that it can read a picture; returns how long that took in ms. */
+    fun choose(model: String): Long {
+        val test = PictureTest()
+        var failure: ServerFailure? = null
+        // Some models take the hint to answer at once, others refuse a request that ends with it.
+        for (direct in listOf(true, false)) {
+            val began = System.nanoTime()
+            val reply = try { ask(model, direct, test.messages(), 60_000) } catch (e: ServerFailure) {
+                if (e.status == 401 || e.status == 0) throw e
+                failure = e
+                continue
+            }
+            if (!test.passed(reply)) {
+                failure = ServerFailure("This model couldn’t read a test picture. Choose another one.")
+                continue
+            }
+            save(saved.put("model", model).put("direct", direct))
+            return (System.nanoTime() - began) / 1_000_000
+        }
+        throw checkNotNull(failure)
+    }
+
+    /** Blocks. What the chosen model replies to [messages]. */
+    fun ask(messages: JSONArray): String = ask(model, saved.optBoolean("direct"), messages, 30_000)
+
+    private fun ask(model: String, direct: Boolean, messages: JSONArray, timeoutMs: Int): String {
+        val all = if (!direct) messages else JSONArray(messages.toString()).put(JSONObject().put("role", "assistant").put("content", "")
+            .put("reasoning_content", "Answer now.").put("reasoning", "Answer now."))
+        val body = JSONObject().put("model", model).put("temperature", 0).put("max_tokens", if (direct) 300 else 3000).put("messages", all)
+        if (!direct) body.put("reasoning_effort", "low")
+        val answer = JSONObject(request(origin, saved.optString("key"), "chat/completions", body, timeoutMs))
+        return answer.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content").trim()
+    }
+
+    private fun request(origin: String, key: String, path: String, body: JSONObject?, timeoutMs: Int): String {
+        val answer = ByteBuffer.wrap(TailnetNative.http("$origin/v1/$path", key, body?.toString()?.toByteArray(), timeoutMs))
+        val status = answer.getInt()
+        val text = String(answer.array(), 4, answer.array().size - 4)
+        if (status == 200) return text
+        throw ServerFailure(when {
+            status == 0 -> when (text) {
+                "offline" -> "Connect to Tailscale first."
+                "outside" -> "This address isn’t on your tailnet, so nothing was sent."
+                "timeout" -> "The server took too long to answer."
+                else -> "The server couldn’t be reached. Check the address and that the computer is on."
+            }
+            status == 401 || status == 403 -> "The server didn’t accept the API key."
+            else -> "The server answered with an error (HTTP $status)."
+        }, status)
+    }
+
+    private fun key(): Key {
+        val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        return keys.getKey(ALIAS, null) ?: KeyGenerator.getInstance("AES", "AndroidKeyStore").run {
+            init(KeyGenParameterSpec.Builder(ALIAS, PURPOSE_ENCRYPT or PURPOSE_DECRYPT)
+                .setBlockModes(BLOCK_MODE_GCM).setEncryptionPaddings(ENCRYPTION_PADDING_NONE).build())
+            generateKey()
+        }
+    }
+
+    private fun read(): JSONObject? {
+        val data = Base64.decode(store.getString("settings", null) ?: return null, Base64.NO_WRAP)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, data.copyOf(12)))
+        return JSONObject(String(cipher.doFinal(data, 12, data.size - 12)))
+    }
+
+    private fun save(settings: JSONObject) {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val data = cipher.iv + cipher.doFinal(settings.toString().toByteArray())
+        store.edit().putString("settings", Base64.encodeToString(data, Base64.NO_WRAP)).apply()
+        saved = settings
+    }
+
+    private companion object { const val ALIAS = "veloride.server" }
+}

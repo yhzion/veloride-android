@@ -3,7 +3,7 @@ package inc.`fun`.joyride
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import androidx.core.service.quicksettings.TileServiceCompat
-import inc.`fun`.joyride.skydive.SkydiveForeground
+import inc.`fun`.joyride.skydive.Ride
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelChildren
@@ -14,8 +14,8 @@ class StartTile : TileService() {
 
     override fun onStartListening() {
         scope.launch {
-            SkydiveForeground.session.collect { session ->
-                showSession(session != null)
+            Ride.session.collect { active ->
+                showSession(active)
             }
         }
     }
@@ -37,10 +37,9 @@ class StartTile : TileService() {
     }
 
     override fun onClick() {
-        val session = SkydiveForeground.active
         when {
-            session != null -> session.end()
-            // A timeout can end sharing just before the user's stop tap arrives.
+            Ride.active -> Ride.end()
+            // A request can end by itself just before the user's stop tap arrives.
             qsTile?.state == Tile.STATE_ACTIVE -> showSession(false)
             isLocked -> unlockAndRun { launch() }
             else -> launch()

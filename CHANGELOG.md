@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0
+
+- Log in with Tailscale during setup or from the **•••** menu. The app joins your tailnet as its own device and doesn’t need the Tailscale app.
+- Choose a model on your own OpenCodeX server. ChatGPT sign-in and Skydive are gone, and so is voice input for now: type the request, or send it over adb.
+- Ways that worked are remembered and repeated without asking the model.
+- The app is now called Veloride and installs next to Joyride. Settings and logins aren’t carried over.
+
 ## 0.1.27
 
 - Install the same APK on 32-bit and 64-bit ARM phones running Android 13 or later.

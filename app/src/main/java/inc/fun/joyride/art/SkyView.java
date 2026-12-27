@@ -12,7 +12,7 @@ import inc.fun.joyride.R;
 
 /** Only the pouch changes the onboarding state. The other scenes are illustrations. */
 final class SkyView extends KineticView {
-    enum Scene { WELCOME, SIGN_IN, ACCESS, HOME }
+    enum Scene { WELCOME, ACCESS, HOME }
     interface Listener {
         void progress(UnwrapMotion motion);
         void failed();

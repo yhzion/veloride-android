@@ -27,12 +27,12 @@ final class UnwrapRenderer implements GLSurfaceView.Renderer {
     private int model, screen, object, rotation, part, tear, body, face, illumination;
     private int quad, viewport, rect, pulse, floorLight, dotColor;
     private int width, height;
-    private Geometry bag, ribbon, cursor, knot, tile;
+    private Geometry bag, ribbon, cursor, tile;
     private final Scene scene;
     // The UI advances the orbit under the same lock as the character. GL draws a snapshot.
     final AppOrbit orbit;
     private final UnwrapMotion.ObjectPose[] tiles;
-    private int effects, cell;
+    private int cell;
     private float size, age, speed;
     volatile boolean live;
 
@@ -57,7 +57,6 @@ final class UnwrapRenderer implements GLSurfaceView.Renderer {
             body = glGetUniformLocation(model, "body");
             face = glGetUniformLocation(model, "face");
             illumination = glGetUniformLocation(model, "illumination");
-            effects = glGetUniformLocation(model, "scene");
             quad = program(UnwrapShaders.QUAD, UnwrapShaders.OVERLAY);
             viewport = glGetUniformLocation(quad, "screen");
             rect = glGetUniformLocation(quad, "rect");
@@ -80,7 +79,6 @@ final class UnwrapRenderer implements GLSurfaceView.Renderer {
                 uploadPrint(mask);
             }
             cursor = new Geometry(UnwrapMesh.cursor());
-            if (scene == Scene.SIGN_IN) knot = new Geometry(UnwrapMesh.knot());
             if (orbit != null) {
                 cell = glGetUniformLocation(model, "cell");
                 tile = new Geometry(UnwrapMesh.tile());
@@ -112,7 +110,6 @@ final class UnwrapRenderer implements GLSurfaceView.Renderer {
         synchronized (motion) {
             motion.resize(w, h);
             switch (scene) {
-                case SIGN_IN -> motion.layout(h*.50f, size*.72f);
                 case ACCESS -> {
                     motion.layout(h*.5f, size*.342f);
                     orbit.resize(w, h);
@@ -156,14 +153,7 @@ final class UnwrapRenderer implements GLSurfaceView.Renderer {
         if (character.radius > 0) {
             glUniform1f(illumination, frame.light);
             glEnable(GL_CULL_FACE);
-            if (scene == Scene.SIGN_IN) {
-                float exposure = .68f * (ease(.26f,.335f,age) - ease(.335f,.412f,age))
-                    + ease(.38f,.515f,age) - .21f * (ease(.50f,.55f,age) - ease(.55f,.645f,age));
-                float spin = 6.283f * ease(0,.9f,age) + .115f*(float)Math.sin(age*1.6f) - .03f*speed;
-                glUniform2f(effects, exposure, spin);
-                frame.lookY += .265f * ease(.12f,.39f,age);
-                frame.lookX -= .055f * ease(.12f,.39f,age);
-            } else if (orbit != null) {
+            if (orbit != null) {
                 for (int i = 0; i < tiles.length; i++) {
                     if (tiles[i].radius < 1) continue;
                     glUniform2f(cell, i % 4, i / 4);
@@ -172,11 +162,6 @@ final class UnwrapRenderer implements GLSurfaceView.Renderer {
             }
             glUniform3f(body, frame.squash, frame.taper, frame.bend);
             glUniform4f(face, frame.eyes, frame.rightEye, frame.lookX, frame.lookY);
-            if (scene == Scene.SIGN_IN) {
-                draw(knot, character, 3);
-                glEnable(GL_BLEND);
-                glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-            }
             draw(cursor, character, 2);
             glDisable(GL_BLEND);
         }

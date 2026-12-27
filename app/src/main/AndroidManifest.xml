@@ -1,14 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
-    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
     <queries>
-        <intent><action android:name="android.support.customtabs.action.CustomTabsService"/></intent>
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.HOME"/></intent>
-        <intent><action android:name="android.intent.action.ALL_APPS"/></intent>
+        <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
     </queries>
     <application android:label="@string/app_name" android:theme="@style/App"
         android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher"
@@ -37,8 +33,8 @@
         </service>
         <service android:name=".SignInService" android:exported="false"
             android:foregroundServiceType="shortService"/>
-        <service android:name=".skydive.SkydiveForeground" android:exported="false"
-            android:foregroundServiceType="mediaProjection|microphone"/>
+        <receiver android:name=".skydive.RequestReceiver" android:exported="true"
+            android:permission="android.permission.DUMP"/>
         <service android:name=".skydive.SkydiveWindows" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
             android:exported="true" android:label="@string/controls_name">
             <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>

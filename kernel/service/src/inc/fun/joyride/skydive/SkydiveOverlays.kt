@@ -1,11 +1,9 @@
 package inc.`fun`.joyride.skydive
 
 import android.graphics.*
-import android.graphics.drawable.GradientDrawable
 import android.view.*
 import android.view.WindowManager.LayoutParams.*
 import android.widget.*
-import inc.`fun`.joyride.R
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
@@ -63,39 +61,6 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         ink.clear()
         pointer.targetChanged(available)
         banner.dismiss()
-    }
-
-    fun showEndPill(message: String): Boolean {
-        if (SkydiveWindows.instance !== ax || layer.parent == null ||
-            ax.getSystemService(android.app.KeyguardManager::class.java)!!.isKeyguardLocked ||
-            !ax.getSystemService(android.os.PowerManager::class.java)!!.isInteractive) return false
-        close()
-        val icon = ax.getDrawable(R.drawable.cursor)!!.apply { setBounds(0, 0, dp(18), dp(18)) }
-        val notice = TextView(ax).apply {
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-            background = GradientDrawable().apply {
-                setColor(0xff101014.toInt())
-                cornerRadius = dp(32).toFloat()
-                setStroke(maxOf(1, dp(1) - 1), 0x55ffffff)
-            }
-            text = message
-            textSize = 14f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(Color.WHITE)
-            includeFontPadding = false
-            gravity = Gravity.CENTER
-            setCompoundDrawables(icon, null, null, null)
-            compoundDrawablePadding = dp(7)
-            setPadding(dp(17), dp(8), dp(17), dp(8))
-            minimumHeight = dp(36)
-        }
-        wm.addView(notice, layout(WRAP_CONTENT, WRAP_CONTENT, FLAG_NOT_TOUCHABLE).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = topInset + dp(6)
-            title = "Joyride session end"
-        })
-        ax.keepEndPill(notice, 5_000L)
-        return true
     }
 
     override fun close() {

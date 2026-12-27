@@ -99,7 +99,7 @@ public class UnwrapTest {
 
     @Test public void everyMeshHasFiniteNormalsAndValidTriangles() {
         for (UnwrapMesh m : new UnwrapMesh[]{UnwrapMesh.pouch(false), UnwrapMesh.pouch(true),
-                UnwrapMesh.cursor(), UnwrapMesh.knot(), UnwrapMesh.tile()}) {
+                UnwrapMesh.cursor(), UnwrapMesh.tile()}) {
             for (short i : m.indices) assertTrue(Short.toUnsignedInt(i)*UnwrapMesh.STRIDE < m.vertices.length);
             for (float v : m.vertices) assertTrue(Float.isFinite(v));
         }

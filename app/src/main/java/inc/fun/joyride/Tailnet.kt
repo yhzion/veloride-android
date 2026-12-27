@@ -1,0 +1,154 @@
+package inc.`fun`.joyride
+
+import android.content.Context
+import android.os.Build
+import android.util.Log
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.URI
+import java.util.concurrent.Executors
+
+/** The process-wide node in native/tailscale. Every call blocks. */
+internal object TailnetNative {
+    init { System.loadLibrary("tailnet") }
+
+    /** Null once the node runs, also when it already did; otherwise why it could not start. */
+    external fun start(dir: String, hostname: String): String?
+    external fun stop()
+    /** What [tailnetState] reads; null while no node runs. */
+    external fun status(): String?
+    /** Null when the control server confirmed it; otherwise the login is as it was. The node is closed either way. */
+    external fun logout(): String?
+    /** GET, or POST with a [body], to a device of the tailnet: the HTTP status as four bytes, then the answer. */
+    external fun http(url: String, key: String, body: ByteArray?, timeoutMs: Int): ByteArray
+}
+
+internal sealed interface TailnetState {
+    data object Off : TailnetState
+    data object Starting : TailnetState
+    /** The owner has to approve this phone at [url]. */
+    data class NeedsLogin(val url: String) : TailnetState {
+        // Whoever opens the address can add this phone to their tailnet.
+        override fun toString() = "NeedsLogin"
+    }
+    /** The login ended while the node ran. Only a restart gives a new login page. */
+    data object LoggedOut : TailnetState
+    data class Running(val name: String, val ip: String) : TailnetState
+    /** Signed in, but the tailnet does not let this phone through yet. */
+    data class Blocked(val reason: String) : TailnetState
+    data class Failed(val reason: String) : TailnetState
+}
+
+/** Only Tailscale's own pages are opened. */
+internal fun trustedLoginPage(page: String): Boolean {
+    val uri = runCatching { URI(page) }.getOrNull() ?: return false
+    val host = uri.host?.lowercase() ?: return false
+    return uri.scheme == "https" && uri.port == -1 && uri.rawUserInfo == null &&
+        (host == "tailscale.com" || host.endsWith(".tailscale.com"))
+}
+
+/** [joined]: the node has been on the tailnet since it started. */
+internal fun tailnetState(status: JSONObject, joined: Boolean): TailnetState {
+    fun JSONArray?.strings() = List(this?.length() ?: 0) { this!!.getString(it) }
+    val health = status.optJSONArray("health").strings()
+    // tailscale.com v1.106.6, health/healthmsg.
+    if (health.any { "this node is locked out" in it })
+        return TailnetState.Blocked("Tailnet Lock is on. Sign this phone from a trusted device.")
+    if (health.any { "tailnet requires logging to be enabled" in it })
+        return TailnetState.Blocked("This tailnet requires logs to be sent to Tailscale, which Veloride doesn’t do.")
+    val page = status.optString("authUrl")
+    return when (status.optString("state")) {
+        "Running" -> TailnetState.Running(status.optString("name").trimEnd('.').substringBefore('.'),
+            status.optJSONArray("ips").strings().firstOrNull().orEmpty())
+        "NeedsLogin" -> when {
+            page.isEmpty() -> if (joined) TailnetState.LoggedOut else TailnetState.Starting
+            trustedLoginPage(page) -> TailnetState.NeedsLogin(page)
+            else -> TailnetState.Failed("The login address wasn’t Tailscale’s, so it wasn’t opened.")
+        }
+        "NeedsMachineAuth" -> TailnetState.Blocked("An admin of this tailnet has to approve this phone.")
+        "Stopped" -> TailnetState.Failed("The connection was stopped.")
+        else -> TailnetState.Starting
+    }
+}
+
+/** This app's own device on a tailnet, independent of the Tailscale app and of Android's VPN. Main thread only. */
+internal object Tailnet {
+    private const val TAG = "Tailnet"
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    // One thread: a stop has finished before the next start touches the same directory.
+    private val native = Executors.newSingleThreadExecutor { Thread(it, "tailnet") }.asCoroutineDispatcher()
+    private val current = MutableStateFlow<TailnetState>(TailnetState.Off)
+    private var job: Job? = null
+    val state: StateFlow<TailnetState> = current.asStateFlow()
+
+    private fun prefs(context: Context) = context.getSharedPreferences("tailnet", Context.MODE_PRIVATE)
+    fun enabled(context: Context) = prefs(context).getBoolean("enabled", false)
+
+    /** Reconnect an app that has logged in before. */
+    fun resume(context: Context) {
+        if (enabled(context) && job == null) run(context.applicationContext, restart = false)
+    }
+
+    fun logIn(context: Context) {
+        prefs(context).edit().putBoolean("enabled", true).apply()
+        run(context.applicationContext, restart = true)
+    }
+
+    /** Give up a login that was not finished. */
+    fun cancel(context: Context) {
+        prefs(context).edit().putBoolean("enabled", false).apply()
+        job?.cancel()
+        publish(TailnetState.Off)
+        job = scope.launch { withContext(native) { TailnetNative.stop() } }
+    }
+
+    fun logOut(context: Context, failed: () -> Unit) {
+        val app = context.applicationContext
+        job?.cancel()
+        publish(TailnetState.Starting)
+        job = scope.launch {
+            val failure = withContext(native) { TailnetNative.logout() }
+            if (failure == null) {
+                prefs(app).edit().putBoolean("enabled", false).apply()
+                publish(TailnetState.Off)
+            } else {
+                failed()
+                run(app, restart = false)
+            }
+        }
+    }
+
+    private fun run(app: Context, restart: Boolean) {
+        job?.cancel()
+        publish(TailnetState.Starting)
+        job = scope.launch {
+            val failure = withContext(native) {
+                if (restart) TailnetNative.stop()
+                TailnetNative.start(File(app.noBackupFilesDir, "tailnet").path, hostname(Build.MODEL))
+            }
+            if (failure != null) return@launch publish(TailnetState.Failed("Tailscale couldn’t start on this phone."))
+            var joined = false
+            while (true) {
+                val status = withContext(native) { TailnetNative.status() }
+                if (status != null) publish(tailnetState(JSONObject(status), joined))
+                joined = joined || current.value is TailnetState.Running
+                delay(if (current.value is TailnetState.Running) 5_000 else 1_000)
+            }
+        }
+    }
+
+    private fun publish(next: TailnetState) {
+        if (current.value == next) return
+        current.value = next
+        // The kind only: names and addresses stay out of the log.
+        Log.i(TAG, next.javaClass.simpleName)
+    }
+}
+
+internal fun hostname(model: String) =
+    ("veloride-" + model.lowercase().replace(Regex("[^a-z0-9]+"), "-")).trim('-').take(63).trimEnd('-')

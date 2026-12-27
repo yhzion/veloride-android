@@ -157,23 +157,6 @@ final class UnwrapMesh {
         }
     }
 
-    /** Six equal arcs. Each dives under its two neighbours, leaving a hexagonal window in the middle. */
-    static UnwrapMesh knot() {
-        UnwrapMesh m = new UnwrapMesh(SIDES, 64, 6);
-        for (int s = 0; s < 6; s++) {
-            double turn = s * PI/3;
-            for (int j = 0; j <= 64; j++) {
-                double a = PI * (.151 + .849 * max(0, min(j-5, 31)) / 31.);
-                double x = .194 * cos(a), y = .241 + .194 * sin(a) - min(23, max(0, j - 36)) * .0153;
-                double z = .053 - .105 * (1 - UnwrapMotion.ease(4, 24, j) + UnwrapMotion.ease(44, 59, j));
-                double cap = (min(0, j - 5) + max(0, j - 59)) * PI/10;
-                section(m, s, j, x*cos(turn) - y*sin(turn), x*sin(turn) + y*cos(turn),
-                    z, a + PI/2 + turn, .062, cap);
-            }
-        }
-        return m;
-    }
-
     // Counter-clockwise cubics around a rounded navigation arrow. The inside corner
     // curves inward between the two feet. The eyes sit over the fullest part.
     private static final float[][] RIM = {
