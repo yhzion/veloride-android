@@ -79,7 +79,8 @@ internal class Utterances {
         /** 40 ms. All lengths below are in frames. */
         const val FRAME = RATE / 25
         private const val ROOM = 5
-        private const val LEAD = 8
+        /** A quiet first syllable may come well before the sound that is sure to be speech. */
+        private const val LEAD = 15
         private const val BEGIN = 3
         private const val FEWEST = 4
         private const val END = 13

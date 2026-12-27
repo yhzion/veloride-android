@@ -206,7 +206,7 @@ final class Hands implements AutoCloseable {
             closeOverlays();
             overlays = new SkydiveOverlays(ax, MESSAGE_MS);
             overlays.connected(greeting);
-            if (!greeting) overlays.targetChanged(true);
+            overlays.targetChanged(true);
             ready.complete(before);
         });
         if (ready.join()) SystemClock.sleep(50);

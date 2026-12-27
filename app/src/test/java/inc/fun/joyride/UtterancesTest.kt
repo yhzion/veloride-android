@@ -34,6 +34,11 @@ class UtterancesTest {
         for (one in found) assertTrue("${one.size}", one.size >= 30 * Utterances.FRAME)
     }
 
+    @Test fun aShortFirstSyllableIsKept() {
+        val found = cut(silence(20), sound(2) { .05 }, silence(8), speech(.1), silence(40))
+        assertTrue("${found.single().size}", found.single().size >= (2 + 8 + 30) * Utterances.FRAME)
+    }
+
     @Test fun quietSpeechIsHeard() = assertEquals(1, cut(silence(20), speech(.01), silence(40)).size)
 
     @Test fun steadyHumThatBeginsLaterIsNoUtterance() = assertEquals(0, cut(silence(20), sound(700) { .02 }).size)
