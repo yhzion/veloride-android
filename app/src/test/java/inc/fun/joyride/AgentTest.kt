@@ -60,8 +60,18 @@ class AgentTest {
 
     @Test fun sumsOfMoneyReachTheModelInFigures() {
         for ((said, sent) in mapOf("구만 원 보내 줘" to "90000 원 보내 줘", "십이만 오천원" to "125000원", "이천삼백 원" to "2300 원", "일억 원" to "100000000 원",
-            "만 오천 원만" to "15000 원만", "3만 5천 원" to "3만 5천 원", "이천 가는 길 알려 줘" to "이천 가는 길 알려 줘", "천천히 내려 줘" to "천천히 내려 줘"))
+            "만 오천 원만" to "15000 원만", "3만 5천 원" to "35000 원", "이천 가는 길 알려 줘" to "이천 가는 길 알려 줘", "천천히 내려 줘" to "천천히 내려 줘",
+            // Speech recognition mixes figures and words.
+            "3천만원 입력해 줘" to "30000000원 입력해 줘", "1억 2천만 원" to "120000000 원", "2만 오천 원" to "25000 원", "5백만 원" to "5000000 원", "16만 900원" to "160900원",
+            "1,200만 원" to "12000000 원", "35,000원" to "35,000원", "1.5만 원" to "1.5만 원", "오일원 씨" to "오일원 씨", "백 원장님" to "백 원장님", "조천원 씨" to "조천원 씨"))
             assertEquals(sent, figures(said))
+    }
+
+    @Test fun keysMayCarryMoreThanTheirSign() {
+        val phone = view("button|1|", "button|2,ABC|", "button|3 DEF|", "button|0 +|", "button|2분 추가|")
+        assertEquals(listOf(4, 1, 4, 2, 3), understand("dial 01023", phone).steps.map { it.order.getInt("id") })
+        val calculator = view("button|5분|", "button|5|", "button|곱하기|", "button|minus|", "button|등호|")
+        assertEquals(listOf(2, 3, 2, 4, 2, 5), understand("dial 5*5-5=", calculator).steps.map { it.order.getInt("id") })
     }
 
     @Test fun formsWithPointsAndTextKeepTheirValues() {
@@ -80,12 +90,16 @@ class AgentTest {
     private val stopped = view("button|시작|")
     private val runs = view("button|일시중지|", "item|12|", look = 2)
 
+    /** Whether the model is asked if opening an app was all, which happens beside the question for the next step. */
+    private fun JSONArray.opened() = getJSONObject(length() - 1).get("content").toString().startsWith("Request: ")
+
     /** Gives [replies] one after the other, and finds that what is not on a screen is no answer. */
     private fun model(vararg replies: String, thought: MutableList<Boolean> = mutableListOf()): (JSONArray, Boolean) -> String {
         val left = replies.toMutableList()
         return { messages, think ->
             val asked = messages.getJSONObject(messages.length() - 1).get("content").toString()
             when {
+                messages.opened() -> "MORE"
                 !asked.startsWith("Request to a phone assistant") -> { thought += think; left.removeAt(0) }
                 "화면에 없" in asked -> "LOST"
                 else -> "FACT"
@@ -245,7 +259,7 @@ class AgentTest {
     @Test fun anAdvertisementInTheWayDoesNotEndTheRequest() {
         val replies = mutableListOf("open 설정", "say 광고가 떠 있어요.", "tap \"휴대전화 정보\"", "done")
         val said = Agent(settings(), { messages, _ ->
-            if (messages.length() == 1) "WAIT" else replies.removeAt(0)
+            if (messages.opened()) "MORE" else if (messages.length() == 1) "WAIT" else replies.removeAt(0)
         }, Ways(folder.newFile(), "a")).run("휴대전화 정보로 가 줘")
         assertNull(said)
         assertTrue(replies.isEmpty())
@@ -259,14 +273,125 @@ class AgentTest {
         val orders = mutableListOf<String>()
         val phone = settings()
         assertNull(Agent({ order -> order.optJSONArray("steps")?.let { orders += it.toString() }; phone(order) }, { messages, _ ->
-            asked += messages.getJSONObject(messages.length() - 1).getJSONArray("content").getJSONObject(1).getString("text")
-            if (asked.size == 2) wish.add("아니 휴대전화 정보로")
-            replies.removeAt(0)
+            if (messages.opened()) "MORE" else {
+                asked += messages.getJSONObject(messages.length() - 1).getJSONArray("content").getJSONObject(1).getString("text")
+                if (asked.size == 2) wish.add("아니 휴대전화 정보로")
+                replies.removeAt(0)
+            }
         }, ways).run(wish.first) { wish.words })
         // The press that was chosen before he said it is not carried out.
         assertEquals(2, orders.size)
         assertTrue("아니 휴대전화 정보로" in asked[2] && "일반으로 가 줘" in asked[2])
         assertNull(ways.exact("일반으로 가 줘"))
+    }
+
+    @Test fun talkingOnDoesNotKeepTheWorkFromGoingOn() {
+        val wish = Asked("일반으로 가 줘")
+        val phone = settings()
+        var acts = 0
+        val agent = Agent({ order -> if (order.getString("op") == "act") acts++; phone(order) },
+            { messages, _ -> if (messages.opened()) "MORE" else "open 설정".also { wish.add("응") } }, Ways(folder.newFile(), "a"))
+        agent.run(wish.first) { wish.words }
+        assertTrue(acts > 1)
+        // What was said last is known not to have counted.
+        assertNotEquals(wish.words, agent.heard)
+    }
+
+    @Test fun aCorrectionLeavesTheLearnedWayOfThePlainRequest() {
+        val ways = Ways(folder.newFile(), "a")
+        ways.learn("버전이 뭐야?", listOf(JSONObject().put("do", "open").put("name", "설정"), JSONObject().put("do", "tap").put("label", "휴대전화 정보")), emptyList(), answer = true)
+        val wish = Asked("버전이 뭐야?")
+        Agent(settings(), { messages, _ ->
+            if (messages.length() == 1) "LOST" else { if (wish.words == wish.first) wish.add("아니 마우스 버전"); "say 이 화면에 없어요." }
+        }, ways).run(wish.first) { wish.words }
+        assertNotNull(ways.exact("버전이 뭐야?"))
+    }
+
+    @Test fun anAppThatWasAllHeAskedForIsLeftAlone() {
+        val ways = Ways(folder.newFile(), "a")
+        val phone = settings()
+        for (time in 1..2) {
+            var acts = 0
+            // The name was misheard, so the model would look for it inside the app.
+            assertNull(Agent({ order -> if (order.getString("op") == "act") acts++; phone(order) }, { messages, _ ->
+                if (messages.opened()) "ALL" else if ("App in front: 홈" in messages.getJSONObject(messages.length() - 1).get("content").toString()) "open 설정" else "tap \"일반\""
+            }, ways).run("설종 실행해 줘"))
+            // The second time the way is known.
+            assertEquals(if (time == 1) 1 else 0, acts)
+        }
+    }
+
+    @Test fun pressingEndsWhereThePictureNeverStandsStill() {
+        var pressed = 0
+        val said = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> view("button|창 ${pressed++}|", "button|필터|", app = "사진").put("did", 1)
+            else -> view("button|필터|", app = "사진")
+        } }, { _, _ -> "tap \"필터\"" }, Ways(folder.newFile(), "a")).run("별로 실행해 줘")
+        assertEquals(10, pressed)
+        assertNotNull(said)
+    }
+
+    @Test fun recordKeepsTheLatestAndCanBeCleared() {
+        val record = Record(folder.root, most = 100)
+        for (n in 1..20) record.add("step", "model" to "tap \"$n\"\n", "why" to null)
+        val lines = record.read(10_000).trim().lines().map(::JSONObject)
+        assertEquals("tap \"20\"\n", lines.last().getString("model"))
+        assertFalse(lines.last().has("why"))
+        assertTrue(lines.size < 20)
+        assertEquals(record.read(10_000), record.read(10_000, skip = 30) + record.read(30))
+        record.clear()
+        assertEquals("", record.read(10_000))
+    }
+
+    @Test fun oneMoreIsOnePress() {
+        var level = 5
+        val said = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> view("button|크게|", "item|${++level}|", app = "소리").put("did", 1)
+            else -> view("button|크게|", "item|$level|", app = "소리")
+        } }, { messages, _ ->
+            val asked = messages.getJSONObject(messages.length() - 1).get("content").toString()
+            // The model would press for ever, and is asked before it does so again.
+            if ("Pressed: " in asked) if ("Pressed: 2 times" in asked) "ALL" else "MORE" else "tap \"크게\""
+        }, Ways(folder.newFile(), "a")).run("두 칸 올려 줘")
+        assertNull(said)
+        assertEquals(7, level)
+    }
+
+    @Test fun aSentenceAfterTheEndBecomesARequestOfItsOwn() {
+        val done = Asked("아침 일곱 시 알람 만들어 줘").apply { end(null) }
+        assertEquals("여덟 시 알람 만들어 줘", joined("여덟 시 것도", done) { messages ->
+            assertEquals("He asked: 아침 일곱 시 알람 만들어 줘\nAnswer: (done)\nNow he says: 여덟 시 것도", messages.getJSONObject(messages.length() - 1).getString("content"))
+            " 여덟 시 알람 만들어 줘 "
+        })
+        assertEquals("여덟 시 것도", joined("여덟 시 것도", done) { "" })
+    }
+
+    @Test fun anUnknownAppIsThoughtAboutOnceAndThenAskedFor() {
+        val thought = mutableListOf<Boolean>()
+        val orders = mutableListOf<String>()
+        val phone = settings()
+        fun agent(vararg replies: String): Agent {
+            val answers = model(*replies, thought = thought)
+            return Agent({ order -> orders += order.getString("op"); phone(order) }, { messages, think ->
+                if (messages.length() == 1) "NAME" else answers(messages, think)
+            }, Ways(folder.newFile(), "a"))
+        }
+        assertEquals("어느 앱을 열까요?", agent("say 헬로라는 앱이 없어요.", "say 어느 앱을 열까요?").run("헬로 실행해 줘"))
+        assertEquals(listOf(false, true), thought)
+        assertFalse("act" in orders)
+        assertNull(agent("say 설종이라는 앱이 없어요.", "open 설정", "done").run("설종 실행해 줘"))
+    }
+
+    @Test fun nothingIsPressedInVelorideItself() {
+        var acts = 0
+        assertNull(Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray(listOf("Veloride")))
+            "act" -> JSONObject().put("did", 1).put("self", true).also { acts++ }
+            else -> view("item|Veloride|", app = "홈")
+        } }, { _, _ -> "open Veloride" }, Ways(folder.newFile(), "a")).run("벨로라이드 열어 줘"))
+        assertEquals(1, acts)
     }
 
     @Test fun onlyWhatIsSaidToJoyCounts() {

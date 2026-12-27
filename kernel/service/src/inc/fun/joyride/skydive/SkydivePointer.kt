@@ -139,7 +139,13 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
             val y = last.y * h / oldh
             if (connecting) greetingPending = true else dismissGreeting()
             // A hidden Joy is put there when it next appears; a shown one glides there.
-            if (cursor.alpha == 0f) destination = PointF(x, y) else move(x, y, false, RESIZE_MS)
+            if (cursor.alpha == 0f) destination = PointF(x, y) else {
+                // On a smaller screen the old place may lie outside: the way begins at the edge, in sight.
+                cursor.animate().cancel()
+                cursor.translationX = cursor.translationX.coerceIn(0f, maxOf(0f, w - 44*d))
+                cursor.translationY = cursor.translationY.coerceIn(0f, maxOf(0f, h - 44*d))
+                move(x, y, false, RESIZE_MS)
+            }
         }
         showIfReady()
     }

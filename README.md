@@ -12,7 +12,7 @@ Veloride is a personal project. It is public so that its owner’s phones can up
 2. Tap **Log in with Tailscale** and approve the phone in your browser.
 3. Enter the address and an API key of your OpenCodeX server, then choose a model that can see pictures.
 4. Tap **Enable app access**, then turn on [**Veloride Controls**](docs/controls.jpg) in Android’s Accessibility settings.
-5. Tap **Start**, allow the microphone, and say what you want done. One request can follow another until you tap **Stop**.
+5. Tap **Start**, allow the microphone, and say what you want done. Joy greets you once he is connected. One request can follow another until you tap **Stop**.
 
 On Samsung Galaxy, go to **Accessibility → Installed apps → Veloride Controls** and turn on the top switch.
 
@@ -20,7 +20,11 @@ To launch from Quick Settings, open the **•••** menu, choose **Add to Quic
 
 To add a home screen widget, open the **•••** menu and choose [**Add Widget to Home**](docs/widget.png). Tap Joy in the widget to start. The widget stays empty until Joy is done.
 
-While it works, Veloride sends pictures and texts of the screen to the server you entered, and OpenCodeX passes them to the provider of the model you chose. Listening ends when you tap **Stop**, lock the screen, when another app takes the microphone, or after three minutes without words. It doesn’t press buttons whose words say that they send, buy, delete or share something, and tells you which one is left to you.
+While it works, Veloride sends pictures and texts of the screen to the server you entered, and OpenCodeX passes them to the provider of the model you chose. It doesn’t press buttons whose words say that they send, buy, delete or share something, and tells you which one is left to you.
+
+Listening ends when you tap **Stop**, lock the screen, when another app takes the microphone, or at the session limit of 60 minutes. Choose a shorter one with **••• → Session limit**. During a session, **••• → Mute microphone** closes the microphone while the request goes on.
+
+Joy goes on with a request when other things are heard. The phone keeps its own sound out of the microphone as in a call, and the model tells what was said to Joy from announcements, other people and noise. Correct him while he works, or say “stop”. He closes advertisements and notices that are in the way.
 
 If something isn’t where it looked first, it tries other places for up to 90 seconds. A way that worked is remembered on the phone for this device and Android version, and used again for the same request.
 
@@ -28,7 +32,7 @@ New versions are found when you open the app and in the background. Tap **Update
 
 ### Speech recognition
 
-What you say goes to the computer of the server address, port 8130, and nowhere else. Veloride doesn’t come with the service that recognizes it there: put one in front of the speech model of your choice, for example Whisper. It answers `POST /transcribe` with `{"text": "…"}`. The request is JSON: `audio_wav_b64` holds a WAV file (16 kHz, mono, 16 bit), and `private: true` asks it to keep the words out of its log. Make it reachable from your tailnet only.
+What you say goes to the computer of the server address, port 8130, and the words that were recognized go to the model like the rest of a request. Veloride doesn’t come with the service that recognizes speech there: put one in front of the speech model of your choice, for example Whisper. It answers `POST /transcribe` with `{"text": "…"}`. The request is JSON: `audio_wav_b64` holds a WAV file (16 kHz, mono, 16 bit), and `private: true` asks it to keep the words out of its log. Make it reachable from your tailnet only.
 
 ### Requests from other programs
 
@@ -45,6 +49,14 @@ adb shell "am broadcast -n $V --ez stop true"                      # stops it
 |---|---|
 |1|`started`, `working`, `done`, `stopped`, `said: …` with the words shown to you, or `idle`|
 |0|Not started: `busy`, `empty request` or `app control is off`|
+
+To find out why a request went wrong, read the record: the sentences that were heard and what they were taken for, and for each step the screen, the model’s answer and what came of it. It stays on the phone, at most 2 MB, never enters Android’s log, and may hold anything that was said or shown.
+
+```sh
+adb shell "am broadcast -n $V --es record read"                    # the latest 100,000 characters, one JSON object a line
+adb shell "am broadcast -n $V --es record read --ei skip 100000"   # those before them
+adb shell "am broadcast -n $V --es record clear"                   # deletes it
+```
 
 ## Develop
 

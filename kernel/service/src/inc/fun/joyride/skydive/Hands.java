@@ -59,10 +59,11 @@ final class Hands implements AutoCloseable {
     private static final int THUMB_HEIGHT = 120;
     /** What these words name cannot be taken back or reaches other people: left to the user's own finger. */
     private static final Pattern OWN_HAND = Pattern.compile(
-            "삭제|제거|초기화|재설정|비우기|보내기|전송|전화 ?걸기|통화|결제|구매|주문|송금|이체|로그아웃|탈퇴|공유|게시|업로드|동의|허용"
-                    + "|\\b(delete|remove|erase|reset|send|call|pay|buy|purchase|order|transfer|uninstall|log ?out|sign ?out|share|post|publish|upload|agree|allow)\\b"
+            "삭제|제거|초기화|재설정|비우기|버리기|저장 ?안 ?함|저장하지 않|보내기|전송|전화 ?걸기|통화|결제|구매|주문|송금|이체|신청|로그아웃|탈퇴|공유|게시|업로드|동의|수락|허용"
+                    + "|\\b(delete|remove|erase|reset|discard|don.t save|send|call|pay|buy|purchase|order|transfer|uninstall|log ?out|sign ?out|share|post|publish|upload|agree|accept|allow)\\b"
                     + "|[₩$€¥]\\s?\\d|\\d\\s?원",
             Pattern.CASE_INSENSITIVE);
+    private static final String LEFT = "left to the user's own hand: ";
 
     /** Goes on by itself once pressed; a second press would start it for something else. */
     private static final Pattern ONCE = Pattern.compile("설치|install", Pattern.CASE_INSENSITIVE);
@@ -115,6 +116,9 @@ final class Hands implements AutoCloseable {
         String label() { return String.join(" · ", words); }
     }
 
+    /** Words that belong to nothing that can be pressed, as far as Android tells. */
+    private record Loose(Rect box, String words) {}
+
     private static final class Look {
         int serial;
         int window;
@@ -122,6 +126,7 @@ final class Hands implements AutoCloseable {
         Rect area;
         final List<Element> elements = new ArrayList<>();
         final Set<String> texts = new LinkedHashSet<>();
+        final List<Loose> loose = new ArrayList<>();
     }
 
     Hands(SkydiveWindows ax) { this.ax = ax; }
@@ -163,7 +168,7 @@ final class Hands implements AutoCloseable {
         boolean pill = false;
         try { pill = own != null && own.showEndPill(message); }
         catch (RuntimeException e) { Log.w(TAG, "could not show the end message", e); }
-        if (!pill) Toast.makeText(ax, message, Toast.LENGTH_LONG).show();
+        if (!pill) Toast.makeText(ax, message, Toast.LENGTH_SHORT).show();
     }
 
     @Override public void close() {
@@ -182,11 +187,11 @@ final class Hands implements AutoCloseable {
                     case "look" -> look(out, in);
                     case "act" -> {
                         act(out, in);
-                        look(out, in);
+                        if (out.getInt("did") > 0 && own()) out.put("self", true); else look(out, in);
                     }
                     case "path" -> {
                         path(out, in);
-                        look(out, in);
+                        if (out.getInt("did") > 0 && own()) out.put("self", true); else look(out, in);
                     }
                     case "start" -> {
                         begin();
@@ -291,13 +296,18 @@ final class Hands implements AutoCloseable {
         }
     }
 
+    /** This app is in front. Straight after a step it was the step that opened it: he asked for it, and nothing is pressed here. */
+    private boolean own() {
+        AccessibilityNodeInfo root = ax.getRootInActiveWindow(0);
+        return root != null && ax.getPackageName().contentEquals(root.getPackageName());
+    }
+
     /** The user opened this app, perhaps to stop the request: nothing is done until he leaves it. True if it had to wait. */
     private boolean stepAside() throws Refused {
         long began = SystemClock.elapsedRealtime();
         for (boolean waited = false; ; waited = true) {
             if (stopped) throw new Refused("stopped by the user");
-            AccessibilityNodeInfo root = ax.getRootInActiveWindow(0);
-            if (root == null || !ax.getPackageName().contentEquals(root.getPackageName())) return waited;
+            if (!own()) return waited;
             if (SystemClock.elapsedRealtime() - began > ASIDE_MS) throw new Refused("this assistant's own screen is in front");
             SystemClock.sleep(50);
         }
@@ -305,11 +315,10 @@ final class Hands implements AutoCloseable {
 
     /** Leaves this app, where a request was typed. */
     private void leave() throws Refused {
-        AccessibilityNodeInfo root = ax.getRootInActiveWindow(0);
-        if (root == null || !ax.getPackageName().contentEquals(root.getPackageName())) return;
+        if (!own()) return;
         ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
         long until = SystemClock.elapsedRealtime() + 2000;
-        while ((root = ax.getRootInActiveWindow(0)) == null || ax.getPackageName().contentEquals(root.getPackageName())) {
+        while (ax.getRootInActiveWindow(0) == null || own()) {
             if (SystemClock.elapsedRealtime() > until) throw new Refused("the home screen did not come up");
             SystemClock.sleep(30);
         }
@@ -398,7 +407,13 @@ final class Hands implements AutoCloseable {
             here = null;
         }
         String words = words(n);
-        if (!words.isEmpty()) (here == null ? look.texts : here.words).add(words);
+        if (!words.isEmpty()) {
+            if (here != null) here.words.add(words);
+            else {
+                look.texts.add(words);
+                look.loose.add(new Loose(box, words));
+            }
+        }
         for (int i = 0; i < n.getChildCount(); i++) {
             AccessibilityNodeInfo child = n.getChild(i);
             if (child != null) walk(child, here, look);
@@ -574,6 +589,8 @@ final class Hands implements AutoCloseable {
             case "drag" -> {
                 int[] from = point(on, step, "x", "y");
                 int[] to = point(on, step, "x2", "y2");
+                // What is slid to send or to pay stands on the way or around it.
+                for (int i = 0; i <= 24; i++) spare(on, from[0] + (to[0] - from[0]) * i / 24, from[1] + (to[1] - from[1]) * i / 24);
                 gesture(stroke(from[0], from[1], to[0], to[1], 450));
             }
             case "scroll" -> scroll(on, step);
@@ -635,6 +652,22 @@ final class Hands implements AutoCloseable {
         return e;
     }
 
+    /** The smallest element at a point of the screen. */
+    private static Element at(Look on, int x, int y) {
+        Element found = null;
+        for (Element e : on.elements) if (e.box.contains(x, y) && (found == null || found.box.contains(e.box))) found = e;
+        return found;
+    }
+
+    /** Refuses a point whose words say that it is for the user's own finger, also where Android reports no button. */
+    private static void spare(Look on, int x, int y) throws Refused {
+        Element e = at(on, x, y);
+        if (e != null && OWN_HAND.matcher(e.label()).find()) throw new Refused(LEFT + cut(e.label(), 40));
+        // Words that cover a good part of the screen describe a page, not a button.
+        for (Loose l : on.loose)
+            if (l.box.contains(x, y) && l.box.height() < on.area.height() / 6 && OWN_HAND.matcher(l.words).find()) throw new Refused(LEFT + cut(l.words, 40));
+    }
+
     private void tap(Look on, JSONObject in, boolean hold) throws Exception {
         Element e = null;
         int[] at;
@@ -643,11 +676,10 @@ final class Hands implements AutoCloseable {
             at = new int[] {e.box.centerX(), e.box.centerY()};
         } else {
             at = point(on, in, "x", "y");
-            for (Element other : on.elements) {
-                if (other.box.contains(at[0], at[1]) && (e == null || e.box.contains(other.box))) e = other;
-            }
+            e = at(on, at[0], at[1]);
+            spare(on, at[0], at[1]);
         }
-        if (e != null && OWN_HAND.matcher(e.label()).find()) throw new Refused("left to the user's own hand: " + cut(e.label(), 40));
+        if (e != null && OWN_HAND.matcher(e.label()).find()) throw new Refused(LEFT + cut(e.label(), 40));
         if (e != null && ONCE.matcher(e.label()).find()) {
             if (pressedOnce) throw new Refused("already pressed for this request; it is under way: " + cut(e.label(), 40));
             pressedOnce = true;

@@ -273,6 +273,7 @@ class OverlayTest {
                     override fun run() {
                         if (cursor.alpha != 1f) faded.countDown()
                         tips.add(cursor.x + cursor.pivotX)
+                        if (cursor.x + cursor.pivotX > w / 2 || cursor.y + cursor.pivotY > h / 2) faded.countDown()
                         if (abs(cursor.x + cursor.pivotX - x / 2) < .001f &&
                             abs(cursor.y + cursor.pivotY - y / 2) < .001f) arrived.countDown()
                         else if (cursor.isAttachedToWindow) cursor.postOnAnimation(this)
@@ -280,9 +281,10 @@ class OverlayTest {
                 })
             }
             assertTrue(arrived.await(3, TimeUnit.SECONDS))
+            // In sight in every frame: neither faded nor beyond the edge of the smaller screen.
             assertEquals(1L, faded.count)
             // Joy travelled there frame by frame and did not jump.
-            if (ValueAnimator.areAnimatorsEnabled()) assertTrue(tips.any { it > x / 2 && it < x })
+            if (ValueAnimator.areAnimatorsEnabled()) assertTrue(tips.any { abs(it - x / 2) > 1 })
             scenario.onActivity {
                 assertEquals(-1f, cursor.scaleX, 0f)
                 assertEquals(-1f, cursor.scaleY, 0f)

@@ -66,6 +66,10 @@
     <string name="model_testing">Testing %1$s with a picture…</string>
     <string name="model_ready">%1$s is ready. It read a test picture in %2$.1f s.</string>
     <string name="listening">Listening</string>
+    <string name="session_active">Veloride is active</string>
+    <string name="ended_locked">Screen locked</string>
+    <string name="ended_taken">Another app took the microphone</string>
+    <string name="ended_microphone">The microphone couldn’t be opened</string>
     <string name="mute_microphone">Mute microphone</string>
     <string name="unmute_microphone">Unmute microphone</string>
     <string name="microphone_muted">Microphone muted</string>

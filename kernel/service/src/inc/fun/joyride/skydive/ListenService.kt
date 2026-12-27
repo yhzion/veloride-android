@@ -33,13 +33,13 @@ class ListenService : Service() {
     /** The session this service is for, so that its end ends no other. */
     private var session = 0
     private val locked = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = Ride.end()
+        override fun onReceive(context: Context, intent: Intent) = Ride.end(getString(R.string.ended_locked))
     }
     /** Android silences this app when another one, such as a call, takes the microphone. */
     private val taken = object : AudioManager.AudioRecordingCallback() {
         override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
             val own = recorder?.audioSessionId ?: return
-            if (configs.any { it.clientAudioSessionId == own && it.isClientSilenced }) Ride.end()
+            if (configs.any { it.clientAudioSessionId == own && it.isClientSilenced }) Ride.end(getString(R.string.ended_taken))
         }
     }
 
@@ -59,12 +59,13 @@ class ListenService : Service() {
                 stopSelf()
             }
             MUTE -> if (mine == Ride.number) silence()
-            UNMUTE -> if (mine == Ride.number && recorder == null && !listen()) Ride.end()
+            UNMUTE -> if (mine == Ride.number && recorder == null && !listen()) Ride.end(getString(R.string.ended_microphone))
             else -> {
                 startForeground(NOTE, note(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
                 session = mine
                 // Stopped before Android got round to starting this.
-                if (mine != Ride.number) stopSelf() else if (recorder == null && !Ride.muted && !listen()) Ride.end()
+                if (mine != Ride.number) stopSelf()
+                else if (recorder == null && !Ride.muted && !listen()) Ride.end(getString(R.string.ended_microphone))
             }
         }
         return START_NOT_STICKY
@@ -109,7 +110,7 @@ class ListenService : Service() {
                 while (filled < frame.size) {
                     val n = source.read(frame, filled, frame.size - filled)
                     if (n <= 0) {
-                        main.post { if (recorder === source) Ride.end() }
+                        main.post { if (recorder === source) Ride.end(getString(R.string.ended_microphone)) }
                         return
                     }
                     filled += n
@@ -126,7 +127,7 @@ class ListenService : Service() {
             NotificationChannel(CHANNEL, getString(R.string.listening_channel), NotificationManager.IMPORTANCE_LOW))
         val stop = PendingIntent.getService(this, 0, Intent(this, javaClass).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.notification_cursor)
-            .setContentTitle(getString(R.string.listening)).setContentText(getString(R.string.listening_stop))
+            .setContentTitle(getString(R.string.session_active)).setContentText(getString(R.string.listening_stop))
             .setContentIntent(stop).setOngoing(true)
             .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE).build()
     }
