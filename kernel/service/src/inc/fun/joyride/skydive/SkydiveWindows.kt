@@ -2,6 +2,8 @@ package inc.`fun`.joyride.skydive
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -22,6 +24,7 @@ class SkydiveWindows : AccessibilityService() {
         MainActivity.update()
     }
     override fun onUnbind(intent: Intent): Boolean {
+        dismissEndAlert()
         Ride.end()
         instance = null
         MainActivity.update()
@@ -33,6 +36,21 @@ class SkydiveWindows : AccessibilityService() {
     }
     override fun onInterrupt() { Ride.end() }
     override fun onAccessibilityEvent(event: AccessibilityEvent) = hands.happened(event)
+
+    // The non-interactive pill outlives the cursor's window.
+    private var endAlert: View? = null
+
+    internal fun dismissEndAlert() {
+        val banner = endAlert ?: return
+        endAlert = null
+        if (banner.parent != null) getSystemService(WindowManager::class.java)?.removeViewImmediate(banner)
+    }
+
+    internal fun keepEndPill(pill: View, durationMs: Long) {
+        dismissEndAlert()
+        endAlert = pill
+        pill.postDelayed({ if (endAlert === pill) dismissEndAlert() }, durationMs)
+    }
 }
 
 // Match specific panel contents because System UI also owns confirmation dialogs.

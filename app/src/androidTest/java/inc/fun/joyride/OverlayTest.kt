@@ -239,6 +239,61 @@ class OverlayTest {
         }
     }
 
+    @Test fun cursorStaysInSightAndGlidesToTheSamePlaceWhenTheScreenChangesSize() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val density = InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density
+            val w = 1000
+            val h = 1600
+            // Joy's picture reaches 41 dp beyond its tip, so this place is upright on the large screen
+            // and inside the flipped corner of the small one.
+            val x = w - 60 * density
+            val y = h - 60 * density
+            val laidOut = CountDownLatch(1)
+            val arrived = CountDownLatch(1)
+            val faded = CountDownLatch(1)
+            val tips = mutableListOf<Float>()
+            lateinit var pointer: SkydivePointer
+            lateinit var cursor: View
+            scenario.onActivity { activity ->
+                pointer = SkydivePointer(activity)
+                pointer.targetChanged(true)
+                // Joy is placed at once, as when a first move arrives before the overlay is laid out.
+                pointer.point(x, y)
+                pointer.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> laidOut.countDown() }
+                activity.addContentView(pointer, FrameLayout.LayoutParams(w, h))
+            }
+            assertTrue(laidOut.await(3, TimeUnit.SECONDS))
+            scenario.onActivity {
+                cursor = pointer.getChildAt(1)
+                assertEquals(1f, cursor.alpha, 0f)
+                assertEquals(1f, cursor.scaleX, 0f)
+                assertEquals(1f, cursor.scaleY, 0f)
+                pointer.layoutParams = FrameLayout.LayoutParams(w / 2, h / 2)
+                cursor.postOnAnimation(object : Runnable {
+                    override fun run() {
+                        if (cursor.alpha != 1f) faded.countDown()
+                        tips.add(cursor.x + cursor.pivotX)
+                        // The frame in which the size changes calls this before the new size is laid out.
+                        if (pointer.width == w / 2 && (cursor.x + cursor.pivotX > w / 2 || cursor.y + cursor.pivotY > h / 2)) faded.countDown()
+                        if (abs(cursor.x + cursor.pivotX - x / 2) < .001f &&
+                            abs(cursor.y + cursor.pivotY - y / 2) < .001f) arrived.countDown()
+                        else if (cursor.isAttachedToWindow) cursor.postOnAnimation(this)
+                    }
+                })
+            }
+            assertTrue(arrived.await(3, TimeUnit.SECONDS))
+            // In sight in every frame: neither faded nor beyond the edge of the smaller screen.
+            assertEquals(1L, faded.count)
+            // Joy travelled there frame by frame and did not jump.
+            if (ValueAnimator.areAnimatorsEnabled()) assertTrue(tips.any { abs(it - x / 2) > 1 })
+            scenario.onActivity {
+                assertEquals(-1f, cursor.scaleX, 0f)
+                assertEquals(-1f, cursor.scaleY, 0f)
+                pointer.targetChanged(false)
+            }
+        }
+    }
+
     @Test fun penAndCaptionShareDesktopColorsAndPreserveHex() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
@@ -352,7 +407,7 @@ class OverlayTest {
             }
             assertTrue(laidOut.await(3, TimeUnit.SECONDS))
             scenario.onActivity { activity ->
-                val words = banner.getChildAt(1) as TextView
+                val words = banner.getChildAt(0) as TextView
                 assertTrue(banner.isShown)
                 assertTrue(banner.width in 1..activity.window.decorView.width)
                 assertTrue(words.lineCount in 2..5)

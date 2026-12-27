@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.2
+
+- Joy carries on when something else is heard. Announcements, videos and other people no longer end your request or start a new one, and Android’s echo cancellation keeps the phone’s own sound out of the microphone. Correct him while he works, or say “stop”.
+- Asked to open an app, Joy opens it and stops, also when its name was misheard. If no app has that name, he asks which one you mean.
+- “One more” is one press. What you say shortly after a request builds on it: “at eight as well”, “no, to work”.
+- Advertisements and notices that cover an app are closed, and your request goes on. Joy never gets past one by accepting terms, discarding a draft or sliding to pay, and asks when several people or accounts fit.
+- There is one Joy on the screen. He stays while a message is shown, and always travels to where he goes, also when you fold the phone.
+- Sessions look like Joyride’s again: “Connecting...”, then “Let’s ride!”. Choose **••• → Session limit** (60 minutes unless you change it), and **••• → Mute microphone** during a session. When a session is cut short, Veloride tells you why.
+- Times, sums of money and calculations are entered correctly on keypads, such as a timer for an hour and a half or 3천만 원.
+- To find out why a request went wrong, read the record that stays on the phone. The README tells how.
+
 ## 0.3.1
 
 - Veloride has its own icon on the home screen: a pearl pointer on a warm coral background. It no longer looks the same as Joyride.

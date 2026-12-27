@@ -101,8 +101,12 @@ internal class ModelServer(context: Context) {
             .put("reasoning_content", "Answer now.").put("reasoning", "Answer now."))
         val body = JSONObject().put("model", model).put("temperature", 0).put("max_tokens", if (direct) 300 else 3000).put("messages", all)
         if (!direct) body.put("reasoning_effort", "low")
-        val answer = JSONObject(request("$origin/v1/chat/completions", saved.optString("key"), body, timeoutMs))
-        return answer.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content").trim()
+        val answer = request("$origin/v1/chat/completions", saved.optString("key"), body, timeoutMs)
+        return try {
+            JSONObject(answer).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content").trim()
+        } catch (_: JSONException) {
+            throw ServerFailure("The model server gave an answer that can’t be read.")
+        }
     }
 
     private fun request(url: String, key: String, body: JSONObject?, timeoutMs: Int): String {

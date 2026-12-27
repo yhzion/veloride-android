@@ -224,8 +224,10 @@ class MainActivity : ComponentActivity() {
                 }
                 val status = when {
                     controlsWait.deadline != 0L -> getString(R.string.controls_wait)
-                    Ride.voice -> getString(R.string.listening_home)
-                    else -> message
+                    !live -> message
+                    !Ride.voice -> getString(R.string.working)
+                    Ride.connecting -> getString(if (Ride.muted) R.string.connecting_muted else R.string.connecting)
+                    else -> getString(if (Ride.muted) R.string.microphone_muted else R.string.listening)
                 }
                 view.show(live, pendingStart, status, when {
                     newer != null -> getString(R.string.update_to, newer.version) to { show(Page.UPDATES) }
@@ -434,13 +436,35 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun chooseSessionLimit() {
+        val limit = SessionLimit(this)
+        val labels = limit.choices.map { resources.getQuantityString(R.plurals.session_minutes, it, it) }.toTypedArray()
+        dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.session_limit)
+            .setSingleChoiceItems(labels, limit.choices.indexOf(limit.minutes)) { picker, index ->
+                limit.minutes = limit.choices[index]
+                picker.dismiss()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
     private fun options(anchor: View) {
-        if (pendingStart || live || popup != null) return
+        if (pendingStart || popup != null) return
         val options = PopupMenu(this, anchor, Gravity.END, 0, R.style.InstantPopupMenu)
         fun item(title: Int, act: () -> Unit) = options.menu.add(title).setOnMenuItemClickListener {
             act()
             true
         }
+        // A voice session offers the microphone and nothing else; a request sent as text offers nothing.
+        if (live) {
+            if (!Ride.voice) return
+            item(if (Ride.muted) R.string.unmute_microphone else R.string.mute_microphone) { Ride.mute(!Ride.muted) }
+            options.setOnDismissListener { popup = null }
+            popup = options
+            return options.show()
+        }
+        item(R.string.session_limit, ::chooseSessionLimit)
         val newer = Updates.newer
         if (newer != null) options.menu.add(getString(R.string.update_to, newer.version)).setOnMenuItemClickListener {
             show(Page.UPDATES)
@@ -550,6 +574,9 @@ class MainActivity : ComponentActivity() {
         /** Opens the page about updates. */
         internal fun updates(context: Context) = Intent(context, MainActivity::class.java).setAction(UPDATES).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-        fun update() { visible?.refresh() }
+        fun update(text: String? = null) {
+            if (text != null) message = text
+            visible?.refresh()
+        }
     }
 }
