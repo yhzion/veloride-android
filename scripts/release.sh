@@ -32,9 +32,9 @@ last=$(git describe --tags --abbrev=0 --match 'v*' --exclude "$tag" 2>/dev/null 
 range=${last:+$last..}HEAD
 others=$(git log --format='%ae%n%ce' "$range" | sort -u | grep -vxF -e "$owner" -e noreply@github.com || true)
 [[ -z $others ]] || fail "Commits in $range with another address than $owner"
-secrets='BEGIN [A-Z ]*PRIVATE KEY|tskey-[a-z]+-|gh[pousr]_[A-Za-z0-9]{30}|github_pat_|sk-[A-Za-z0-9_-]{20}|AIza[0-9A-Za-z_-]{30}|ocx_[A-Za-z0-9_-]{20}|login\.tailscale\.com/a/[0-9a-z]{10}'
+secrets='BEGIN [A-Z ]*PRIVATE KEY|tskey-[a-z]+-|gh[pousr]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9]{10}|sk-[A-Za-z0-9_-]{20}|AIza[0-9A-Za-z_-]{30}|ocx_[A-Za-z0-9_-]{20}|login\.tailscale\.com/a/[0-9a-z]{10}'
 tailnet='\b100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+\b|\bfd7a:115c:a1e0:[0-9a-f:]+|[a-z0-9-]+\.ts\.net\b'
-invented='^(100\.64\.0\.[0-9]+|fd7a:115c:a1e0::1|example\.ts\.net)$'
+invented='^(100\.64\.0\.[17]|fd7a:115c:a1e0::1|example\.ts\.net)$'
 changes=$(mktemp)
 trap 'rm -f "$changes"' EXIT
 # With -m also what was added while merging.

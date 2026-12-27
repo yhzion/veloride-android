@@ -28,7 +28,7 @@ New versions are found when you open the app and in the background. Tap **Update
 
 ### Speech recognition
 
-What you say goes to the computer of the server address, port 8130, and nowhere else. The service there answers `POST /transcribe` with `{"text": "…"}`. The request is JSON: `audio_wav_b64` holds a WAV file (16 kHz, mono, 16 bit), and `private: true` asks it to keep the words out of its log. Make it reachable from your tailnet only.
+What you say goes to the computer of the server address, port 8130, and nowhere else. Veloride doesn’t come with the service that recognizes it there: put one in front of the speech model of your choice, for example Whisper. It answers `POST /transcribe` with `{"text": "…"}`. The request is JSON: `audio_wav_b64` holds a WAV file (16 kHz, mono, 16 bit), and `private: true` asks it to keep the words out of its log. Make it reachable from your tailnet only.
 
 ### Requests from other programs
 
@@ -62,7 +62,7 @@ Look for **Veloride Dev** and **Veloride Controls (Dev)** when testing alongside
 
 Bump `versionCode` and `versionName` ([semantic versioning](https://semver.org/)) in `app/build.gradle.kts`, and describe the version in `CHANGELOG.md`: phones show that text. The signing key is `release.p12` (alias `veloride`) with its one-line `password` file in `~/.local/share/veloride`; set `VELORIDE_KEY_DIR` to use another folder. Keep a copy: without this key, installed apps can’t be updated.
 
-Run `./scripts/release.sh` to test, sign, and verify. Once the version is merged into `main`, run `./scripts/release.sh --publish` there. It refuses to publish secrets, tailnet addresses, or commits with another address than the owner’s, and creates the GitHub Release that the app’s update check reads.
+Run `./scripts/release.sh` to test, sign, and verify. Once the version is merged into `main`, run `./scripts/release.sh --publish` there. It refuses to publish secrets, tailnet addresses and names, files that are not committed, or commits with another address than the owner’s, and creates the GitHub Release that the app’s update check reads.
 
 ---
 

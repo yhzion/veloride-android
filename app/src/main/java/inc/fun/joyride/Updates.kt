@@ -138,7 +138,7 @@ internal object Updates {
 
     /** What the background check has found, for the next time the app is looked at. */
     fun found(release: Release) {
-        if (work?.isActive != true && newer?.code != release.code) current.value = UpdateState.Found(release)
+        if (work?.isActive != true && current.value !is UpdateState.Installing && newer?.code != release.code) current.value = UpdateState.Found(release)
     }
 
     /** The user has seen to it that this app may install packages. */
@@ -235,7 +235,7 @@ internal object Updates {
     }
 
     private val signed = PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
-    /** Android 13 reads the certificates of a file only when asked in the old way too. */
+    /** By its published source, Android 13 reads the certificates of a file only when asked in the old way too. */
     @Suppress("DEPRECATION")
     private val signedFile = PackageManager.PackageInfoFlags.of((PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES).toLong())
     private fun installed(context: Context) = context.packageManager.getPackageInfo(context.packageName, signed)
