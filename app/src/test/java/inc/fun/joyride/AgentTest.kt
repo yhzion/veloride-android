@@ -39,6 +39,12 @@ class AgentTest {
         assertFalse(understand("tap \"1\"\ndone", keypad).done)
     }
 
+    @Test fun aSentenceBeforeTheCommandIsPassedOver() {
+        assertEquals("back", understand("일반 메뉴에는 없어서 뒤로 갈게요.back", keypad).steps.single().order.getString("do"))
+        assertEquals(1, understand("숫자를 눌러 보겠습니다. tap \"1\"", keypad).steps.single().order.getInt("id"))
+        assertEquals("설정에 있어요. tap 하세요.", understand("say 설정에 있어요. tap 하세요.", keypad).say)
+    }
+
     @Test fun formsWithPointsAndTextKeepTheirValues() {
         assertEquals("""{"do":"zoom","way":"in","x":500,"y":345}""", understand("zoom in 500,345", keypad).steps.single().order.toString().let { JSONObject(it) }
             .let { """{"do":"${it["do"]}","way":"${it["way"]}","x":${it["x"]},"y":${it["y"]}}""" })
@@ -55,9 +61,21 @@ class AgentTest {
     private val stopped = view("button|시작|")
     private val runs = view("button|일시중지|", "item|12|", look = 2)
 
+    /** Gives [replies] one after the other, and finds that what is not on a screen is no answer. */
+    private fun model(vararg replies: String, thought: MutableList<Boolean> = mutableListOf()): (JSONArray, Boolean) -> String {
+        val left = replies.toMutableList()
+        return { messages, think ->
+            val asked = messages.getJSONObject(messages.length() - 1).get("content").toString()
+            when {
+                !asked.startsWith("Request to a phone assistant") -> { thought += think; left.removeAt(0) }
+                "화면에 없" in asked -> "LOST"
+                else -> "FACT"
+            }
+        }
+    }
+
     /** A phone with a stop watch; [replies] are the model's. */
     private fun agent(ways: Ways, orders: MutableList<String>, vararg replies: String): Agent {
-        val left = replies.toMutableList()
         return Agent({ order ->
             orders += order.getString("op")
             when (order.getString("op")) {
@@ -66,7 +84,7 @@ class AgentTest {
                 "path" -> JSONObject(runs.toString()).put("did", order.getJSONArray("steps").length())
                 else -> JSONObject(runs.toString()).put("did", order.getJSONArray("steps").length())
             }
-        }, { left.removeAt(0) }, ways)
+        }, model(*replies), ways)
     }
 
     @Test fun learnedWayRunsAgainWithoutTheModel() {
@@ -86,27 +104,25 @@ class AgentTest {
     @Test fun wayThatNoLongerFitsIsForgotten() {
         val ways = Ways(folder.newFile(), "a / 16")
         ways.learn("시작해 줘", listOf(JSONObject().put("do", "open").put("name", "시계"), JSONObject().put("do", "tap").put("label", "옛 버튼")), listOf("x"))
-        val replies = mutableListOf("say 안 돼요.")
         val said = Agent({ order ->
             when (order.getString("op")) {
                 "apps" -> JSONObject().put("apps", JSONArray())
                 "start" -> JSONObject()
                 else -> JSONObject(stopped.toString()).put("did", 1).put("refused", "not on this screen")
             }
-        }, { replies.removeAt(0) }, ways).run("시작해 줘")
+        }, model("say 안 돼요."), ways).run("시작해 줘")
         assertEquals("안 돼요.", said)
         assertNull(ways.exact("시작해 줘")?.takeIf { it.outcome == listOf("x") })
     }
 
     /** A phone on which the learned way ends as [replay] says. */
     private fun replaying(ways: Ways, replay: JSONObject, vararg replies: String): Agent {
-        val left = replies.toMutableList()
         return Agent({ order -> when (order.getString("op")) {
             "apps" -> JSONObject().put("apps", JSONArray())
             "start" -> JSONObject()
             "path" -> replay
             else -> JSONObject(runs.toString()).put("did", 1)
-        } }, { left.removeAt(0) }, ways)
+        } }, model(*replies), ways)
     }
 
     private val open = JSONObject().put("do", "open").put("name", "시계")
@@ -132,7 +148,59 @@ class AgentTest {
             "apps" -> JSONObject().put("apps", JSONArray())
             "start" -> stopped
             else -> JSONObject(stopped.toString()).put("did", 1)
-        } }, { "tap 5,5" }, Ways(folder.newFile(), "a")).run("해 줘")
+        } }, { _, _ -> "tap 5,5" }, Ways(folder.newFile(), "a")).run("해 줘")
         assertEquals("눌러 봤지만 화면이 바뀌지 않아 멈췄어요.", said)
+    }
+
+    /** Settings with two sections, of which only the second one tells the version. */
+    private fun settings(): (JSONObject) -> JSONObject {
+        val screens = mapOf("홈" to view("item|설정|", app = "홈"), "설정" to view("item|일반|", "item|휴대전화 정보|", app = "설정"),
+            "일반" to view("item|마우스|", app = "설정"), "휴대전화 정보" to view("item|안드로이드 버전 17|", app = "설정"))
+        var at = "홈"
+        return { order ->
+            if (order.getString("op") == "apps") JSONObject().put("apps", JSONArray(listOf("설정"))) else {
+                val steps = order.optJSONArray("steps") ?: JSONArray()
+                for (i in 0 until steps.length()) steps.getJSONObject(i).let { step ->
+                    at = when (step.getString("do")) {
+                        "tap" -> step.optString("label").ifEmpty { screens.getValue(at).getJSONArray("elements").getJSONObject(step.getInt("id") - 1).getString("head") }
+                        else -> "설정"
+                    }
+                }
+                JSONObject(screens.getValue(at).toString()).put("did", steps.length())
+            }
+        }
+    }
+
+    @Test fun searchGoesOnWhereTheThingIsNotAndRemembersTheStraightWay() {
+        val ways = Ways(folder.newFile(), "a / 17")
+        val thought = mutableListOf<Boolean>()
+        val said = Agent(settings(), model("open 설정", "tap \"일반\"", "say 이 화면에 없어요.", "back", "tap \"휴대전화 정보\"", "say 17이에요.", thought = thought), ways).run("버전이 뭐야?")
+        assertEquals("17이에요.", said)
+        // It thinks only once it has gone wrong.
+        assertEquals(listOf(false, false, false, true, true, true), thought)
+        val way = ways.exact("버전이 뭐야?")!!
+        assertTrue(way.answer)
+        assertEquals(listOf("open 설정", "tap 휴대전화 정보"), List(way.steps.length()) { way.steps.getJSONObject(it) }.map { it.getString("do") + " " + it.optString("label", it.optString("name")) })
+        // The next time only the answer is read anew.
+        assertEquals("17이에요.", Agent(settings(), model("say 17이에요."), ways).run("버전이 뭐야?"))
+    }
+
+    @Test fun numberThatIsNotOnTheScreenIsNotBelieved() {
+        assertEquals("17", unseen("안드로이드 17이에요.", view("item|안드로이드|")))
+        val said = Agent(settings(), model("open 설정", "say 안드로이드 16이에요.", "tap \"휴대전화 정보\"", "say 17이에요."), Ways(folder.newFile(), "a")).run("버전이 뭐야?")
+        assertEquals("17이에요.", said)
+    }
+
+    @Test fun searchEndsWhenTheThingIsNowhere() {
+        val ways = Ways(folder.newFile(), "a")
+        assertEquals("이 화면에 없어요.", Agent(settings(), { messages, _ ->
+            if (messages.length() == 1) "LOST" else "say 이 화면에 없어요."
+        }, ways).run("버전이 뭐야?"))
+        assertNull(ways.exact("버전이 뭐야?"))
+        // In and out of the same section is no search either.
+        assertEquals("여러 곳을 찾아봤지만 못 찾았어요. 찾아본 곳: 설정, 일반", Agent(settings(), { messages, _ ->
+            val screen = messages.getJSONObject(messages.length() - 1).get("content").toString().substringAfter("Elements:").substringBefore("Steps already")
+            if ("마우스" in screen) "back" else if ("일반" in screen) "tap \"일반\"" else "open 설정"
+        }, ways).run("버전이 뭐야?"))
     }
 }

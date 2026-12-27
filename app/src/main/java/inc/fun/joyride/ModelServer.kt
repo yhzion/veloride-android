@@ -84,7 +84,7 @@ internal class ModelServer(context: Context) {
     }
 
     /** Blocks. What the chosen model replies to [messages]. */
-    fun ask(messages: JSONArray): String = ask(model, saved.optBoolean("direct"), messages, 30_000)
+    fun ask(messages: JSONArray, think: Boolean): String = ask(model, saved.optBoolean("direct") && !think, messages, 30_000)
 
     /** Blocks. The words in [wav]. The service gets no API key, and is asked to keep the words out of its log. */
     fun hear(wav: ByteArray): String {
