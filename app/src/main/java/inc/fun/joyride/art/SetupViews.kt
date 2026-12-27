@@ -393,12 +393,7 @@ internal class ModelView(context: Context, back: () -> Unit, connect: (String, S
     init {
         orientation = VERTICAL
         setPagePadding(top = context.dp(4))
-        addView(ImageButton(context).apply {
-            setImageResource(R.drawable.back)
-            contentDescription = "Back"
-            background = null
-            setOnClickListener { back() }
-        }, LayoutParams(context.dp(48), context.dp(48)).apply { marginStart = -context.dp(18) })
+        addBack(back)
         addView(context.title(context.getString(R.string.server_title)), MATCH_PARENT, WRAP_CONTENT)
         addView(context.label(context.getString(R.string.server_detail)), LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(16) })
         addView(address, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(28) })
@@ -427,6 +422,49 @@ internal class ModelView(context: Context, back: () -> Unit, connect: (String, S
         key.setHint(R.string.server_key_saved)
         action.setText(R.string.server_change)
         done.visibility = VISIBLE
+    }
+}
+
+private fun LinearLayout.addBack(back: () -> Unit) = addView(ImageButton(context).apply {
+    setImageResource(R.drawable.back)
+    contentDescription = "Back"
+    background = null
+    setOnClickListener { back() }
+}, LinearLayout.LayoutParams(context.dp(48), context.dp(48)).apply { marginStart = -context.dp(18) })
+
+/** Whether there is a newer version, what it brings, and the way to get it. */
+internal class UpdatesView(context: Context, back: () -> Unit, act: () -> Unit) : LinearLayout(context) {
+    private val heading = context.title("")
+    private val detail = context.label("")
+    private val notes = context.label("", color = ink).apply {
+        gravity = Gravity.START
+        breakStrategy = LineBreaker.BREAK_STRATEGY_SIMPLE
+        setLineSpacing(context.dp(4).toFloat(), 1f)
+    }
+    private val status = context.label("").apply { accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE }
+    private val action = context.pill("") { act() }
+
+    init {
+        orientation = VERTICAL
+        setPagePadding(top = context.dp(4))
+        addBack(back)
+        addView(heading, MATCH_PARENT, WRAP_CONTENT)
+        addView(detail, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(16) })
+        addView(notes, LayoutParams(MATCH_PARENT, 0, 1f).apply { topMargin = context.dp(28) })
+        addView(status, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(20) })
+        addView(action, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(20) })
+    }
+
+    fun show(title: String, installed: String, changes: String, act: Int, said: String = "", busy: Boolean = false, failed: Boolean = false) {
+        heading.text = title
+        detail.text = installed
+        notes.text = changes
+        status.text = said
+        status.visibility = if (said.isEmpty()) GONE else VISIBLE
+        status.setTextColor(if (failed) 0xffff9b9b.toInt() else muted)
+        action.setText(act)
+        action.isEnabled = !busy
+        action.alpha = if (busy) .6f else 1f
     }
 }
 
@@ -518,18 +556,19 @@ internal class HomeView(context: Context, start: () -> Unit, options: (View) -> 
         status.offsetTopAndBottom(control.bottom + context.dp(16) - status.top)
     }
 
-    fun show(live: Boolean, pending: Boolean, message: String, addWidget: (() -> Unit)? = null) {
+    /** [offer] is a line to press, shown while there is nothing else to say. */
+    fun show(live: Boolean, pending: Boolean, message: String, offer: Pair<String, () -> Unit>? = null) {
         (art.getChildAt(0) as? SkyView)?.setLive(live)
         button.text = if (live) "Stop" else "Start"
         button.contentDescription = context.getString(if (live) R.string.stop_session else R.string.start_voice)
         button.isEnabled = live || !pending
         button.isLongClickable = !live && !pending
         menu.visibility = if (pending) INVISIBLE else VISIBLE
-        if (addWidget != null && !live && !pending && message.isEmpty()) {
-            status.setText(R.string.add_widget)
+        if (offer != null && !live && !pending && message.isEmpty()) {
+            status.text = offer.first
             status.setTextColor(0xff67b3ff.toInt())
             status.minimumHeight = context.dp(48)
-            status.setOnClickListener { addWidget() }
+            status.setOnClickListener { offer.second() }
             status.isFocusable = true
             status.visibility = VISIBLE
         } else {

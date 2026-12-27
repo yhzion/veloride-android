@@ -65,6 +65,22 @@
     <string name="listening_stop">Tap to stop listening and control.</string>
     <string name="listening_channel">Voice session</string>
     <string name="microphone_needed">Allow microphone access to talk to Joy.</string>
+    <string name="updates">Updates</string>
+    <string name="update_check">Check for updates</string>
+    <string name="update_to">Update to %1$s</string>
+    <string name="update_title">Veloride %1$s is available</string>
+    <string name="update_tap">Tap to see what changed.</string>
+    <string name="update_installed">You have version %1$s.</string>
+    <string name="update_checking">Checking for a newer version…</string>
+    <string name="update_newest">You have the newest version</string>
+    <string name="update_check_failed">I couldn’t check for updates. Check your connection and try again.</string>
+    <string name="update_install">Download and install</string>
+    <string name="update_loading">Downloading… %1$d%%</string>
+    <string name="update_installing">Installing… Veloride closes when it’s done. Open it again afterwards.</string>
+    <string name="update_allow">Allow Veloride to install updates, then return here and try again.</string>
+    <string name="update_failed">The update didn’t come through. Check your connection and try again.</string>
+    <string name="update_untrusted">The downloaded file isn’t the published version, so I didn’t install it.</string>
+    <string name="update_refused">Android didn’t install the update.</string>
     <string name="skip">Skip for now</string>
     <string name="sign_in_channel">Sign-in</string>
 </resources>

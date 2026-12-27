@@ -31,7 +31,7 @@ import inc.`fun`.joyride.skydive.SkydiveWindows
 import kotlinx.coroutines.*
 
 class MainActivity : ComponentActivity() {
-    private enum class Page { WELCOME, TAILNET, MODEL, ACCESS, HOME }
+    private enum class Page { WELCOME, TAILNET, MODEL, ACCESS, HOME, UPDATES }
     private val server by lazy { ModelServer(applicationContext) }
     private val setup by lazy { getSharedPreferences("setup", MODE_PRIVATE) }
     private val live get() = Ride.active
@@ -52,6 +52,8 @@ class MainActivity : ComponentActivity() {
     /** Open the Tailscale login page by itself once, when the node has got it. */
     private var openTailnetLogin = false
     private var tailnetUpdates: Job? = null
+    private var versionUpdates: Job? = null
+    private var openUpdates = false
     private enum class AccessStep { INTRO, GUIDE, RETRY }
     private var accessStep = AccessStep.INTRO
     private var widgetStart = false
@@ -89,11 +91,13 @@ class MainActivity : ComponentActivity() {
         show(when {
             live -> Page.HOME
             saved != null -> saved
+            state == null && intent.action == UPDATES -> Page.UPDATES
             !setup.getBoolean("welcomed", false) -> Page.WELCOME
             // Once set up, Home stays home: Start leads to whatever is missing.
             setup.getBoolean("finished", false) -> Page.HOME
             else -> nextSetupPage()
         })
+        Updates.appOpened(this)
     }
 
     private fun nextSetupPage() = when {
@@ -135,6 +139,10 @@ class MainActivity : ComponentActivity() {
             Page.HOME -> HomeView(this, { if (live) Ride.end() else startRide() }, ::options) {
                 browse(Uri.parse("https://discord.gg/qYBbGmwBhr"))
             }
+            Page.UPDATES -> {
+                UpdateCheck.forget(this)
+                UpdatesView(this, ::goBack, ::getUpdate)
+            }
         }
         // A key must not end up in a screenshot, also not in one this app takes itself.
         if (next == Page.MODEL) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -160,6 +168,7 @@ class MainActivity : ComponentActivity() {
         when (page) {
             Page.TAILNET -> if (finished) show(Page.HOME) else { unwrapped = true; show(Page.WELCOME) }
             Page.MODEL -> show(if (finished) Page.HOME else Page.TAILNET)
+            Page.UPDATES -> show(if (finished) Page.HOME else nextSetupPage())
             Page.ACCESS -> {
                 if (accessStep != AccessStep.INTRO && controlsEnabled) return finishSetup()
                 when (accessStep) {
@@ -209,7 +218,8 @@ class MainActivity : ComponentActivity() {
                         ControlsWait.Result.IDLE -> Unit
                     }
                 }
-                if (!widgetStart && !live && !pendingStart && message.isEmpty() && visible === this) {
+                val newer = Updates.newer
+                if (newer == null && !widgetStart && !live && !pendingStart && message.isEmpty() && visible === this) {
                     offerWidget = offerWidget || StartWidget.takeOffer(this, setup)
                 }
                 val status = when {
@@ -217,8 +227,41 @@ class MainActivity : ComponentActivity() {
                     Ride.voice -> getString(R.string.listening_home)
                     else -> message
                 }
-                view.show(live, pendingStart, status, if (offerWidget) ::addWidget else null)
+                view.show(live, pendingStart, status, when {
+                    newer != null -> getString(R.string.update_to, newer.version) to { show(Page.UPDATES) }
+                    offerWidget -> getString(R.string.add_widget) to ::addWidget
+                    else -> null
+                })
             }
+            is UpdatesView -> showUpdates(view)
+        }
+    }
+
+    private fun showUpdates(view: UpdatesView) {
+        val installed = getString(R.string.update_installed, packageManager.getPackageInfo(packageName, 0).versionName)
+        val state = Updates.state.value
+        val newer = Updates.newer ?: return view.show(getString(if (state is UpdateState.Newest) R.string.update_newest else R.string.updates), installed, "",
+            R.string.update_check, when (state) {
+                is UpdateState.Checking -> getString(R.string.update_checking)
+                is UpdateState.CheckFailed -> getString(R.string.update_check_failed)
+                else -> ""
+            }, busy = state is UpdateState.Checking, failed = state is UpdateState.CheckFailed)
+        val problem = (state as? UpdateState.Found)?.problem
+        view.show(getString(R.string.update_title, newer.version), installed, newer.notes, R.string.update_install, when (state) {
+            is UpdateState.Loading -> getString(R.string.update_loading, state.percent)
+            is UpdateState.Installing -> getString(R.string.update_installing)
+            else -> problem?.let(::getString).orEmpty()
+        }, busy = state !is UpdateState.Found, failed = problem != null)
+    }
+
+    private fun getUpdate() {
+        if (Updates.newer == null) return Updates.check(this)
+        if (packageManager.canRequestPackageInstalls()) return Updates.install(this)
+        try {
+            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", packageName, null)))
+            Toast.makeText(this, R.string.update_allow, Toast.LENGTH_LONG).show()
+        } catch (_: ActivityNotFoundException) {
+            Updates.notInstalled(R.string.update_refused)
         }
     }
 
@@ -398,6 +441,11 @@ class MainActivity : ComponentActivity() {
             act()
             true
         }
+        val newer = Updates.newer
+        if (newer != null) options.menu.add(getString(R.string.update_to, newer.version)).setOnMenuItemClickListener {
+            show(Page.UPDATES)
+            true
+        }
         item(R.string.add_widget, ::addWidget)
         item(R.string.add_tile, ::addTile)
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) item(R.string.replay_setup) {
@@ -406,6 +454,10 @@ class MainActivity : ComponentActivity() {
         }
         item(R.string.model) { show(Page.MODEL) }
         item(R.string.tailnet) { show(Page.TAILNET) }
+        if (newer == null && Updates.possible(this)) item(R.string.update_check) {
+            show(Page.UPDATES)
+            Updates.check(this)
+        }
         options.setOnDismissListener { popup = null }
         popup = options
         options.show()
@@ -444,6 +496,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         widgetStart = isWidgetStart(intent)
+        openUpdates = intent.action == UPDATES
     }
 
     override fun onResume() {
@@ -451,7 +504,12 @@ class MainActivity : ComponentActivity() {
         visible = this
         if (page == Page.TAILNET) stopService(Intent(this, SignInService::class.java))
         tailnetUpdates = lifecycleScope.launch { Tailnet.state.collect { if (page == Page.TAILNET) refresh() } }
+        versionUpdates = lifecycleScope.launch { Updates.state.collect { if (page == Page.HOME || page == Page.UPDATES) refresh() } }
         refresh()
+        if (openUpdates) {
+            openUpdates = false
+            if (!live && !pendingStart) show(Page.UPDATES)
+        }
         if (widgetStart) {
             widgetStart = false
             if (page == Page.HOME && !live && !pendingStart) {
@@ -463,6 +521,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         tailnetUpdates?.cancel()
+        versionUpdates?.cancel()
         main.removeCallbacks(reconnectTimeout)
         popup?.dismiss()
         offerWidget = false
@@ -485,6 +544,11 @@ class MainActivity : ComponentActivity() {
         private var visible: MainActivity? = null
         private var message = ""
         private const val MICROPHONE = 1
+        private const val UPDATES = "inc.fun.joyride.UPDATES"
+
+        internal val open get() = visible != null
+        /** Opens the page about updates. */
+        internal fun updates(context: Context) = Intent(context, MainActivity::class.java).setAction(UPDATES).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
         fun update() { visible?.refresh() }
     }
