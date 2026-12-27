@@ -29,6 +29,9 @@ object Ride {
     /** The microphone is open, and one request may follow another. */
     internal var voice = false
         private set
+    /** What became of the latest request, for the program that sent it. */
+    internal var outcome = "idle"
+        private set
     private var idle: Job? = null
 
     /** Whether the one [request] has begun: not without app control, nor while a session lasts. */
@@ -103,6 +106,7 @@ object Ride {
     /** Does [request] and says what there is to say. */
     private suspend fun carryOut(ax: SkydiveWindows, request: String) {
         val began = SystemClock.elapsedRealtime()
+        outcome = "working"
         val message = try {
             connected(ax)
             withContext(Dispatchers.IO) {
@@ -120,6 +124,7 @@ object Ride {
             Log.w(TAG, "Request failed", e)
             "Something went wrong, so I stopped."
         }
+        outcome = if (message == null) "done" else "said: $message"
         tell(ax, message)
         Log.i(TAG, "finished ${if (message == null) "silently" else "with a message"} in ${SystemClock.elapsedRealtime() - began} ms")
     }
@@ -144,6 +149,7 @@ object Ride {
         val ax = SkydiveWindows.instance
         ax?.hands?.stop()
         job?.cancel()
+        if (outcome == "working") outcome = "stopped"
         val app = ax?.applicationContext ?: return run { running.value = false }
         if (talked) app.stopService(Intent(app, ListenService::class.java))
         finish(app)
@@ -167,18 +173,19 @@ object Ride {
 }
 
 /**
- * A request sent by a computer over adb instead of being typed on the phone:
- * `adb shell am broadcast -n io.github.yhzion.veloride/inc.fun.joyride.skydive.RequestReceiver --es text "'…'"`.
- * The manifest lets only holders of DUMP send it, which are adb and the system.
+ * The interface for other programs; the README describes it. The manifest lets only holders of DUMP use it, which are
+ * adb and the system: whoever may send requests can operate the whole phone.
  */
 class RequestReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val text = intent.getStringExtra("text").orEmpty()
-        resultCode = if (Ride.start(text)) 1 else 0
-        resultData = when {
-            SkydiveWindows.instance == null -> "app control is off"
-            resultCode == 1 -> "started"
-            else -> "busy or empty request"
+        val text = intent.getStringExtra("text")
+        if (intent.getBooleanExtra("stop", false)) Ride.end()
+        else if (text != null && !Ride.start(text)) {
+            resultCode = 0
+            resultData = if (SkydiveWindows.instance == null) "app control is off" else if (Ride.active) "busy" else "empty request"
+            return
         }
+        resultCode = 1
+        resultData = if (text != null) "started" else Ride.outcome
     }
 }
