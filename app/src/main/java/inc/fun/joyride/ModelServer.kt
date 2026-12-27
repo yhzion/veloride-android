@@ -25,6 +25,9 @@ internal fun serverOrigin(typed: String): String? {
     return "${uri.scheme}://$host" + if (port == -1) "" else ":$port"
 }
 
+/** Speech recognition runs on the same computer as the model server at [origin]. */
+internal fun speechAddress(origin: String) = "http://${URI(origin).host}:8130/transcribe"
+
 /** The models that can look at a screen, those served on the server itself first. */
 internal fun screenModels(answer: String): List<String> {
     val all = JSONObject(answer).getJSONArray("data")
@@ -52,7 +55,7 @@ internal class ModelServer(context: Context) {
     /** Blocks. The models of the server at [origin], which is saved once it has answered; an empty [key] keeps the saved one. */
     fun connect(origin: String, key: String): List<String> {
         val used = key.ifEmpty { if (origin == this.origin) saved.optString("key") else "" }
-        val models = screenModels(request(origin, used, "models", null, 15_000))
+        val models = screenModels(request("$origin/v1/models", used, null, 15_000))
         if (origin != this.origin) saved = JSONObject()
         save(saved.put("origin", origin).put("key", used))
         return models
@@ -83,17 +86,23 @@ internal class ModelServer(context: Context) {
     /** Blocks. What the chosen model replies to [messages]. */
     fun ask(messages: JSONArray): String = ask(model, saved.optBoolean("direct"), messages, 30_000)
 
+    /** Blocks. The words in [wav]. The service gets no API key, and is asked to keep the words out of its log. */
+    fun hear(wav: ByteArray): String {
+        val body = JSONObject().put("audio_wav_b64", Base64.encodeToString(wav, Base64.NO_WRAP)).put("private", true)
+        return JSONObject(request(speechAddress(origin), "", body, 15_000)).optString("text").trim()
+    }
+
     private fun ask(model: String, direct: Boolean, messages: JSONArray, timeoutMs: Int): String {
         val all = if (!direct) messages else JSONArray(messages.toString()).put(JSONObject().put("role", "assistant").put("content", "")
             .put("reasoning_content", "Answer now.").put("reasoning", "Answer now."))
         val body = JSONObject().put("model", model).put("temperature", 0).put("max_tokens", if (direct) 300 else 3000).put("messages", all)
         if (!direct) body.put("reasoning_effort", "low")
-        val answer = JSONObject(request(origin, saved.optString("key"), "chat/completions", body, timeoutMs))
+        val answer = JSONObject(request("$origin/v1/chat/completions", saved.optString("key"), body, timeoutMs))
         return answer.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content").trim()
     }
 
-    private fun request(origin: String, key: String, path: String, body: JSONObject?, timeoutMs: Int): String {
-        val answer = ByteBuffer.wrap(TailnetNative.http("$origin/v1/$path", key, body?.toString()?.toByteArray(), timeoutMs))
+    private fun request(url: String, key: String, body: JSONObject?, timeoutMs: Int): String {
+        val answer = ByteBuffer.wrap(TailnetNative.http(url, key, body?.toString()?.toByteArray(), timeoutMs))
         val status = answer.getInt()
         val text = String(answer.array(), 4, answer.array().size - 4)
         if (status == 200) return text

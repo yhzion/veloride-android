@@ -1,11 +1,13 @@
 package inc.`fun`.joyride
 
+import android.Manifest
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.app.StatusBarManager
 import android.content.*
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.Icon
 import android.net.Uri
@@ -14,12 +16,10 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
-import android.text.InputType
 import android.text.TextUtils
 import android.view.*
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.animation.DecelerateInterpolator
-import android.view.inputmethod.EditorInfo
 import android.widget.*
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
@@ -65,6 +65,8 @@ class MainActivity : ComponentActivity() {
         container = ScrollView(this).apply {
             isFillViewport = true
             isVerticalScrollBarEnabled = false
+            // Neither a server address nor a request is for a password manager to fill or save.
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
             setOnApplyWindowInsetsListener { v, insets ->
                 val safe = insets.getInsets(WindowInsets.Type.systemBars() or
                     WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
@@ -192,8 +194,13 @@ class MainActivity : ComponentActivity() {
                         ControlsWait.Result.ENABLE -> return show(Page.ACCESS)
                         ControlsWait.Result.WAIT -> main.postAtTime(reconnectTimeout, controlsWait.deadline)
                         ControlsWait.Result.READY -> {
-                            pendingStart = false
-                            askRequest()
+                            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+                                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS), MICROPHONE)
+                            else {
+                                pendingStart = false
+                                // Starting refreshes this page: not from within its own refresh.
+                                main.post(::listen)
+                            }
                         }
                         ControlsWait.Result.TIMEOUT -> {
                             pendingStart = false
@@ -205,7 +212,11 @@ class MainActivity : ComponentActivity() {
                 if (!widgetStart && !live && !pendingStart && message.isEmpty() && visible === this) {
                     offerWidget = offerWidget || StartWidget.takeOffer(this, setup)
                 }
-                val status = if (controlsWait.deadline != 0L) getString(R.string.controls_wait) else message
+                val status = when {
+                    controlsWait.deadline != 0L -> getString(R.string.controls_wait)
+                    Ride.voice -> getString(R.string.listening_home)
+                    else -> message
+                }
                 view.show(live, pendingStart, status, if (offerWidget) ::addWidget else null)
             }
         }
@@ -410,32 +421,20 @@ class MainActivity : ComponentActivity() {
         refresh()
     }
 
-    private fun askRequest() {
-        val input = EditText(this).apply {
-            hint = getString(R.string.request_hint)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-            imeOptions = EditorInfo.IME_ACTION_GO
-        }
-        val frame = FrameLayout(this).apply {
-            setPadding(dp(24), dp(8), dp(24), 0)
-            addView(input)
-        }
-        fun go() {
-            if (input.text.isBlank()) return
-            dialog?.dismiss()
-            if (!Ride.start(input.text.toString())) {
-                message = getString(R.string.controls_timeout)
-                refresh()
-            }
-        }
-        input.setOnEditorActionListener { _, _, _ -> go(); true }
-        dialog = AlertDialog.Builder(this).setTitle(R.string.request_title).setView(frame)
-            .setPositiveButton(R.string.request_go) { _, _ -> go() }
-            .setNegativeButton(android.R.string.cancel, null).create().apply {
-                window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
-                show()
-            }
-        input.requestFocus()
+    private fun listen() {
+        if (live || visible !== this) return
+        if (!Ride.listen()) message = getString(R.string.controls_timeout)
+        refresh()
+    }
+
+    override fun onRequestPermissionsResult(code: Int, names: Array<String>, grants: IntArray) {
+        super.onRequestPermissionsResult(code, names, grants)
+        if (code != MICROPHONE || !pendingStart) return
+        pendingStart = false
+        // Without notifications Android still shows that the microphone is in use.
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) main.post(::listen)
+        else message = getString(R.string.microphone_needed)
+        refresh()
     }
 
     // Only the private widget alias may request Start. Recents and ordinary launches just open the UI.
@@ -485,6 +484,7 @@ class MainActivity : ComponentActivity() {
         @SuppressLint("StaticFieldLeak") // Only between onResume and onPause.
         private var visible: MainActivity? = null
         private var message = ""
+        private const val MICROPHONE = 1
 
         fun update() { visible?.refresh() }
     }

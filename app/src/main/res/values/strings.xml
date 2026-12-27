@@ -60,9 +60,11 @@
     <string name="model_choose">Choose a model</string>
     <string name="model_testing">Testing %1$s with a picture…</string>
     <string name="model_ready">%1$s is ready. It read a test picture in %2$.1f s.</string>
-    <string name="request_title">What should I do?</string>
-    <string name="request_hint">Turn on the dark theme</string>
-    <string name="request_go">Go</string>
+    <string name="listening">Listening</string>
+    <string name="listening_home">I’m listening. Say what you want done.</string>
+    <string name="listening_stop">Tap to stop listening and control.</string>
+    <string name="listening_channel">Voice session</string>
+    <string name="microphone_needed">Allow microphone access to talk to Joy.</string>
     <string name="skip">Skip for now</string>
     <string name="sign_in_channel">Sign-in</string>
 </resources>
