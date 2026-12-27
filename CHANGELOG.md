@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- Veloride has its own icon on the home screen: a pearl pointer on a warm coral background. It no longer looks the same as Joyride.
+
 ## 0.3.0
 
 - Tap **Start** and say what you want done. Joy listens until you tap **Stop**, lock the screen or say nothing for three minutes. Speech is recognized on your own computer.
