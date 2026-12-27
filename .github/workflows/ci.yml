@@ -16,7 +16,8 @@ concurrency:
 jobs:
   check:
     # The owner's workstation: its service provides ANDROID_HOME and JAVA_HOME, and Go is installed.
-    # Safe only while this repository is private.
+    # The repository is public, so code from a fork never runs here; its pull requests also wait for approval.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux, x64, veloride]
     timeout-minutes: 30
     steps:
@@ -26,7 +27,7 @@ jobs:
         working-directory: native/tailscale
         run: CGO_CFLAGS="-I$JAVA_HOME/include -I$JAVA_HOME/include/linux" go test ./...
 
-      # The release build is unsigned here: the key stays outside the repository and CI.
+      # The release build is unsigned here: the key stays outside the repository and CI. scripts/release.sh signs.
       - name: Unit tests, lint and builds
         run: ./gradlew --no-daemon --console=plain testDebugUnitTest lintRelease assembleDebugAndroidTest assembleRelease
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+- Tap **Start** and say what you want done. Joy listens until you tap **Stop**, lock the screen or say nothing for three minutes. Speech is recognized on your own computer.
+- Joy no longer gives up when something isn’t where he looked first. He tries other places for up to 90 seconds, tells you where he looked if he finds nothing, and remembers the way for next time.
+- Get new versions in the app. It checks when you open it and in the background, and shows an update on Home, in the **•••** menu and as a notification.
+- Text requests now come only through the interface for other programs, which also tells how a request ended and can stop it.
+- Password managers no longer offer to fill in the server address and API key.
+
 ## 0.2.0
 
 - Log in with Tailscale during setup or from the **•••** menu. The app joins your tailnet as its own device and doesn’t need the Tailscale app.
