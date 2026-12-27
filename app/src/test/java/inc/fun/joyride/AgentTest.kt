@@ -203,4 +203,37 @@ class AgentTest {
             if ("마우스" in screen) "back" else if ("일반" in screen) "tap \"일반\"" else "open 설정"
         }, ways).run("버전이 뭐야?"))
     }
+
+    /** A phone on which [refused] comes of pressing 최근 통화, and anything else leads to another screen. */
+    private fun calls(refused: String): (JSONObject) -> JSONObject {
+        val first = view("button|최근 통화|", "button|연락처|", app = "전화")
+        val other = view("item|엄마|", app = "연락처", look = 2)
+        return { order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray(listOf("전화")))
+            "start", "look" -> first
+            else -> if (order.getJSONArray("steps").getJSONObject(0).optInt("id") == 2) JSONObject(other.toString()).put("did", 1)
+                else JSONObject(first.toString()).put("did", 0).put("refused", refused)
+        } }
+    }
+
+    @Test fun answersAreStillCheckedAfterAPressLeftToTheUser() {
+        val refused = "left to the user's own hand: 최근 통화"
+        val said = Agent(calls(refused), model("tap \"최근 통화\"", "tap \"연락처\"", "say 오후 7시 45분이에요.", "say 최근 통화는 직접 눌러 주세요."),
+            Ways(folder.newFile(), "a")).run("마지막 통화가 언제야?")
+        assertEquals("최근 통화는 직접 눌러 주세요.", said)
+        // Straight after the refusal, naming the button is the answer.
+        assertEquals("최근 통화는 직접 눌러 주세요.", Agent(calls(refused), model("tap \"최근 통화\"", "say 최근 통화는 직접 눌러 주세요."),
+            Ways(folder.newFile(), "a")).run("마지막 통화가 언제야?"))
+    }
+
+    @Test fun stepsThatCannotBeDoneAreNotTriedForEver() {
+        for ((reply, refused, end) in listOf(
+            Triple("open 카카오", "no app called 카카오", "어떻게 해야 할지 찾지 못해 멈췄어요."),
+            Triple("tap \"최근 통화\"", "left to the user's own hand: 최근 통화", "남은 버튼은 직접 눌러 주세요."),
+            Triple("tap \"없는 버튼\"", "", "어떻게 해야 할지 찾지 못해 멈췄어요."))) {
+            var asked = 0
+            assertEquals(end, Agent(calls(refused), { _, _ -> asked++; reply }, Ways(folder.newFile(), "a")).run("해 줘"))
+            assertEquals(reply, 4, asked)
+        }
+    }
 }

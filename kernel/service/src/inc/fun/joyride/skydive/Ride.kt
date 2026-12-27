@@ -33,6 +33,10 @@ object Ride {
     internal var outcome = "idle"
         private set
     private var idle: Job? = null
+    /** Sentences are numbered as they are said. Recognition may finish in another order, and after the session it was for. */
+    private var said = 0
+    /** Nothing said before this one is carried out any more. */
+    private var newest = 0
 
     /** Whether the one [request] has begun: not without app control, nor while a session lasts. */
     fun start(request: String): Boolean {
@@ -77,10 +81,11 @@ object Ride {
         }
     }
 
-    /** Something was said. What is still being done gives way to it. */
+    /** Something was said. What is still being done gives way to it, but not to a sound without words. */
     internal fun heard(sound: ShortArray) {
         val ax = SkydiveWindows.instance ?: return
         if (!voice) return
+        val mine = ++said
         val ended = SystemClock.elapsedRealtime()
         scope.launch {
             var failure: String? = null
@@ -92,14 +97,19 @@ object Ride {
                 ""
             }
             Log.i(TAG, "heard ${sound.size * 1000 / Utterances.RATE} ms, understood in ${SystemClock.elapsedRealtime() - ended} ms")
-            if (!voice || text.isEmpty() && failure == null) return@launch
+            if (mine < newest) return@launch
+            if (text.isEmpty()) {
+                if (failure != null && job?.isActive != true) job = scope.launch { tell(ax, failure) }
+                return@launch
+            }
+            newest = mine
             waitForWords()
             job?.let {
                 if (it.isActive) ax.hands.stop()
                 it.cancelAndJoin()
             }
-            if (!voice) return@launch
-            job = scope.launch { if (failure == null) carryOut(ax, text) else tell(ax, failure) }
+            // Another sentence or the user's stop came while the old request ended.
+            if (mine == newest) job = scope.launch { carryOut(ax, text) }
         }
     }
 
@@ -145,6 +155,7 @@ object Ride {
         if (!active) return
         val talked = voice
         voice = false
+        newest = ++said
         idle?.cancel()
         val ax = SkydiveWindows.instance
         ax?.hands?.stop()

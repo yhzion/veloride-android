@@ -277,7 +277,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         var ownHand = false
         repeat(MAX_STEPS) {
             if (view.has("error")) return blocked(view.getString("error"))
-            if (System.nanoTime() > until) return nowhere(places)
+            if (System.nanoTime() > until) return nowhere(places, ownHand)
             val began = System.nanoTime()
             val reply = understand(ask(conversation(apps, view, steps, request, view.getString("image")), think > 0), view)
             if (think > 0) think--
@@ -322,6 +322,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             }
             if (reply.wrong != null) {
                 steps += "FAILED: ${reply.wrong}"
+                if (++idle == MOST_IDLE) return nowhere(places, ownHand)
                 think = 1
                 return@repeat
             }
@@ -331,7 +332,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 words + view.getString("package") + view.getJSONArray("elements") + view.getJSONArray("texts") else null
             if (once != null && tried.getOrDefault(once, 0) >= 2) {
                 timing("model $thought ms, the same again")
-                if (++idle == MOST_IDLE) return nowhere(places)
+                if (++idle == MOST_IDLE) return nowhere(places, ownHand)
                 steps += "FAILED: $words was already done twice on this very screen. Take another way"
                 think = THOUGHTFUL
                 return@repeat
@@ -347,6 +348,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             val did = reply.steps.take(after.getInt("did"))
             if (did.isNotEmpty()) {
                 acted = true
+                ownHand = false
                 if (once != null) tried.merge(once, 1, Int::plus)
                 val change = difference(view, after)
                 val kept = did.map { durable(it.order, view) }
@@ -369,10 +371,11 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             if (after.has("refused")) {
                 steps += reply.steps[did.size].words + " -> FAILED: " + after.getString("refused")
                 if ("own hand" in after.getString("refused")) ownHand = true
+                if (did.isEmpty() && ++idle == MOST_IDLE) return nowhere(places, ownHand)
             }
             view = after
         }
-        return nowhere(places)
+        return nowhere(places, ownHand)
     }
 
     /** Whether [reply] settles the request; that something was not found here does not. */
@@ -388,8 +391,11 @@ One word: FACT or LOST.""")), false).trim().startsWith("LOST", ignoreCase = true
         if (led >= 0 && path[led].getString("do") == "tap") path.subList(led, path.size).clear() else path += JSONObject().put("do", "back")
     }
 
-    private fun nowhere(places: Set<String>) =
-        if (places.isEmpty()) "정해 둔 시간 안에 끝내지 못했어요." else "여러 곳을 찾아봤지만 못 찾았어요. 찾아본 곳: " + places.toList().takeLast(6).joinToString(", ")
+    private fun nowhere(places: Set<String>, ownHand: Boolean) = when {
+        ownHand -> "남은 버튼은 직접 눌러 주세요."
+        places.isEmpty() -> "어떻게 해야 할지 찾지 못해 멈췄어요."
+        else -> "여러 곳을 찾아봤지만 못 찾았어요. 찾아본 곳: " + places.toList().takeLast(6).joinToString(", ")
+    }
 
     private fun blocked(error: String) = when {
         "locked" in error -> "폰이 잠겨 있어 멈췄어요."

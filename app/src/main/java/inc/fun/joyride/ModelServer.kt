@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties.*
 import android.util.Base64
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.net.URI
 import java.nio.ByteBuffer
@@ -89,7 +90,10 @@ internal class ModelServer(context: Context) {
     /** Blocks. The words in [wav]. The service gets no API key, and is asked to keep the words out of its log. */
     fun hear(wav: ByteArray): String {
         val body = JSONObject().put("audio_wav_b64", Base64.encodeToString(wav, Base64.NO_WRAP)).put("private", true)
-        return JSONObject(request(speechAddress(origin), "", body, 15_000)).optString("text").trim()
+        val answer = request(speechAddress(origin), "", body, 15_000)
+        return try { JSONObject(answer).optString("text").trim() } catch (_: JSONException) {
+            throw ServerFailure("The speech service gave an answer that can’t be read.")
+        }
     }
 
     private fun ask(model: String, direct: Boolean, messages: JSONArray, timeoutMs: Int): String {
