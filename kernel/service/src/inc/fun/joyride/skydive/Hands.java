@@ -200,7 +200,7 @@ final class Hands implements AutoCloseable {
                     case "look" -> look(out, in);
                     case "act" -> {
                         act(out, in);
-                        if (out.getInt("did") > 0 && own()) out.put("self", true).put("app", appLabel(ax.getPackageName()));
+                        if (out.getInt("did") > 0 && own()) out.put("self", true);
                         else look(out, in);
                     }
                     case "start" -> {

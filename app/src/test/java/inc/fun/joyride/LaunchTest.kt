@@ -105,29 +105,40 @@ class LaunchTest {
         }
     }
 
-    @Test fun openOnlyFallbackDoesNotPressInsideTheApp() {
-        fun view(app: String) = JSONObject().put("app", app).put("package", "example.$app").put("look", 1)
+    @Test fun aTaskCannotFinishJustBecauseTheAppOpened() {
+        val home = JSONObject().put("app", "Home").put("package", "example.home").put("look", 1)
             .put("image", "x").put("elements", JSONArray()).put("texts", JSONArray())
-        var actions = 0
+        val player = JSONObject(home.toString()).put("app", "Tori").put("package", "example.player").put("look", 2)
+            .put("did", 1).put("texts", JSONArray(listOf("Playback paused")))
+        var opened = false
+        var verifications = 0
+        val request = "Open Tori and start playing"
         val agent = Agent({ order -> when (order.getString("op")) {
             "apps" -> JSONObject().put("apps", JSONArray(listOf("Tori")))
-            "start" -> view("Home")
+            "start" -> home
             "act" -> {
-                assertEquals(0, actions++)
+                assertFalse(opened)
                 assertEquals("Tori", order.list("steps").single().getString("name"))
-                view("Tori").put("did", 1)
+                opened = true
+                player
             }
             else -> error("Unexpected phone action")
         } }, { m, _ ->
             val content = m.getJSONObject(m.length() - 1).get("content")
             when {
-                content == "Foreground app: Tori\nRequest: 토리 실행해 줘" -> "ONLY"
+                m.getJSONObject(0).optString("content").startsWith("Independently check") -> {
+                    assertTrue("Playback paused" in content.toString())
+                    assertTrue(request in content.toString())
+                    verifications++
+                    "MORE"
+                }
+                content is String && content.startsWith("Foreground app:") -> error("An app transition must not bypass outcome verification")
                 content is String -> "TASK"
-                else -> "open Tori"
+                else -> if (opened) "done" else "open Tori"
             }
         })
-        assertNull(agent.run("토리 실행해 줘"))
-        assertEquals(1, actions)
+        assertEquals("요청하신 결과를 확인하지 못했어요.", agent.run(request))
+        assertEquals(1, verifications)
     }
 
     @Test fun openingAnAppAsPartOfATaskStillDoesTheTask() {
@@ -159,7 +170,6 @@ class LaunchTest {
             val prompt = m.getJSONObject(m.length() - 1).get("content")
             when {
                 m.getJSONObject(0).optString("content").startsWith("Independently check") -> if (done) "VERIFIED" else "MORE"
-                prompt is String && prompt.startsWith("Foreground app:") -> "MORE"
                 prompt is String -> withAction.second
                 "App in front: 홈" in prompt.toString() -> "open 지도"
                 done -> "done"

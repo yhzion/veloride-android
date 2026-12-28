@@ -340,6 +340,8 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         var unnamed = false
         var ownHand = false
         var rejectedCompletion = false
+        val rejectedScreens = mutableSetOf<String>()
+        val rejectedReplies = mutableSetOf<Pair<String, String>>()
         var button: String? = null
         var times = 0
         var noted = 0
@@ -351,6 +353,12 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             val wish = words()
             if (heard != wish) {
                 rejectedCompletion = false
+                rejectedScreens.clear()
+                rejectedReplies.clear()
+                tried.clear()
+                idle = 0
+                lost = 0
+                think = 0
                 steps.clear()
                 noted = 0
                 places.clear()
@@ -420,11 +428,13 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             if (enough) record?.add("enough", "button" to same, "times" to times)
             if (said != null) {
                 if (words() != wish) return@repeat
-                if (verifyReply(wish, said, view, steps)) {
+                val claim = screenKey(view) to said
+                if (claim !in rejectedReplies && verifyReply(wish, said, view, steps)) {
                     if (words() != wish) return@repeat
                     return said
                 }
                 if (words() != wish) return@repeat
+                rejectedReplies += claim
                 rejectedCompletion = true
                 if (++idle >= MOST_IDLE) return unconfirmed()
                 steps += "FAILED: that reply was not supported by the current screen and requested goal. Continue or state exactly what remains unconfirmed."
@@ -432,10 +442,12 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 return@repeat
             }
             if (reply.done || enough) {
-                val evidence = verify(wish, view, steps, same?.takeIf { enough }, times)
+                val screen = screenKey(view)
+                val evidence = if (screen in rejectedScreens) "UNCHANGED" else verify(wish, view, steps, same?.takeIf { enough }, times)
                 if (words() != wish) return@repeat
                 record?.add("verification", "is" to evidence)
                 if (evidence == "VERIFIED") return null
+                rejectedScreens += screen
                 rejectedCompletion = true
                 if (++idle >= MOST_IDLE) return unconfirmed()
                 steps += "FAILED: the requested result was not verified ($evidence). Get evidence of the result or try another route; do not repeat done."
@@ -467,11 +479,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             tried.merge(press, 1, Int::plus)
             val start = System.nanoTime()
             val after = hands(op("act", detail).put("look", view.getInt("look")).put("steps", JSONArray(reply.steps.map { it.order })))
-            if (after.has("self")) {
-                val app = after.optString("app")
-                val reached = app.isNotEmpty() && words() == wish && appWasGoal(wish, app)
-                return if (reached && words() == wish) null else blocked("own screen")
-            }
+            if (after.has("self")) return blocked("own screen")
             timing("model $thought ms, phone ${ms(start)} ms, ${reply.steps.joinToString("+") { it.order.getString("do") }}" + reason(after))
             if (after.has("error")) {
                 steps += "$doing -> FAILED: " + after.getString("error")
@@ -482,10 +490,6 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             if (did.isNotEmpty()) {
                 acted = true
                 ownHand = false
-                if (view.getString("package") != after.getString("package") && did.last().order.getString("do") in setOf("open", "tap")) {
-                    val reached = appWasGoal(wish, after.getString("app"))
-                    if (reached && words() == wish) return null
-                }
                 val change = difference(view, after)
                 if (change != REPAINTED || gesture) tried.merge(onScreen, 1, Int::plus)
                 for (step in did) {
@@ -512,11 +516,6 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         }
         return if (rejectedCompletion) unconfirmed() else nowhere(places, ownHand)
     }
-
-    private fun appWasGoal(request: String, app: String): Boolean = answer(
-        """Check whether the whole request was only to bring this exact app to the foreground. A similar label does not count. If the owner asked to do or find anything in the app, including changing playback or navigating to a place, reply MORE. Reply ONLY if opening this app alone fulfills the request. If uncertain, reply MORE.""",
-        emptyList(), "Foreground app: $app\nRequest: ${figures(request)}", { ask(it, true) }
-    ).equals("ONLY", ignoreCase = true)
 
     private fun verify(request: String, view: JSONObject, steps: List<String>, counted: String?, times: Int): String {
         val history = steps.joinToString("\n").ifEmpty { "(no actions)" }

@@ -94,7 +94,6 @@ class AgentTest {
 
     private fun JSONArray.verifying() = getJSONObject(0).optString("content").startsWith("Independently check")
     private fun JSONArray.routing() = getJSONObject(0).optString("content").startsWith("Decide what the owner wants")
-    private fun JSONArray.foregroundCheck() = getJSONObject(0).optString("content").startsWith("Check whether the whole request")
     private fun JSONArray.screenPrompt() = getJSONObject(length() - 1).getJSONArray("content").getJSONObject(1).getString("text")
 
     /** Gives [replies] one after the other, and finds that what is not on a screen is no answer. */
@@ -104,7 +103,6 @@ class AgentTest {
             val asked = messages.getJSONObject(messages.length() - 1).get("content").toString()
             when {
                 messages.routing() -> "TASK"
-                messages.foregroundCheck() -> "MORE"
                 messages.verifying() -> "VERIFIED"
                 asked.startsWith("Request: ") && "\nPressed: " in asked -> "MORE"
                 !asked.startsWith("Request to a phone assistant") -> { thought += think; left.removeAt(0) }
@@ -151,6 +149,34 @@ class AgentTest {
             else -> "tap \"Profile\""
         } })
         assertEquals("요청하신 결과를 확인하지 못했어요.", agent.run("노래 꺼 줘"))
+    }
+
+    @Test fun aRejectedOutcomeNeedsNewScreenEvidence() {
+        for (changed in listOf(false, true)) {
+            val before = view("button|일시정지|", app = "Player")
+            val after = if (changed) view("button|재생|", app = "Player") else JSONObject(before.toString()).put("look", 2)
+            var checks = 0
+            var taps = 0
+            var plans = 0
+            val agent = Agent({ order -> when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "start" -> before
+                "act" -> {
+                    assertEquals(1, order.list("steps").single().getInt("id"))
+                    taps++
+                    JSONObject(after.toString()).put("did", 1)
+                }
+                else -> error("Unexpected phone action")
+            } }, { m, _ -> when {
+                m.routing() -> "TASK"
+                m.verifying() -> if (++checks == 1) "MORE" else "VERIFIED"
+                ++plans == 2 -> "tap \"일시정지\""
+                else -> "done"
+            } })
+            assertEquals(if (changed) null else "요청하신 결과를 확인하지 못했어요.", agent.run("노래 꺼 줘"))
+            assertEquals(1, taps)
+            assertEquals(if (changed) 2 else 1, checks)
+        }
     }
 
     @Test fun spokenSuccessWithoutEvidenceDoesNotEndTheTask() {
@@ -223,7 +249,6 @@ class AgentTest {
             } }, { m, _ -> when {
                 m.routing() -> "TASK"
                 !cycle -> "drag 500,0 500,400"
-                m.foregroundCheck() -> "MORE"
                 current === screen -> "tap 941,933"
                 else -> "back"
             } })
@@ -287,7 +312,6 @@ class AgentTest {
             else -> error("Unexpected phone operation")
         } }, { m, _ -> when {
             m.routing() -> "TASK"
-            m.foregroundCheck() -> "MORE"
             m.length() == 1 -> "LOST"
             m.verifying() -> if (screensVisited == 2 && "안내 중" in m.screenPrompt()) "VERIFIED" else "MORE"
             else -> plan.removeFirst().also {
@@ -312,7 +336,7 @@ class AgentTest {
         // In and out of the same section is no search either.
         assertEquals("여러 곳을 찾아봤지만 못 찾았어요. 찾아본 곳: 설정, 일반", Agent(settings(), { messages, _ ->
             val screen = messages.getJSONObject(messages.length() - 1).get("content").toString().substringAfter("Elements:").substringBefore("Steps already")
-            if (messages.routing()) "TASK" else if (messages.foregroundCheck()) "MORE" else if ("마우스" in screen) "back" else if ("일반" in screen) "tap \"일반\"" else "open 설정"
+            if (messages.routing()) "TASK" else if ("마우스" in screen) "back" else if ("일반" in screen) "tap \"일반\"" else "open 설정"
         }).run("버전이 뭐야?"))
     }
 
@@ -329,7 +353,7 @@ class AgentTest {
     @Test fun anAdvertisementInTheWayDoesNotEndTheRequest() {
         val replies = mutableListOf("open 설정", "say 광고가 떠 있어요.", "tap \"휴대전화 정보\"", "done")
         val said = Agent(settings(), { messages, _ ->
-            if (messages.routing()) "TASK" else if (messages.foregroundCheck()) "MORE" else if (messages.verifying()) "VERIFIED" else if (messages.length() == 1) "WAIT" else replies.removeAt(0)
+            if (messages.routing()) "TASK" else if (messages.verifying()) "VERIFIED" else if (messages.length() == 1) "WAIT" else replies.removeAt(0)
         }).run("휴대전화 정보로 가 줘")
         assertNull(said)
         assertTrue(replies.isEmpty())
@@ -342,7 +366,7 @@ class AgentTest {
         val orders = mutableListOf<String>()
         val phone = settings()
         assertNull(Agent({ order -> order.optJSONArray("steps")?.let { orders += it.toString() }; phone(order) }, { messages, _ ->
-            if (messages.routing()) "TASK" else if (messages.foregroundCheck()) "MORE" else if (messages.verifying()) {
+            if (messages.routing()) "TASK" else if (messages.verifying()) {
                 val prompt = messages.screenPrompt()
                 assertTrue("안드로이드 버전 17" in prompt)
                 assertFalse("1. open 설정" in prompt || "open 설정 ->" in prompt)
@@ -356,6 +380,35 @@ class AgentTest {
         // The press that was chosen before he said it is not carried out.
         assertEquals(2, orders.size)
         assertTrue("아니 휴대전화 정보로" in asked[2] && "일반으로 가 줘" in asked[2])
+    }
+
+    @Test fun aCorrectionCanRetryAnActionThatReachedTheOldLimit() {
+        val wish = Asked("조명을 켜 줘")
+        val off = view("button|조명|off")
+        val on = view("button|조명|on", look = 2)
+        var attempts = 0
+        var offeredCorrection = false
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "start" -> off
+            "act" -> if (++attempts <= 2) JSONObject(off.toString()).put("did", 0).put("refused", "temporarily unavailable")
+                else JSONObject(on.toString()).put("did", 1)
+            else -> error("Unexpected phone action")
+        } }, { m, _ -> when {
+            m.routing() -> "TASK"
+            m.verifying() -> if ("[on]" in m.screenPrompt()) "VERIFIED" else "MORE"
+            attempts >= 3 -> "done"
+            else -> {
+                if (attempts == 2 && !offeredCorrection && "already tried here" in m.screenPrompt()) {
+                    offeredCorrection = true
+                    wish.add("지금 다시 켜 줘")
+                }
+                "tap \"조명\""
+            }
+        } })
+        assertNull(agent.run(wish.first) { wish.words })
+        assertTrue(offeredCorrection)
+        assertEquals(3, attempts)
     }
 
     @Test fun pressingEndsWhereThePictureNeverStandsStill() {
@@ -416,7 +469,7 @@ class AgentTest {
         fun agent(vararg replies: String): Agent {
             val answers = model(*replies, thought = thought)
             return Agent({ order -> orders += order.getString("op"); phone(order) }, { messages, think ->
-                if (messages.foregroundCheck()) "MORE" else if (messages.length() == 1) "NAME" else answers(messages, think)
+                if (messages.length() == 1) "NAME" else answers(messages, think)
             })
         }
         assertEquals("어느 앱을 열까요?", agent("say 헬로라는 앱이 없어요.", "say 어느 앱을 열까요?").run("헬로 실행해 줘"))
@@ -425,21 +478,14 @@ class AgentTest {
         assertNull(agent("say 설종이라는 앱이 없어요.", "open 설정", "done").run("설종 실행해 줘"))
     }
 
-    @Test fun openingTheAssistantIsOnlySuccessForAnOpenOnlyRequest() {
-        for ((check, expected) in listOf("ONLY" to null, "MORE" to "Veloride 화면이 계속 열려 있어 멈췄어요.")) {
-            var acts = 0
-            val result = Agent({ order -> when (order.getString("op")) {
-                "apps" -> JSONObject().put("apps", JSONArray(listOf("Veloride")))
-                "act" -> JSONObject().put("did", 1).put("self", true).put("app", "Veloride").also { acts++ }
-                else -> view("item|Veloride|", app = "홈")
-            } }, { m, _ -> when {
-                m.routing() -> "TASK"
-                m.foregroundCheck() -> check
-                else -> "open Veloride"
-            } }).run(if (expected == null) "벨로라이드 열어 줘" else "벨로라이드 열어서 설정 찾아 줘")
-            assertEquals(expected, result)
-            assertEquals(1, acts)
-        }
+    @Test fun reachingTheAssistantDuringATaskIsNotCompletion() {
+        val result = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray(listOf("Veloride")))
+            "start" -> view("item|Veloride|", app = "홈")
+            "act" -> JSONObject().put("did", 1).put("self", true)
+            else -> error("Unexpected phone action")
+        } }, { m, _ -> if (m.routing()) "TASK" else "open Veloride" }).run("벨로라이드 열어서 설정 찾아 줘")
+        assertEquals("Veloride 화면이 계속 열려 있어 멈췄어요.", result)
     }
 
     @Test fun onlyWhatIsSaidToJoyCounts() {
