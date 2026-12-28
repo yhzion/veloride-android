@@ -1,5 +1,6 @@
 package inc.`fun`.joyride
 
+import kotlinx.coroutines.Job
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -36,6 +37,15 @@ class TailnetStateTest {
         val locked = "this node is locked out; it will not have connectivity until it is signed."
         assertTrue(read("Running", health = listOf("other", locked)) is TailnetState.Blocked)
         assertTrue(read("NeedsMachineAuth") is TailnetState.Blocked)
+    }
+
+    @Test fun aStartThatFailedIsTriedAgain() {
+        val job = Job()
+        assertTrue(resumes(true, null))
+        assertFalse(resumes(true, job))
+        job.complete()
+        assertTrue(resumes(true, job))
+        assertFalse(resumes(false, job))
     }
 
     @Test fun hostnamesAreValidDnsLabels() {

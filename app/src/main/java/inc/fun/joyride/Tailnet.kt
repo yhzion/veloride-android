@@ -76,6 +76,9 @@ internal fun tailnetState(status: JSONObject, joined: Boolean): TailnetState {
     }
 }
 
+/** Whether to connect: [job] is null before the first start, and has ended when a start failed. */
+internal fun resumes(enabled: Boolean, job: Job?) = enabled && job?.isActive != true
+
 /** This app's own device on a tailnet, independent of the Tailscale app and of Android's VPN. Main thread only. */
 internal object Tailnet {
     private const val TAG = "Tailnet"
@@ -91,7 +94,7 @@ internal object Tailnet {
 
     /** Reconnect an app that has logged in before. */
     fun resume(context: Context) {
-        if (enabled(context) && job == null) run(context.applicationContext, restart = false)
+        if (resumes(enabled(context), job)) run(context.applicationContext, restart = false)
     }
 
     fun logIn(context: Context) {
