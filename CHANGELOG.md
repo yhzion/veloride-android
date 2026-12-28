@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.2
+
+- When you correct yourself while Joy is at work, as with "아니, 8시", he drops what you corrected instead of reading both. What you add is put beside the rest, and what he has done already isn't done twice.
+- Joy doesn't press anything while he is still understanding what you just said.
+- Joy shakes his head when he heard something but didn't take it for a request.
+- Joy opens cards that show a price and uses filters such as "포장주문". What pays, orders or sends is still left to you, and now so is the enter key where it sends a message.
+- After the screen was turned, Joy could stop seeing it until it was turned again. He goes on now.
+- Asked to close an app, as with "벨로 꺼 줘", Joy no longer opens it.
+
 ## 0.4.1
 
 - Joy presses like a finger. Buttons that only listen for touches, as in maps, now react to him.

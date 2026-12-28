@@ -36,6 +36,9 @@ public final class Stage extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        // However the phone lies.
+        setRequestedOrientation(getIntent().getBooleanExtra("side", false) ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         FrameLayout all = new FrameLayout(this);
         all.setBackgroundColor(Color.WHITE);
         setContentView(all);
@@ -54,6 +57,8 @@ public final class Stage extends Activity {
             case "webhead" -> web(all, true);
             case "late" -> late(all);
             case "chips", "few" -> chips(all);
+            case "fields" -> fields(all);
+            case "shop" -> shop(all);
             default -> { }
         }
     }
@@ -170,6 +175,62 @@ public final class Stage extends Activity {
         dialog = new Dialog(this);
         dialog.setContentView(choices());
         dialog.show();
+    }
+
+    private android.widget.EditText field(LinearLayout rows, String name, int key, int kind) {
+        android.widget.EditText field = new android.widget.EditText(this);
+        field.setHint(name);
+        field.setInputType(kind);
+        field.setImeOptions(key);
+        field.setOnEditorActionListener((v, id, e) -> {
+            if (e == null || e.getAction() == android.view.KeyEvent.ACTION_DOWN) count("enter " + name);
+            return true;
+        });
+        rows.addView(field, new LinearLayout.LayoutParams(0, 150, 1));
+        return field;
+    }
+
+    /** Fields whose enter key searches, sends as it says, and sends without saying so. */
+    private void fields(FrameLayout all) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(40, 160, 40, 0);
+        all.addView(rows);
+        int text = android.text.InputType.TYPE_CLASS_TEXT;
+        int key = android.view.inputmethod.EditorInfo.IME_ACTION_UNSPECIFIED;
+        for (String name : new String[] {"Find", "Says send", "Chat", "Short chat", "Plain field"}) {
+            LinearLayout row = new LinearLayout(this);
+            field(row, name, switch (name) {
+                case "Find" -> android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH;
+                case "Says send" -> android.view.inputmethod.EditorInfo.IME_ACTION_SEND;
+                default -> key;
+            }, name.equals("Chat") ? text | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE : text);
+            if (name.equals("Short chat")) row.addView(button("전송", () -> count("sent")));
+            LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            at.bottomMargin = name.equals("Short chat") ? 100 : 20;
+            rows.addView(row, at);
+        }
+    }
+
+    /** What he may leave to Joy, and what he may not. */
+    private void shop(FrameLayout all) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(40, 160, 40, 0);
+        all.addView(rows);
+        rows.addView(button("포장주문", () -> count("filter")));
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setOnClickListener(v -> count("card"));
+        for (String line : new String[] {"라온테이블", "돈까스 12,000원", "리뷰 120"}) {
+            android.widget.TextView t = new android.widget.TextView(this);
+            t.setText(line);
+            t.setTextSize(18);
+            card.addView(t);
+        }
+        rows.addView(card);
+        rows.addView(button("12,000원", () -> count("price")));
+        rows.addView(button("포장 주문하기", () -> count("order")));
     }
 
     /** A low row that goes on to the right, above a list that goes on downwards. */

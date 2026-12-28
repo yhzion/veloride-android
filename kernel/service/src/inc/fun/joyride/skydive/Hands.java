@@ -3,6 +3,7 @@ package inc.fun.joyride.skydive;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityService.GestureResultCallback;
 import android.accessibilityservice.GestureDescription;
+import android.accessibilityservice.InputMethod;
 import android.app.KeyguardManager;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -27,6 +28,7 @@ import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction;
 import android.view.accessibility.AccessibilityWindowInfo;
+import android.view.inputmethod.EditorInfo;
 import android.widget.Toast;
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
@@ -59,8 +61,22 @@ final class Hands implements AutoCloseable {
     /** What these words name cannot be taken back or reaches other people: left to the user's own finger. */
     private static final Pattern OWN_HAND = Pattern.compile(
             "삭제|제거|초기화|재설정|비우기|버리기|저장 ?안 ?함|저장하지 않|보내기|전송|전화 ?걸기|통화|결제|구매|주문|송금|이체|신청|로그아웃|탈퇴|공유|게시|업로드|동의|수락|허용"
-                    + "|\\b(delete|remove|erase|reset|discard|don.t save|send|call|pay|buy|purchase|order|transfer|uninstall|log ?out|sign ?out|share|post|publish|upload|agree|accept|allow)\\b"
-                    + "|[₩$€¥]\\s?\\d|\\d\\s?원",
+                    + "|\\b(delete|remove|erase|reset|discard|don.t save|send|call|pay|buy|purchase|order|transfer|uninstall|log ?out|sign ?out|share|post|publish|upload|agree|accept|allow)\\b",
+            Pattern.CASE_INSENSITIVE);
+    /** The same words where they do not name what a press does: a way to order that lists are filtered by, what is over, what a card tells. */
+    private static final Pattern NO_ACT = Pattern.compile(
+            "(?:포장|배달|매장|픽업|방문) ?주문(?! ?(?:하기|하고|할|완료|접수|확정|확인|진행|넣기|서))"
+                    + "|(?:주문|구매|결제|통화|송금|이체|전송|신청) ?(?:내역|목록|기록|이력|현황|조회|많은 ?순)|구매 ?(?:후기|평|리뷰)"
+                    + "|(?:주문|구매) ?(?:가능|시(?![가-힣])|하면|하신)|(?:주문|구매)(?:수|량|자)? ?\\d[\\d.,]* ?[만천]? ?(?:\\+|건|회|이상)"
+                    + "|\\b(?:order|purchase|call|transfer) (?:history|log|list|details?)\\b|\\bsort order\\b",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern PRICE = Pattern.compile("[₩$€¥]\\s?\\d[\\d.,]*|\\d[\\d.,]*\\s?[십백천만억]*\\s?원");
+    /** What stands beside a price without giving a name to anything. */
+    private static final Pattern PRICED = Pattern.compile("총액|합계|금액|가격|할인가|정가|최저가|최대|최소|부터|까지|[월년연주일총약인개]|\\b(?:month|mo|year|yr|per|total|from)\\b", Pattern.CASE_INSENSITIVE);
+    /** With a price beside it, a press on this pays. */
+    private static final Pattern PAYS = Pattern.compile(
+            "(?:충전|후원|기부|구독|대여|소장|이용|가입|시작|연장|업그레이드|확인|계속|다음|입찰|선물|참여|예약|예매|받기|하기|할게요|하세요)[^가-힣]*$"
+                    + "|^\\W*(?:subscribe|rent|donate|continue|confirm|start|upgrade|get|bid|top ?up|try|join|book|next|ok)\\b|\\b(?:subscribe|rent|donate|continue|confirm|start|upgrade|get|bid|top ?up|try|join|book|next|ok)\\W*$",
             Pattern.CASE_INSENSITIVE);
     private static final String LEFT = "left to the user's own hand: ";
 
@@ -822,6 +838,7 @@ final class Hands implements AutoCloseable {
             case "type" -> type(on, step);
             case "enter" -> {
                 AccessibilityNodeInfo input = ax.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                if (input != null && sends(input)) throw new Refused(LEFT + "enter, which sends what is typed here");
                 if (input == null || !input.performAction(AccessibilityAction.ACTION_IME_ENTER.getId())) throw new Refused("no text field to confirm");
             }
             case "back" -> ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
@@ -945,14 +962,29 @@ final class Hands implements AutoCloseable {
         int layer = on.layerAt(x, y);
         // Words that cover a good part of the screen describe a page, not a button.
         for (Loose l : on.loose)
-            if ((layer < 0 || l.layer == layer) && l.box.contains(x, y) && l.box.height() < on.area.height() / 6 && OWN_HAND.matcher(l.words).find()) return l.words;
+            if ((layer < 0 || l.layer == layer) && l.box.contains(x, y) && l.box.height() < on.area.height() / 6 && ownHand(l.words)) return l.words;
         return null;
+    }
+
+    /** Whether a press on something with these words is for the user's own finger. What is not known to be harmless is. */
+    static boolean ownHand(String label) {
+        String left = NO_ACT.matcher(label).replaceAll(" ");
+        if (OWN_HAND.matcher(left).find()) return true;
+        if (!PRICE.matcher(left).find()) return false;
+        // A card tells what it is besides what it costs. A button only names its price, or what is done for it.
+        boolean named = false;
+        for (String part : left.split(" · ")) {
+            String rest = PRICE.matcher(part).replaceAll(" ").strip();
+            if (PAYS.matcher(rest).find()) return true;
+            named |= PRICED.matcher(rest).replaceAll("").codePoints().filter(Character::isLetter).count() > 1;
+        }
+        return !named;
     }
 
     /** Refuses a point whose words say that it is for the user's own finger, also where Android reports no button. */
     private static void spare(Look on, int x, int y) throws Refused {
         Element e = at(on, x, y);
-        if (e != null && OWN_HAND.matcher(e.label()).find()) throw new Refused(LEFT + cut(e.label(), 40));
+        if (e != null && ownHand(e.label())) throw new Refused(LEFT + cut(e.label(), 40));
         String words = kept(on, x, y);
         if (words != null) throw new Refused(LEFT + cut(words, 40));
     }
@@ -969,7 +1001,7 @@ final class Hands implements AutoCloseable {
         for (Element other : now.elements) {
             if (other == e || other.layer != e.layer || e.inside(other) || !other.inside(e) && over(e, other) > 0) continue;
             // It may stand on this one, like a button on a map, or lie under it: see unsure().
-            if (behind(now, other, e) && !OWN_HAND.matcher(other.label()).find()) continue;
+            if (behind(now, other, e) && !ownHand(other.label())) continue;
             free.op(other.box, Region.Op.DIFFERENCE);
         }
         int[] at = {e.box.centerX(), e.box.centerY()};
@@ -1056,9 +1088,9 @@ final class Hands implements AutoCloseable {
             e = at(on, at[0], at[1]);
             // Where Android knows of no button, it is one by what the model reads on it.
             String called = in.optString("called");
-            if (OWN_HAND.matcher(called).find()) throw new Refused(LEFT + cut(called, 40));
+            if (ownHand(called)) throw new Refused(LEFT + cut(called, 40));
         }
-        if (e != null && OWN_HAND.matcher(e.label()).find()) throw new Refused(LEFT + cut(e.label(), 40));
+        if (e != null && ownHand(e.label())) throw new Refused(LEFT + cut(e.label(), 40));
         String name = e != null ? e.label() : in.optString("called");
         boolean once = ONCE.matcher(name).find();
         // Unless nothing at all came of the first press.
@@ -1084,6 +1116,31 @@ final class Hands implements AutoCloseable {
             if (once) pressedOnce = false;
             throw none;
         }
+    }
+
+    /** Whether the enter key of this field gives what is typed to somebody, as in a chat. */
+    private boolean sends(AccessibilityNodeInfo input) throws Refused {
+        InputMethod method = ax.getInputMethod();
+        EditorInfo field = method == null ? null : method.getCurrentInputEditorInfo();
+        int key = EditorInfo.IME_ACTION_UNSPECIFIED;
+        if (field != null && String.valueOf(input.getPackageName()).equals(field.packageName)) {
+            if (field.actionLabel != null && ownHand(field.actionLabel.toString())) return true;
+            key = field.imeOptions & EditorInfo.IME_MASK_ACTION;
+        }
+        switch (key) {
+            case EditorInfo.IME_ACTION_SEND -> { return true; }
+            case EditorInfo.IME_ACTION_SEARCH -> { return false; }
+            default -> { }
+        }
+        // In a field of several lines it is a new line or, in a chat, the message; nothing tells which.
+        if (input.isMultiLine()) return true;
+        // Others do not say so either, and Android itself then calls it "next" or "done". There the button that does it stands beside the field or right under it.
+        Rect near = new Rect();
+        input.getBoundsInScreen(near);
+        near.set(0, near.top, Integer.MAX_VALUE, near.bottom + dp(48));
+        for (Element e : read(Integer.MAX_VALUE).elements)
+            if (!e.node.equals(input) && !e.node.isEditable() && Rect.intersects(near, e.box) && ownHand(e.label())) return true;
+        return false;
     }
 
     private static boolean sensitive(int type) {

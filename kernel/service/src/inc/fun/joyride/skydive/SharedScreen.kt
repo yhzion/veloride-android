@@ -37,6 +37,8 @@ internal class SharedScreen private constructor(
     private var reader: ImageReader? = null
     private var latest: Image? = null
     private var imageGeneration = 0
+    /** Android may still ask a surface for its size while the next one takes its place. Closed by then, it says 0, and no picture comes until the screen is turned again. */
+    private val replaced = mutableListOf<ImageReader>()
     private var arrivedAt = 0L
     private var width = 0
     private var height = 0
@@ -79,7 +81,7 @@ internal class SharedScreen private constructor(
         frames.post {
             latest?.close()
             latest = null
-            old?.close()
+            if (old != null) replaced += old
         }
         next.setOnImageAvailableListener({ input ->
             if (!closed && generation == epoch) {
@@ -88,6 +90,7 @@ internal class SharedScreen private constructor(
                     latest = it
                     arrivedAt = SystemClock.elapsedRealtime()
                     imageGeneration = epoch
+                    closeReplaced()
                 }
             }
         }, frames)
@@ -100,6 +103,11 @@ internal class SharedScreen private constructor(
             live.resize(w, h, density)
             live.surface = next.surface
         }
+    }
+
+    private fun closeReplaced() {
+        replaced.forEach { it.close() }
+        replaced.clear()
     }
 
     fun isOpen() = !closed
@@ -165,6 +173,7 @@ internal class SharedScreen private constructor(
         frames.post {
             latest?.close()
             latest = null
+            closeReplaced()
             old?.close()
             worker.quitSafely()
         }
