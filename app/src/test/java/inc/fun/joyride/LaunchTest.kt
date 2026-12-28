@@ -105,6 +105,31 @@ class LaunchTest {
         }
     }
 
+    @Test fun openOnlyFallbackDoesNotPressInsideTheApp() {
+        fun view(app: String) = JSONObject().put("app", app).put("package", "example.$app").put("look", 1)
+            .put("image", "x").put("elements", JSONArray()).put("texts", JSONArray())
+        var actions = 0
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray(listOf("Tori")))
+            "start" -> view("Home")
+            "act" -> {
+                assertEquals(0, actions++)
+                assertEquals("Tori", order.list("steps").single().getString("name"))
+                view("Tori").put("did", 1)
+            }
+            else -> error("Unexpected phone action")
+        } }, { m, _ ->
+            val content = m.getJSONObject(m.length() - 1).get("content")
+            when {
+                content == "Foreground app: Tori\nRequest: 토리 실행해 줘" -> "ONLY"
+                content is String -> "TASK"
+                else -> "open Tori"
+            }
+        })
+        assertNull(agent.run("토리 실행해 줘"))
+        assertEquals(1, actions)
+    }
+
     @Test fun openingAnAppAsPartOfATaskStillDoesTheTask() {
         var atStart = false
         var done = false
@@ -134,6 +159,7 @@ class LaunchTest {
             val prompt = m.getJSONObject(m.length() - 1).get("content")
             when {
                 m.getJSONObject(0).optString("content").startsWith("Independently check") -> if (done) "VERIFIED" else "MORE"
+                prompt is String && prompt.startsWith("Foreground app:") -> "MORE"
                 prompt is String -> withAction.second
                 "App in front: 홈" in prompt.toString() -> "open 지도"
                 done -> "done"

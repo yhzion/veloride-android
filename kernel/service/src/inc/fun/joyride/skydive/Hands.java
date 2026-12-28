@@ -82,7 +82,7 @@ final class Hands implements AutoCloseable {
     private long lastEvent;
     private long lastMotion;
     private long lastShot;
-    private int windowChanges;
+    private volatile int motionChanges;
     private int serial;
     private Look seen;
     private int[] thumb;
@@ -123,6 +123,7 @@ final class Hands implements AutoCloseable {
     private static final class Look {
         int serial;
         int window;
+        int motion;
         String app;
         Rect area;
         final List<Element> elements = new ArrayList<>();
@@ -140,8 +141,10 @@ final class Hands implements AutoCloseable {
             if (event.getEventType() != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
                     ? event.getEventType() != AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
                     : kinds == 0 || (kinds & (AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE | AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED
-                            | AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_TITLE)) != 0) lastMotion = lastEvent;
-            if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) windowChanges++;
+                            | AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_TITLE)) != 0) {
+                lastMotion = lastEvent;
+                motionChanges++;
+            }
             changed.notifyAll();
         }
     }
@@ -197,7 +200,8 @@ final class Hands implements AutoCloseable {
                     case "look" -> look(out, in);
                     case "act" -> {
                         act(out, in);
-                        if (out.getInt("did") > 0 && own()) out.put("self", true); else look(out, in);
+                        if (out.getInt("did") > 0 && own()) out.put("self", true).put("app", appLabel(ax.getPackageName()));
+                        else look(out, in);
                     }
                     case "start" -> {
                         begin();
@@ -332,8 +336,8 @@ final class Hands implements AutoCloseable {
 
     private void look(JSONObject out, JSONObject in) throws Exception {
         for (int attempt = 0; ; attempt++) {
-            int before = windowChanges;
             front();
+            int before = motionChanges;
             CompletableFuture<Picture> picture = picture(in.optBoolean("detail") ? .5f : .3f);
             long t = SystemClock.elapsedRealtime();
             Look now = read();
@@ -342,7 +346,7 @@ final class Hands implements AutoCloseable {
             Picture shot = picture.get(3, TimeUnit.SECONDS);
             spent("picture_after_tree", t);
             AccessibilityNodeInfo live = front();
-            if (before != windowChanges || live.getWindowId() != now.window) {
+            if (before != motionChanges || live.getWindowId() != now.window) {
                 if (attempt < 2) continue;
                 throw new Refused("screen changed while looking");
             }
@@ -379,6 +383,7 @@ final class Hands implements AutoCloseable {
         AccessibilityNodeInfo root = front();
         Look now = new Look();
         now.serial = ++serial;
+        now.motion = motionChanges;
         now.window = root.getWindowId();
         now.app = String.valueOf(root.getPackageName());
         now.area = area();
@@ -507,7 +512,10 @@ final class Hands implements AutoCloseable {
             for (; did < steps.length(); did++) {
                 AccessibilityNodeInfo root = ax.getRootInActiveWindow(0);
                 if (root == null || root.getWindowId() != on.window) throw new Refused("screen changed; nothing done");
-                step(on, steps.getJSONObject(did));
+                JSONObject action = steps.getJSONObject(did);
+                if ((action.has("x") || "scroll".equals(action.getString("do"))) && on.motion != motionChanges)
+                    throw new Refused("screen moved since it was looked at; nothing done");
+                step(on, action);
             }
         } catch (Refused e) {
             out.put("refused", e.getMessage());

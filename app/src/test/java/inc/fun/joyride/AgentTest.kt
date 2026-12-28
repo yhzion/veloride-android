@@ -94,6 +94,8 @@ class AgentTest {
 
     private fun JSONArray.verifying() = getJSONObject(0).optString("content").startsWith("Independently check")
     private fun JSONArray.routing() = getJSONObject(0).optString("content").startsWith("Decide what the owner wants")
+    private fun JSONArray.foregroundCheck() = getJSONObject(0).optString("content").startsWith("Check whether the whole request")
+    private fun JSONArray.screenPrompt() = getJSONObject(length() - 1).getJSONArray("content").getJSONObject(1).getString("text")
 
     /** Gives [replies] one after the other, and finds that what is not on a screen is no answer. */
     private fun model(vararg replies: String, thought: MutableList<Boolean> = mutableListOf()): (JSONArray, Boolean) -> String {
@@ -102,6 +104,7 @@ class AgentTest {
             val asked = messages.getJSONObject(messages.length() - 1).get("content").toString()
             when {
                 messages.routing() -> "TASK"
+                messages.foregroundCheck() -> "MORE"
                 messages.verifying() -> "VERIFIED"
                 asked.startsWith("Request: ") && "\nPressed: " in asked -> "MORE"
                 !asked.startsWith("Request to a phone assistant") -> { thought += think; left.removeAt(0) }
@@ -124,8 +127,8 @@ class AgentTest {
             }
         }, { m, _ -> when {
             m.routing() -> "TASK"
-            m.verifying() -> { checks++; if (running) "VERIFIED" else "MORE" }
-            running -> "done"
+            m.verifying() -> { checks++; if ("일시중지" in m.screenPrompt()) "verified." else "MORE" }
+            "일시중지" in m.screenPrompt() -> "done"
             else -> "tap \"시작\""
         } })
         repeat(2) { assertNull(agent.run("시작해 줘")) }
@@ -158,8 +161,12 @@ class AgentTest {
             else -> error("Unexpected action")
         } }, { m, _ -> when {
             m.routing() -> "TASK"
-            m.length() == 1 -> "DONE"
-            m.verifying() -> "MORE"
+            m.verifying() -> {
+                val prompt = m.screenPrompt()
+                if ("Proposed reply" in prompt) assertTrue("노래를 껐어요." in prompt)
+                "MORE"
+            }
+            m.length() == 1 -> "FACT"
             else -> if (decisions++ == 0) "say 노래를 껐어요." else "done"
         } })
         assertEquals("요청하신 결과를 확인하지 못했어요.", agent.run("노래 꺼 줘"))
@@ -216,6 +223,7 @@ class AgentTest {
             } }, { m, _ -> when {
                 m.routing() -> "TASK"
                 !cycle -> "drag 500,0 500,400"
+                m.foregroundCheck() -> "MORE"
                 current === screen -> "tap 941,933"
                 else -> "back"
             } })
@@ -279,8 +287,9 @@ class AgentTest {
             else -> error("Unexpected phone operation")
         } }, { m, _ -> when {
             m.routing() -> "TASK"
+            m.foregroundCheck() -> "MORE"
             m.length() == 1 -> "LOST"
-            m.verifying() -> if (screensVisited == 2 && "안내 중" in m.toString()) "VERIFIED" else "MORE"
+            m.verifying() -> if (screensVisited == 2 && "안내 중" in m.screenPrompt()) "VERIFIED" else "MORE"
             else -> plan.removeFirst().also {
                 if (it.startsWith("open")) assertTrue("check saved information" in m.toString())
             }
@@ -303,7 +312,7 @@ class AgentTest {
         // In and out of the same section is no search either.
         assertEquals("여러 곳을 찾아봤지만 못 찾았어요. 찾아본 곳: 설정, 일반", Agent(settings(), { messages, _ ->
             val screen = messages.getJSONObject(messages.length() - 1).get("content").toString().substringAfter("Elements:").substringBefore("Steps already")
-            if (messages.routing()) "TASK" else if ("마우스" in screen) "back" else if ("일반" in screen) "tap \"일반\"" else "open 설정"
+            if (messages.routing()) "TASK" else if (messages.foregroundCheck()) "MORE" else if ("마우스" in screen) "back" else if ("일반" in screen) "tap \"일반\"" else "open 설정"
         }).run("버전이 뭐야?"))
     }
 
@@ -320,7 +329,7 @@ class AgentTest {
     @Test fun anAdvertisementInTheWayDoesNotEndTheRequest() {
         val replies = mutableListOf("open 설정", "say 광고가 떠 있어요.", "tap \"휴대전화 정보\"", "done")
         val said = Agent(settings(), { messages, _ ->
-            if (messages.routing()) "TASK" else if (messages.verifying()) "VERIFIED" else if (messages.length() == 1) "WAIT" else replies.removeAt(0)
+            if (messages.routing()) "TASK" else if (messages.foregroundCheck()) "MORE" else if (messages.verifying()) "VERIFIED" else if (messages.length() == 1) "WAIT" else replies.removeAt(0)
         }).run("휴대전화 정보로 가 줘")
         assertNull(said)
         assertTrue(replies.isEmpty())
@@ -333,7 +342,12 @@ class AgentTest {
         val orders = mutableListOf<String>()
         val phone = settings()
         assertNull(Agent({ order -> order.optJSONArray("steps")?.let { orders += it.toString() }; phone(order) }, { messages, _ ->
-            if (messages.routing()) "TASK" else if (messages.verifying()) "VERIFIED" else {
+            if (messages.routing()) "TASK" else if (messages.foregroundCheck()) "MORE" else if (messages.verifying()) {
+                val prompt = messages.screenPrompt()
+                assertTrue("안드로이드 버전 17" in prompt)
+                assertFalse("1. open 설정" in prompt || "open 설정 ->" in prompt)
+                "VERIFIED"
+            } else {
                 asked += messages.getJSONObject(messages.length() - 1).getJSONArray("content").getJSONObject(1).getString("text")
                 if (asked.size == 2) wish.add("아니 휴대전화 정보로")
                 replies.removeAt(0)
@@ -402,7 +416,7 @@ class AgentTest {
         fun agent(vararg replies: String): Agent {
             val answers = model(*replies, thought = thought)
             return Agent({ order -> orders += order.getString("op"); phone(order) }, { messages, think ->
-                if (messages.length() == 1) "NAME" else answers(messages, think)
+                if (messages.foregroundCheck()) "MORE" else if (messages.length() == 1) "NAME" else answers(messages, think)
             })
         }
         assertEquals("어느 앱을 열까요?", agent("say 헬로라는 앱이 없어요.", "say 어느 앱을 열까요?").run("헬로 실행해 줘"))
@@ -411,14 +425,21 @@ class AgentTest {
         assertNull(agent("say 설종이라는 앱이 없어요.", "open 설정", "done").run("설종 실행해 줘"))
     }
 
-    @Test fun nothingIsPressedInVelorideItself() {
-        var acts = 0
-        assertNotNull(Agent({ order -> when (order.getString("op")) {
-            "apps" -> JSONObject().put("apps", JSONArray(listOf("Veloride")))
-            "act" -> JSONObject().put("did", 1).put("self", true).also { acts++ }
-            else -> view("item|Veloride|", app = "홈")
-        } }, { m, _ -> if (m.routing()) "TASK" else "open Veloride" }).run("벨로라이드 열어 줘"))
-        assertEquals(1, acts)
+    @Test fun openingTheAssistantIsOnlySuccessForAnOpenOnlyRequest() {
+        for ((check, expected) in listOf("ONLY" to null, "MORE" to "Veloride 화면이 계속 열려 있어 멈췄어요.")) {
+            var acts = 0
+            val result = Agent({ order -> when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray(listOf("Veloride")))
+                "act" -> JSONObject().put("did", 1).put("self", true).put("app", "Veloride").also { acts++ }
+                else -> view("item|Veloride|", app = "홈")
+            } }, { m, _ -> when {
+                m.routing() -> "TASK"
+                m.foregroundCheck() -> check
+                else -> "open Veloride"
+            } }).run(if (expected == null) "벨로라이드 열어 줘" else "벨로라이드 열어서 설정 찾아 줘")
+            assertEquals(expected, result)
+            assertEquals(1, acts)
+        }
     }
 
     @Test fun onlyWhatIsSaidToJoyCounts() {
@@ -434,9 +455,9 @@ class AgentTest {
             val responses = listOf(first, second).iterator()
             return sort(text, "방금 목록을 찾아 줘", working) { responses.next() }
         }
-        assertEquals(Heard.NEW, classify("노래 정지", false, "STOP", "NEW"))
+        assertEquals(Heard.NEW, classify("노래 정지", false, "STOP", "new."))
         assertEquals(Heard.NEW, classify("노래 정지", true, "STOP", "NEW"))
-        assertEquals(Heard.STOP, classify("그만해", true, "STOP", "STOP"))
+        assertEquals(Heard.STOP, classify("그만해", true, "STOP", "stop."))
         assertEquals(Heard.NONE, classify("여기 지금 색 바꿀래?", true, "NEW", "NONE"))
     }
 

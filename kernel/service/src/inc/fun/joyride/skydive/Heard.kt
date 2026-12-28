@@ -82,7 +82,7 @@ internal fun sort(text: String, request: String?, working: Boolean, ask: (JSONAr
     val input = case(request, text, working)
     val first = parse(word(SORT, examples, input, ask))
     val meaning = if (first == Heard.STOP || (working && first == Heard.NEW))
-        parse(answer(INTERRUPT, INTERRUPTIONS, input, ask)) else first
+        parse(word(INTERRUPT, INTERRUPTIONS, input, ask)) else first
     return when {
         meaning == Heard.STOP && (!working || request == null) -> Heard.NONE
         meaning == Heard.MORE && request == null -> Heard.NEW
