@@ -6,6 +6,7 @@ import android.accessibilityservice.AccessibilityService.ScreenshotResult;
 import android.accessibilityservice.AccessibilityService.TakeScreenshotCallback;
 import android.accessibilityservice.GestureDescription;
 import android.app.KeyguardManager;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
@@ -184,6 +185,15 @@ final class Hands implements AutoCloseable {
             try {
                 switch (in.getString("op")) {
                     case "apps" -> out.put("apps", new JSONArray(launchable().keySet()));
+                    case "launchers" -> {
+                        JSONObject choices = new JSONObject();
+                        for (var entry : launchable().entrySet()) {
+                            ResolveInfo app = entry.getValue();
+                            choices.put(entry.getKey(), app == null ? "" : component(app).flattenToString());
+                        }
+                        out.put("launchers", choices);
+                    }
+                    case "launch" -> out.put("package", open(in.getString("name"), in.getString("component")));
                     case "look" -> look(out, in);
                     case "act" -> {
                         act(out, in);
@@ -602,7 +612,7 @@ final class Hands implements AutoCloseable {
             }
             case "back" -> ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
             case "home" -> ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
-            case "open" -> open(step.getString("name"));
+            case "open" -> open(step.getString("name"), null);
             case "wait" -> SystemClock.sleep(500);
             default -> throw new Refused("unknown action");
         }
@@ -787,26 +797,41 @@ final class Hands implements AutoCloseable {
         if (!accepted || !sent.get(2, TimeUnit.SECONDS)) throw new Refused("touch was interrupted; not repeated");
     }
 
+    private static ComponentName component(ResolveInfo app) {
+        return new ComponentName(app.activityInfo.packageName, app.activityInfo.name);
+    }
+
     private TreeMap<String, ResolveInfo> launchable() {
         PackageManager pm = ax.getPackageManager();
         TreeMap<String, ResolveInfo> apps = new TreeMap<>();
         for (ResolveInfo r : pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)) {
-            apps.putIfAbsent(r.loadLabel(pm).toString().strip(), r);
+            String label = r.loadLabel(pm).toString().strip();
+            // Preserve a collision instead of letting the order returned by Android choose the app.
+            apps.put(label, apps.containsKey(label) ? null : r);
         }
         return apps;
     }
 
-    private void open(String name) throws Exception {
+    private String open(String name, String expected) throws Exception {
         ResolveInfo r = launchable().get(name);
-        if (r == null) throw new Refused("no app called " + name);
-        ax.startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-                .setClassName(r.activityInfo.packageName, r.activityInfo.name)
-                // From its first screen, whatever was left open: only then does a way that was learned fit again.
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+        if (r == null) throw new Refused("no unique app called: " + name);
+        ComponentName target = component(r);
+        Intent intent = Intent.makeMainActivity(target).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (expected != null) {
+            if (!expected.equals(target.flattenToString())) throw new Refused("launcher changed");
+            if (target.getPackageName().equals(String.valueOf(front().getPackageName()))) return target.getPackageName();
+        } else {
+            // A sequence of screen actions needs the same starting point. Merely opening an app preserves its task.
+            intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        }
+        if (stopped) throw new Refused("stopped by the user");
+        ax.startActivity(intent);
         long until = SystemClock.elapsedRealtime() + 4000;
         while (SystemClock.elapsedRealtime() < until) {
+            if (stopped) throw new Refused("stopped by the user");
             AccessibilityNodeInfo root = ax.getRootInActiveWindow(0);
-            if (root != null && root.getWindow() != null && r.activityInfo.packageName.contentEquals(root.getPackageName())) return;
+            if (root != null && root.getWindow() != null && target.getPackageName().contentEquals(root.getPackageName()))
+                return root.getPackageName().toString();
             synchronized (changed) { changed.wait(50); }
         }
         throw new Refused("the app did not come to the front");
