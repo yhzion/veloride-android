@@ -118,11 +118,17 @@ internal class Reply(val steps: List<Step> = emptyList(), val done: Boolean = fa
 private const val ONES = "일이삼사오육칠팔구"
 private const val UNITS = "십백천만억"
 private const val COUNT = "(?:\\d{1,3}(?:,\\d{3})+|\\d+|[$ONES])"
-/**
- * 삼천만, 3천만, 1만 2천 3백, 16만 900: figures and words may be mixed, with a space after each. Not a part of 이삼 만,
- * 2~3만 or 몇 만, where the rest would be read as another sum.
- */
-private val sum = Regex("(?<![\\d.,~가-힣-])(?<!(?:[$ONES]{2}|(?<![가-힣])[두세열몇수]) )(?:(?:$COUNT ?)?[$UNITS] ?)+$COUNT?(?<! )(?= ?원(?!장| ?씨))")
+/** 삼천만, 3천만, 1만 2천 3백, 16만 900: figures and words may be mixed, with spaces in between. */
+private val sum = Regex(
+    // Never only the rest of what was said, which would be read as another sum: not from inside 1.5만 or 2~3만,
+    "(?<![\\d.,~가-힣-])" +
+    // after 이삼 or 몇, whose 만 is no single one,
+    "(?<!(?:[$ONES]{2}|(?<![가-힣])[두세열몇수]) {1,9})" +
+    // after a part that could not be taken in, like the 만 of 몇 만 2천,
+    "(?<!(?:^|[\\d $ONES$UNITS])[$UNITS] {1,9})" +
+    // or from a 만 that has its own figure before it.
+    "(?:(?<!\\d {1,9})|(?=[\\d$ONES]))" +
+    "(?:(?:$COUNT *)?[$UNITS] *)+$COUNT?(?<! )(?= *원(?!장| ?씨))")
 
 /** [request] with sums of money in figures: the model takes some that are spelled out, like 구만 원, for another number. */
 internal fun figures(request: String) = sum.replace(request) { found ->
