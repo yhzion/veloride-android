@@ -1,0 +1,312 @@
+package inc.fun.joyride.touch;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.os.Bundle;
+import android.view.GestureDetector;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebView;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.PopupWindow;
+import java.io.FileDescriptor;
+import java.io.PrintWriter;
+import java.util.Map;
+import java.util.TreeMap;
+
+/**
+ * Buttons that listen in the different ways apps do. What reached them is counted without changing the screen, and
+ * read with {@code dumpsys activity}. Java only: the test package has no Kotlin library of its own.
+ */
+public final class Stage extends Activity {
+    private final Map<String, Integer> counts = new TreeMap<>();
+    private PopupWindow sheet;
+    private Dialog dialog;
+
+    private synchronized void count(String what) { counts.merge(what, 1, Integer::sum); }
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        FrameLayout all = new FrameLayout(this);
+        all.setBackgroundColor(Color.WHITE);
+        setContentView(all);
+        switch (String.valueOf(getIntent().getStringExtra("scene"))) {
+            case "buttons" -> buttons(all, false);
+            case "moving" -> buttons(all, true);
+            case "sheet" -> {
+                buttons(all, false);
+                all.post(() -> sheet(all));
+            }
+            case "dialog" -> {
+                buttons(all, false);
+                all.post(this::dialog);
+            }
+            case "web" -> web(all, false);
+            case "webhead" -> web(all, true);
+            case "late" -> late(all);
+            case "chips", "few" -> chips(all);
+            default -> { }
+        }
+    }
+
+    private Button button(String name, Runnable pressed) {
+        Button b = new Button(this);
+        b.setText(name);
+        b.setAllCaps(false);
+        if (pressed != null) b.setOnClickListener(v -> pressed.run());
+        return b;
+    }
+
+    /** Looks like a button to Android, and is one for a finger. */
+    private View label(String name) {
+        Button b = button(name, null);
+        b.setClickable(true);
+        return b;
+    }
+
+    private void buttons(FrameLayout all, boolean moving) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(40, 160, 40, 0);
+        all.addView(rows);
+        rows.addView(button("Plain", () -> count("plain")));
+
+        // Listens for the touch itself.
+        View touch = label("Touch only");
+        touch.setOnTouchListener((v, e) -> {
+            if (e.getAction() == MotionEvent.ACTION_UP) count("touch");
+            return true;
+        });
+        rows.addView(touch);
+
+        // The frame around it recognizes the tap, as a map does.
+        GestureDetector taps = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override public boolean onDown(MotionEvent e) { return true; }
+            @Override public boolean onSingleTapUp(MotionEvent e) {
+                count("frame");
+                return true;
+            }
+        });
+        FrameLayout frame = new FrameLayout(this) {
+            @Override public boolean onInterceptTouchEvent(MotionEvent e) { return true; }
+            @Override public boolean onTouchEvent(MotionEvent e) { return taps.onTouchEvent(e); }
+        };
+        frame.addView(label("Tap in a frame"));
+        rows.addView(frame);
+
+        // Says that it was pressed, and does nothing.
+        Button lies = button("Accepts and ignores", () -> count("lies"));
+        lies.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public boolean performAccessibilityAction(View host, int action, Bundle args) { return true; }
+        });
+        rows.addView(lies);
+
+        // A row that opens something, with a button of its own in the middle.
+        FrameLayout row = new FrameLayout(this);
+        row.setContentDescription("Row");
+        row.setClickable(true);
+        row.setOnClickListener(v -> count("row"));
+        row.addView(button("Inside", () -> count("inside")), new FrameLayout.LayoutParams(300, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        rows.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 260));
+
+        // Drawn only: Android knows nothing of it.
+        View drawn = new View(this) {
+            private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
+            @Override protected void onDraw(Canvas c) {
+                c.drawColor(Color.rgb(30, 110, 60));
+                ink.setColor(Color.WHITE);
+                ink.setTextSize(48);
+                c.drawText("Drawn", 40, getHeight() / 2f + 16, ink);
+            }
+            @Override public boolean onTouchEvent(MotionEvent e) {
+                if (e.getAction() == MotionEvent.ACTION_UP) count("drawn");
+                return true;
+            }
+        };
+        drawn.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        rows.addView(drawn, new LinearLayout.LayoutParams(400, 160));
+
+        if (!moving) return;
+        // A map that turns and a compass that is renamed all the time.
+        LinearLayout compass = new LinearLayout(this);
+        rows.addView(compass, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 500));
+        compass.post(new Runnable() {
+            int at;
+            @Override public void run() {
+                compass.removeAllViews();
+                Button b = button("Compass " + ++at, null);
+                b.setBackgroundColor(at % 2 == 0 ? Color.LTGRAY : Color.DKGRAY);
+                compass.addView(b, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 480));
+                compass.postDelayed(this, 90);
+            }
+        });
+    }
+
+    private LinearLayout choices() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(Color.rgb(255, 240, 200));
+        box.addView(button("By distance", () -> count("distance")));
+        box.addView(button("OK", () -> count("ok")));
+        return box;
+    }
+
+    /** A window of its own that never takes the focus. */
+    private void sheet(View over) {
+        sheet = new PopupWindow(choices(), ViewGroup.LayoutParams.MATCH_PARENT, 700, false);
+        sheet.showAtLocation(over, Gravity.TOP, 0, 0);
+    }
+
+    private void dialog() {
+        dialog = new Dialog(this);
+        dialog.setContentView(choices());
+        dialog.show();
+    }
+
+    /** A low row that goes on to the right, above a list that goes on downwards. */
+    private void chips(FrameLayout all) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(0, 160, 0, 0);
+        all.addView(rows);
+        LinearLayout chips = new LinearLayout(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        for (int i = 1; i <= 40; i++) {
+            String at = String.valueOf(i);
+            chips.addView(button("Chip " + at, null), new LinearLayout.LayoutParams(300, 126));
+            list.addView(button("Line " + at, null), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 200));
+        }
+        android.widget.HorizontalScrollView across = new android.widget.HorizontalScrollView(this);
+        across.addView(chips);
+        rows.addView(across);
+        // A list of its own that shows less than one line.
+        LinearLayout few = new LinearLayout(this);
+        few.setOrientation(LinearLayout.VERTICAL);
+        for (int i = 1; i <= 9; i++) few.addView(button("Few " + i, null), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 126));
+        if ("few".equals(getIntent().getStringExtra("scene"))) {
+            android.widget.ScrollView small = new android.widget.ScrollView(this);
+            small.addView(few);
+            rows.addView(small, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 160));
+            return;
+        }
+        android.widget.ScrollView down = new android.widget.ScrollView(this);
+        down.addView(list);
+        rows.addView(down);
+    }
+
+    private Button bus;
+    private Button compass;
+    private int renamed;
+    private View cover;
+
+    /** Changes after it was looked at, when it is told to. */
+    private void late(FrameLayout all) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(40, 160, 40, 0);
+        all.addView(rows);
+        bus = button("146 · 3분 후", () -> count("bus"));
+        rows.addView(bus);
+        rows.addView(button("Under", () -> count("under")), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 200));
+        // Does not feel a finger, only what a screen reader does.
+        Button deaf = button("Click only", () -> count("click"));
+        deaf.setOnTouchListener((v, e) -> true);
+        rows.addView(deaf);
+        // Not reported, and only its colour tells that it was chosen.
+        android.widget.TextView choice = new android.widget.TextView(this);
+        choice.setText("By distance");
+        choice.setTextSize(16);
+        choice.setGravity(Gravity.CENTER);
+        choice.setTextColor(Color.DKGRAY);
+        choice.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        choice.setOnClickListener(v -> {
+            count("choice");
+            choice.setTextColor(Color.rgb(0, 160, 70));
+        });
+        compass = button("North 5", () -> count("compass"));
+        rows.addView(button("720 · 9분 후", () -> count("other bus")));
+        rows.addView(compass);
+        rows.addView(choice, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 160));
+        // The bar begins further left, so that Android names it first, and is drawn last.
+        LinearLayout part = new LinearLayout(this);
+        part.setPadding(60, 0, 0, 0);
+        part.addView(button("One more", () -> count("more")), new LinearLayout.LayoutParams(300, 100));
+        FrameLayout.LayoutParams low = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 160, Gravity.BOTTOM);
+        low.bottomMargin = 300;
+        FrameLayout.LayoutParams lower = new FrameLayout.LayoutParams(500, 100, Gravity.BOTTOM);
+        lower.leftMargin = 40;
+        lower.bottomMargin = 330;
+        all.addView(part, lower);
+        all.addView(button("Order bar", () -> count("bar")), low);
+        // And one that does stand on a wide place, and feels a finger only.
+        FrameLayout.LayoutParams wide = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 300, Gravity.BOTTOM);
+        wide.bottomMargin = 500;
+        all.addView(button("Map", () -> count("map")), wide);
+        View onMap = label("Search here");
+        onMap.setOnTouchListener((v, e) -> {
+            if (e.getAction() == MotionEvent.ACTION_UP) count("search");
+            return true;
+        });
+        FrameLayout.LayoutParams middle = new FrameLayout.LayoutParams(400, 130, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        middle.bottomMargin = 580;
+        all.addView(onMap, middle);
+        cover = button("New", () -> count("new"));
+        cover.setVisibility(View.GONE);
+        FrameLayout.LayoutParams over = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 500, Gravity.TOP);
+        over.topMargin = 160;
+        all.addView(cover, over);
+    }
+
+    @Override protected void onNewIntent(android.content.Intent now) {
+        super.onNewIntent(now);
+        switch (String.valueOf(now.getStringExtra("scene"))) {
+            case "rename" -> {
+                bus.setText(renamed++ == 0 ? "341 · 5분 후" : "999 · 7분 후");
+                compass.setText("North " + renamed * 20);
+            }
+            case "cover" -> cover.setVisibility(View.VISIBLE);
+            default -> { }
+        }
+    }
+
+    private void web(FrameLayout all, boolean head) {
+        WebView page = new WebView(this);
+        page.getSettings().setJavaScriptEnabled(true);
+        page.addJavascriptInterface(new Object() {
+            @JavascriptInterface public void hit(String what) { count(what); }
+        }, "stage");
+        page.loadDataWithBaseURL(null, head ? """
+            <meta name=viewport content="width=device-width"><style>body{font:20px sans-serif;margin:0}</style>
+            <div role=button aria-label="Web head" onclick="stage.hit('web head')" style="position:fixed;top:60px;height:120px;width:100%;background:#abc;z-index:9">Head</div>
+            <div role=button aria-label="Web article" onclick="stage.hit('web article')" style="position:absolute;top:120px;height:100px;width:100%;background:#ddd">Article</div>
+            <div role=button aria-label="Web hidden" onclick="stage.hit('web hidden')" style="position:absolute;top:70px;left:20px;height:40px;width:60px">Hidden</div>
+            <div style="height:3000px"></div>""" : """
+            <meta name=viewport content="width=device-width"><style>body{font:20px sans-serif;margin:60px 10px}
+            div,button{display:block;padding:14px;margin:10px;background:#ddd}</style>
+            <button onclick="stage.hit('web button')">Web button</button>
+            <div role=button aria-label="Web touch" ontouchend="stage.hit('web touch')">Web touch</div>
+            <div onpointerup="stage.hit('web pointer')" onclick="1">Web pointer</div>
+            <div onclick="stage.hit('web div')">Web div</div>""", "text/html", "utf-8", null);
+        all.addView(page);
+    }
+
+    @Override public synchronized void dump(String prefix, FileDescriptor fd, PrintWriter out, String[] args) {
+        out.println("STAGE " + counts);
+    }
+
+    @Override protected void onDestroy() {
+        if (sheet != null) sheet.dismiss();
+        if (dialog != null) dialog.dismiss();
+        super.onDestroy();
+    }
+}

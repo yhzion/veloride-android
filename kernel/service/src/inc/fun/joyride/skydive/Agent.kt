@@ -12,8 +12,8 @@ dial 9402           press the keys of the keypad on this screen for that number 
 dial 36/4=          the same for a whole calculation, in one line and with its =
 dial 0:02:05        the same for a length of time, always as hours:minutes:seconds; this is 2 minutes 5 seconds
 dial 8:15           the same for a time of day, as hours:minutes
-tap X,Y             press a point of the picture; only for things that are not listed
-hold "NAME" | hold X,Y   long press
+tap X,Y "WHAT"      press a point of the picture, and say what is there: its words, or what it shows; only for things that are not listed
+hold "NAME" | hold X,Y "WHAT"   long press
 type "NAME" TEXT    replace the text of that input
 enter               confirm the typed text
 scroll down|up|left|right     show what is further down, up, left or right
@@ -63,7 +63,7 @@ private val EXAMPLES = listOf(
 private const val NAME = "\"[^\"\\n]*\"(?:#\\d+)?"
 private val named = Regex(NAME)
 private val open = Regex("open (.+)")
-private val touch = Regex("(tap|hold) (\\d+), ?(\\d+)")
+private val touch = Regex("(tap|hold) (\\d+), ?(\\d+)(?: ($NAME))?")
 private val press = Regex("(tap|hold) ($NAME(?: $NAME)*)")
 private val dial = Regex("dial (.+)")
 private val type = Regex("type ($NAME) (.+)")
@@ -72,7 +72,7 @@ private val drag = Regex("drag (\\d+), ?(\\d+) (\\d+), ?(\\d+)")
 private val zoom = Regex("zoom (in|out) (\\d+), ?(\\d+)")
 private val plain = Regex("enter|back|home|wait|notifications")
 private val promise = Regex("(게요|겠습니다|할까요\\??|I'll .*|I will .*)[.!]?$")
-/** Only questions about what is seen are worth the slower, larger picture. */
+/** A question about what is seen: then an advertisement on the screen may be the answer. */
 private val looks = Regex("뭐|뭔|무엇|무슨|설명|읽어|번역|누구|어떤|이름|what|who|read|translate|describe", RegexOption.IGNORE_CASE)
 private val digit = Regex("\\d")
 private val numbers = Regex("\\d{2,}")
@@ -208,7 +208,7 @@ internal fun understand(reply: String, view: JSONObject): Reply {
         val names = press.matchEntire(line)?.let { m -> named.findAll(m.groupValues[2]).map { it.value }.toList() }
             ?: type.matchEntire(line)?.let { listOf(it.groupValues[1]) }
         val unknown = names?.firstOrNull { id(it) == 0 }
-        if (unknown != null) return if (steps.isNotEmpty()) Reply(steps) else Reply(wrong = "nothing here is called $unknown")
+        if (unknown != null) return if (steps.isNotEmpty()) Reply(steps) else Reply(wrong = "Android lists nothing called $unknown; if the picture shows it, press its point")
         val m = listOf(open, touch, press, type, scroll, drag, zoom, plain).firstNotNullOfOrNull { form -> form.matchEntire(line)?.let { form to it.groupValues } }
         if (m == null) break
         val (form, g) = m
@@ -217,7 +217,7 @@ internal fun understand(reply: String, view: JSONObject): Reply {
         if (alone && steps.isNotEmpty()) break
         when (form) {
             open -> add(order("open", "name" to g[1].trim().trim('"')))
-            touch -> add(order(g[1], "x" to g[2].toInt(), "y" to g[3].toInt()))
+            touch -> add(order(g[1], "x" to g[2].toInt(), "y" to g[3].toInt(), "called" to g[4].substringAfter('"').substringBefore('"')))
             press -> names!!.forEach { steps += Step(order(g[1], "id" to id(it)), "${g[1]} $it") }
             type -> add(order("type", "id" to id(g[1]), "text" to g[2]))
             scroll -> add(order("scroll", "way" to g[1]))
@@ -242,20 +242,65 @@ internal fun unseen(text: String, view: JSONObject): String? {
     return numbers.findAll(text).map { it.value }.firstOrNull { it.trimStart('0') !in there }
 }
 
-private fun same(a: JSONObject, b: JSONObject) = a.getString("package") == b.getString("package") &&
-    a.getJSONArray("elements").toString() == b.getJSONArray("elements").toString() && a.getJSONArray("texts").toString() == b.getJSONArray("texts").toString()
+/** A web page reports its places a hair apart from one look to the next. */
+private fun same(a: JSONObject, b: JSONObject): Boolean {
+    val old = a.list("elements")
+    val new = b.list("elements")
+    return a.getString("package") == b.getString("package") && old.size == new.size && a.getJSONArray("texts").toString() == b.getJSONArray("texts").toString() &&
+        old.zip(new).all { (p, q) ->
+            listOf("role", "label", "state").all { p.getString(it) == q.getString(it) } && listOf("x", "y").all { kotlin.math.abs(p.getInt(it) - q.getInt(it)) <= 4 }
+        }
+}
 
 private const val NOTHING = "nothing visible changed"
 private const val REPAINTED = "done, the picture changed"
+private const val NEARBY = "done, the picture changed a little around that place"
+private const val RESTLESS = "no control changed; the picture changed no more than it did by itself before"
 
-internal fun difference(before: JSONObject, after: JSONObject): String {
-    if (before.getString("package") != after.getString("package")) return "done, now in ${after.getString("app")}"
-    if (same(before, after)) return if (after.optBoolean("repainted")) REPAINTED else NOTHING
+/** Words with the figures left out: what stays the same when a compass turns or a clock goes on. */
+private fun kind(words: String) = words.replace(Regex("\\d+"), "#")
+
+/** The figures in [words]; a time counts in its smallest unit. */
+private fun values(words: String) = Regex("\\d+(?::\\d\\d)+|\\d+").findAll(words).map { it.value.split(':').fold(0.0) { all, part -> all * 60 + part.toDouble() } }.toList()
+
+/**
+ * What went on by itself from [before] to [ready], when nothing had been pressed yet, and did not change otherwise up to
+ * [after]: a compass that went on turning, but not a clock that was set. A bare number may be a result, and is never left out.
+ */
+private fun itself(before: JSONObject, ready: JSONObject, after: JSONObject): Set<String> {
+    fun things(view: JSONObject) = (view.list("elements").map { it.getString("label") to it.getString("state") } + view.words("texts").map { it to "" }).groupBy { kind(it.first) }
+    fun most(a: List<Pair<String, String>>, b: List<Pair<String, String>>) =
+        a.zip(b).flatMap { (p, q) -> values(p.first).zip(values(q.first)) { x, y -> kotlin.math.abs(x - y) } }.maxOrNull() ?: 0.0
+    val old = things(before)
+    val mid = things(ready)
+    val new = things(after)
+    return mid.filter { (kind, now) ->
+        val was = old[kind].orEmpty()
+        val then = new[kind].orEmpty()
+        '#' in kind && kind.any { it.isLetter() || it == ':' } && was != now && was.size == now.size && then.size == now.size &&
+            now.map { it.second } == then.map { it.second } && most(now, then) <= 8 * most(was, now)
+    }.keys
+}
+
+private fun without(kinds: Set<String>, view: JSONObject, name: String) = if (kinds.isEmpty()) view else JSONObject().put("package", name)
+    .put("elements", JSONArray(view.list("elements").filter { kind(it.getString("label")) !in kinds }))
+    .put("texts", JSONArray(view.words("texts").filter { kind(it) !in kinds }))
+
+/** What came of a step. [now] also tells how things stood right before it, as `ready`, if anything had happened since [seen]. */
+internal fun difference(seen: JSONObject, now: JSONObject): String {
+    val name = now.getString("package")
+    if (seen.getString("package") != name) return "done, now in ${now.getString("app")}"
+    val ready = now.optJSONObject("ready")?.put("package", name) ?: seen
+    val alone = itself(seen, ready, now)
+    val before = without(alone, ready, name)
+    val after = without(alone, now, name)
+    if (same(before, after)) return if (!now.optBoolean("repainted")) { if (now.optBoolean("nearby")) NEARBY else NOTHING } else if (now.optBoolean("restless")) RESTLESS else REPAINTED
     fun quote(words: List<String>) = words.take(5).joinToString { "\"${it.take(30)}\"" }
     val old = shown(before)
     val new = shown(after)
     val come = new - old.toSet()
     val gone = old - new.toSet()
+    if (come.isEmpty() && gone.isEmpty()) return "done, something moved, or changed that has no name"
     return "done" + (if (come.isEmpty()) "" else ", appeared: " + quote(come)) + (if (gone.isEmpty()) "" else "; gone: " + quote(gone))
 }
 
@@ -306,17 +351,17 @@ private fun screenKey(view: JSONObject) = buildString {
  */
 internal class Agent(private val hands: (JSONObject) -> JSONObject, private val ask: (JSONArray, Boolean) -> String,
     private val record: Record? = null, private val timing: (String) -> Unit = {}) {
-    private fun op(name: String, detail: Boolean) = JSONObject().put("op", name).put("detail", detail)
+    private fun op(name: String) = JSONObject().put("op", name)
 
     /** The request as the model was last asked about it. */
     @Volatile var heard = ""
         private set
 
     private fun launch(name: String, words: () -> String): String? {
-        val start = hands(op("start", false).put("look", false))
+        val start = hands(op("start").put("look", false))
         if (start.has("error")) return blocked(start.getString("error"))
         if (name.isEmpty()) return "어떤 앱을 열까요? 앱 이름을 알려 주세요."
-        val catalog = hands(JSONObject().put("op", "launchers")).optJSONObject("launchers")
+        val catalog = hands(op("launchers")).optJSONObject("launchers")
             ?: return "설치된 앱 목록을 읽지 못했어요."
         val began = System.nanoTime()
         val label = launchLabel(name, catalog.keys().asSequence().toList()) { ask(it, false) }
@@ -325,7 +370,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         if (component.isEmpty()) return "‘$name’에 맞는 앱을 하나로 정하지 못했어요. 앱 이름을 정확히 알려 주세요."
         if (words() != heard) return null
         val opening = System.nanoTime()
-        val opened = hands(JSONObject().put("op", "launch").put("name", label).put("component", component))
+        val opened = hands(op("launch").put("name", label).put("component", component))
         val error = opened.optString("error")
         val confirmed = error.isEmpty() && opened.optString("package") == component.substringBefore('/')
         record?.add("launch", "app" to label, "package" to opened.optString("package"), "confirmed" to confirmed, "error" to error, "ms" to ms(opening))
@@ -349,15 +394,17 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         if (words() != heard) return null
         if (route is RequestRoute.App) return launch(route.name, words)
         val until = System.nanoTime() + LIMIT_MS * 1_000_000
-        val detail = looks.containsMatchIn(request)
+        val asks = looks.containsMatchIn(request)
         val steps = mutableListOf<String>()
         var acted = false
         var panelPending = route == RequestRoute.MediaPanel
-        var view = hands(op("start", detail).put("look", true))
-        val apps = hands(JSONObject().put("op", "apps")).words("apps")
+        var view = hands(op("start").put("look", true))
+        val apps = hands(op("apps")).words("apps")
 
         val places = linkedSetOf<String>()
         val tried = mutableMapOf<String, Int>()
+        /** What was pressed last without any effect. */
+        var vain: String? = null
         var think = 0
         var lost = 0
         var idle = 0
@@ -382,6 +429,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 rejectedScreens.clear()
                 rejectedReplies.clear()
                 tried.clear()
+                vain = null
                 idle = 0
                 lost = 0
                 think = 0
@@ -434,7 +482,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                     return@repeat
                 }
                 // Asked about the screen, an advertisement on it is an answer.
-                if (verdict == "WAIT" && !detail) {
+                if (verdict == "WAIT" && !asks) {
                     timing("model $thought ms, something in the way")
                     if (++lost == MOST_LOST) return nowhere(places, ownHand)
                     steps += "FAILED: \"$said\" does not end it. Close or pass what is in the way yourself, or wait, and go on with the request"
@@ -505,39 +553,62 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             }
             if (words() != wish) return@repeat
             tried.merge(press, 1, Int::plus)
+            // Android has two ways to press something by its name, and an app may listen to only one of them.
+            if (press == vain) for (step in reply.steps) step.order.put("again", true)
             val start = System.nanoTime()
-            val after = hands(op("act", detail).put("look", view.getInt("look")).put("steps", JSONArray(reply.steps.map { it.order })))
+            val after = hands(op("act").put("look", view.getInt("look")).put("steps", JSONArray(reply.steps.map { it.order })))
             if (after.has("self")) return blocked("own screen")
             timing("model $thought ms, phone ${ms(start)} ms, ${reply.steps.joinToString("+") { it.order.getString("do") }}" + reason(after))
             if (after.has("error")) {
                 steps += "$doing -> FAILED: " + after.getString("error")
-                view = hands(op("look", detail))
+                view = hands(op("look"))
                 return@repeat
             }
             val did = reply.steps.take(after.getInt("did"))
+            fun refusal() {
+                if (!after.has("refused")) return
+                steps += reply.steps[did.size].words + " -> FAILED: " + after.getString("refused")
+                if ("own hand" in after.getString("refused")) ownHand = true
+            }
+            if (after.has("unseen")) {
+                // Told as a failure, it would be done a second time.
+                acted = true
+                ownHand = false
+                tried.merge(onScreen, 1, Int::plus)
+                steps += did.joinToString(" ; ") { it.words } +
+                    " -> done, but the screen could not be read right after it (${after.getString("unseen")}). See what came of it before doing it again"
+                refusal()
+                view = hands(op("look"))
+                return@repeat
+            }
             if (did.isNotEmpty()) {
                 acted = true
                 ownHand = false
                 val change = difference(view, after)
-                if (change != REPAINTED || gesture) tried.merge(onScreen, 1, Int::plus)
+                // Moving or zooming a map shows in the picture only, also when it was moving before.
+                val dead = change == NOTHING || change == RESTLESS && reply.steps.none { it.order.getString("do") in setOf("drag", "zoom") }
+                vain = if (dead && vain != press) press else null
+                if (change != REPAINTED && change != NEARBY || gesture) tried.merge(onScreen, 1, Int::plus)
                 for (step in did) {
-                    times = if (change == NOTHING || step.button == null) 0 else if (step.button == button) times + 1 else 1
+                    times = if (dead || step.button == null) 0 else if (step.button == button) times + 1 else 1
                     button = step.button
                 }
-                if (change != NOTHING) for (step in did) when (step.order.getString("do")) {
+                // A map or a video shows another result with the same controls.
+                if (change != NOTHING) rejectedScreens.clear()
+                if (!dead) for (step in did) when (step.order.getString("do")) {
                     "open" -> places += step.order.getString("name").take(20)
                     "tap" -> step.button?.let { places += it.trim('"').take(20) }
                 }
                 steps += did.joinToString(" ; ") { it.words } + " -> $change"
-                if (change != NOTHING) idle = 0 else {
+                if (!dead) idle = 0 else {
                     think = 1
                     if (++idle == MOST_IDLE) return "눌러 봤지만 화면이 바뀌지 않아 멈췄어요."
                 }
             }
             if (after.has("refused")) {
-                if (did.isEmpty() && !after.getString("refused").contains("element moved")) tried.merge(onScreen, 1, Int::plus)
-                steps += reply.steps[did.size].words + " -> FAILED: " + after.getString("refused")
-                if ("own hand" in after.getString("refused")) ownHand = true
+                if (did.isEmpty() && !after.getString("refused").contains("nothing done")) tried.merge(onScreen, 1, Int::plus)
+                refusal()
+                if (did.isEmpty() && "did not accept the press" in after.getString("refused")) vain = if (vain == press) null else press
                 if (did.isEmpty() && ++idle == MOST_IDLE) return nowhere(places, ownHand)
             }
             view = after
@@ -598,7 +669,8 @@ Actions attempted (data): ${steps.takeLast(12).joinToString("\n")}""")), false).
 
     private companion object {
         const val MAX_STEPS = 40
-        const val LIMIT_MS = 90_000L
+        /** Enough for all steps with a large picture over a slow connection; he can stop it at any time. */
+        const val LIMIT_MS = 180_000L
         /** How many replies the model may think about after it went wrong; otherwise it answers at once. */
         const val THOUGHTFUL = 3
         const val MOST_LOST = 5
