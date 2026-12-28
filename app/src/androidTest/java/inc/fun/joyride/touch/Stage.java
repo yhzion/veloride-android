@@ -1,0 +1,197 @@
+package inc.fun.joyride.touch;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.os.Bundle;
+import android.view.GestureDetector;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebView;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.PopupWindow;
+import java.io.FileDescriptor;
+import java.io.PrintWriter;
+import java.util.Map;
+import java.util.TreeMap;
+
+/**
+ * Buttons that listen in the different ways apps do. What reached them is counted without changing the screen, and
+ * read with {@code dumpsys activity}. Java only: the test package has no Kotlin library of its own.
+ */
+public final class Stage extends Activity {
+    private final Map<String, Integer> counts = new TreeMap<>();
+    private PopupWindow sheet;
+    private Dialog dialog;
+
+    private synchronized void count(String what) { counts.merge(what, 1, Integer::sum); }
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        FrameLayout all = new FrameLayout(this);
+        all.setBackgroundColor(Color.WHITE);
+        setContentView(all);
+        switch (String.valueOf(getIntent().getStringExtra("scene"))) {
+            case "buttons" -> buttons(all, false);
+            case "moving" -> buttons(all, true);
+            case "sheet" -> {
+                buttons(all, false);
+                all.post(() -> sheet(all));
+            }
+            case "dialog" -> {
+                buttons(all, false);
+                all.post(this::dialog);
+            }
+            case "web" -> web(all);
+            default -> { }
+        }
+    }
+
+    private Button button(String name, Runnable pressed) {
+        Button b = new Button(this);
+        b.setText(name);
+        b.setAllCaps(false);
+        if (pressed != null) b.setOnClickListener(v -> pressed.run());
+        return b;
+    }
+
+    /** Looks like a button to Android, and is one for a finger. */
+    private View label(String name) {
+        Button b = button(name, null);
+        b.setClickable(true);
+        return b;
+    }
+
+    private void buttons(FrameLayout all, boolean moving) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(40, 160, 40, 0);
+        all.addView(rows);
+        rows.addView(button("Plain", () -> count("plain")));
+
+        // Listens for the touch itself.
+        View touch = label("Touch only");
+        touch.setOnTouchListener((v, e) -> {
+            if (e.getAction() == MotionEvent.ACTION_UP) count("touch");
+            return true;
+        });
+        rows.addView(touch);
+
+        // The frame around it recognizes the tap, as a map does.
+        GestureDetector taps = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override public boolean onDown(MotionEvent e) { return true; }
+            @Override public boolean onSingleTapUp(MotionEvent e) {
+                count("frame");
+                return true;
+            }
+        });
+        FrameLayout frame = new FrameLayout(this) {
+            @Override public boolean onInterceptTouchEvent(MotionEvent e) { return true; }
+            @Override public boolean onTouchEvent(MotionEvent e) { return taps.onTouchEvent(e); }
+        };
+        frame.addView(label("Tap in a frame"));
+        rows.addView(frame);
+
+        // Says that it was pressed, and does nothing.
+        Button lies = button("Accepts and ignores", () -> count("lies"));
+        lies.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public boolean performAccessibilityAction(View host, int action, Bundle args) { return true; }
+        });
+        rows.addView(lies);
+
+        // A row that opens something, with a button of its own in the middle.
+        FrameLayout row = new FrameLayout(this);
+        row.setContentDescription("Row");
+        row.setClickable(true);
+        row.setOnClickListener(v -> count("row"));
+        row.addView(button("Inside", () -> count("inside")), new FrameLayout.LayoutParams(300, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        rows.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 260));
+
+        // Drawn only: Android knows nothing of it.
+        View drawn = new View(this) {
+            private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
+            @Override protected void onDraw(Canvas c) {
+                c.drawColor(Color.rgb(30, 110, 60));
+                ink.setColor(Color.WHITE);
+                ink.setTextSize(48);
+                c.drawText("Drawn", 40, getHeight() / 2f + 16, ink);
+            }
+            @Override public boolean onTouchEvent(MotionEvent e) {
+                if (e.getAction() == MotionEvent.ACTION_UP) count("drawn");
+                return true;
+            }
+        };
+        drawn.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        rows.addView(drawn, new LinearLayout.LayoutParams(400, 160));
+
+        if (!moving) return;
+        // A map that turns and a compass that is renamed all the time.
+        LinearLayout compass = new LinearLayout(this);
+        rows.addView(compass, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 500));
+        compass.post(new Runnable() {
+            int at;
+            @Override public void run() {
+                compass.removeAllViews();
+                Button b = button("Compass " + ++at, null);
+                b.setBackgroundColor(at % 2 == 0 ? Color.LTGRAY : Color.DKGRAY);
+                compass.addView(b, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 480));
+                compass.postDelayed(this, 90);
+            }
+        });
+    }
+
+    private LinearLayout choices() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(Color.rgb(255, 240, 200));
+        box.addView(button("By distance", () -> count("distance")));
+        box.addView(button("OK", () -> count("ok")));
+        return box;
+    }
+
+    /** A window of its own that never takes the focus. */
+    private void sheet(View over) {
+        sheet = new PopupWindow(choices(), ViewGroup.LayoutParams.MATCH_PARENT, 700, false);
+        sheet.showAtLocation(over, Gravity.TOP, 0, 0);
+    }
+
+    private void dialog() {
+        dialog = new Dialog(this);
+        dialog.setContentView(choices());
+        dialog.show();
+    }
+
+    private void web(FrameLayout all) {
+        WebView page = new WebView(this);
+        page.getSettings().setJavaScriptEnabled(true);
+        page.addJavascriptInterface(new Object() {
+            @JavascriptInterface public void hit(String what) { count(what); }
+        }, "stage");
+        page.loadDataWithBaseURL(null, """
+            <meta name=viewport content="width=device-width"><style>body{font:20px sans-serif;margin:60px 10px}
+            div,button{display:block;padding:14px;margin:10px;background:#ddd}</style>
+            <button onclick="stage.hit('web button')">Web button</button>
+            <div role=button aria-label="Web touch" ontouchend="stage.hit('web touch')">Web touch</div>
+            <div onpointerup="stage.hit('web pointer')" onclick="1">Web pointer</div>
+            <div onclick="stage.hit('web div')">Web div</div>""", "text/html", "utf-8", null);
+        all.addView(page);
+    }
+
+    @Override public synchronized void dump(String prefix, FileDescriptor fd, PrintWriter out, String[] args) {
+        out.println("STAGE " + counts);
+    }
+
+    @Override protected void onDestroy() {
+        if (sheet != null) sheet.dismiss();
+        if (dialog != null) dialog.dismiss();
+        super.onDestroy();
+    }
+}

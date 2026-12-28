@@ -100,6 +100,32 @@ class AgentTest {
         assertEquals("nothing visible changed", difference(keypad, keypad))
         val zoomed = JSONObject(keypad.toString()).put("repainted", true)
         assertEquals("done, the picture changed", difference(keypad, zoomed))
+        // A map that turns by itself proves nothing.
+        assertTrue(difference(keypad, zoomed.put("restless", true)).startsWith("no control changed"))
+    }
+
+    @Test fun aWebPageThatReportsItsPlacesAHairApartHasNotChanged() {
+        fun at(y: Int) = JSONObject(keypad.toString()).apply { getJSONArray("elements").getJSONObject(0).put("y", y) }
+        assertEquals("nothing visible changed", difference(at(698), at(699)))
+        assertTrue(difference(at(698), at(760)).startsWith("done"))
+    }
+
+    @Test fun whatWasPressedIsNotToldAsAFailureWhenTheScreenCannotBeReadAfterwards() {
+        var presses = 0
+        val seen = mutableListOf<String>()
+        assertNull(Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> JSONObject().put("did", 1).put("unseen", "nothing readable in front").also { presses++ }
+            "look" -> runs
+            else -> stopped
+        } }, { m, _ -> when {
+            m.routing() -> "TASK"
+            m.verifying() -> "VERIFIED"
+            else -> { seen += m.screenPrompt(); if (presses == 0) "tap \"시작\"" else "done" }
+        } }).run("시작해 줘"))
+        assertEquals(1, presses)
+        assertTrue("tap \"시작\" -> done, but the screen could not be read" in seen.last())
+        assertFalse("FAILED" in seen.last())
     }
 
     private val stopped = view("button|시작|")

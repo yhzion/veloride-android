@@ -2,6 +2,10 @@
 
 ## 0.4.1
 
+- Joy presses like a finger. Buttons that only listen for touches, as in maps, now react to him.
+- Joy reads what is in a sheet, a menu or a pop-up on top of an app. He also hits buttons far more often that an app does not report to Android, because the model gets a larger picture.
+- Something that moves elsewhere on the screen, such as a map that turns, no longer keeps Joy from pressing, and no longer counts as a sign that a press worked.
+- If the screen can't be read right after a press, Joy looks again instead of taking it for a failure and pressing twice.
 - Sums of money may have spaces in them, such as 1만 2천 3백 원 or 3 만 원. When you name two sums, such as 1만 2만 원, Joy no longer adds them up.
 - If Tailscale couldn't start, Veloride tries again when you start a session or ask for something. You no longer have to log in again first.
 

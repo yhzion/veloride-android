@@ -1,0 +1,160 @@
+package inc.`fun`.joyride.skydive
+
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.UiAutomation
+import android.content.Context
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import inc.`fun`.joyride.MainActivity
+import inc.`fun`.joyride.Tailnet
+import inc.`fun`.joyride.TailnetState
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Test
+
+/** Joy's real hands on the [inc.fun.joyride.touch.Stage] of another app. On an unlocked emulator only: it switches accessibility services off and on. */
+class TouchTest {
+    private val driver = InstrumentationRegistry.getInstrumentation()
+    private val app get() = driver.targetContext
+    private val ui = driver.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+    private lateinit var home: ActivityScenario<MainActivity>
+
+    private fun command(cmd: String) =
+        ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand(cmd)).use { it.readBytes().decodeToString() }
+
+    private fun until(what: String, test: () -> Boolean) {
+        repeat(300) {
+            if (test()) return
+            SystemClock.sleep(100)
+        }
+        fail(what)
+    }
+
+    /** A session as he starts it, but without a server: nothing here asks a model. */
+    @Before fun begin() {
+        assumeTrue("not an emulator", Build.HARDWARE == "ranchu")
+        command("appops set ${app.packageName} PROJECT_MEDIA allow")
+        for (p in listOf("RECORD_AUDIO", "POST_NOTIFICATIONS")) command("pm grant ${app.packageName} android.permission.$p")
+        // The same value again would not bind a service whose process has ended.
+        command("settings delete secure enabled_accessibility_services")
+        SystemClock.sleep(500)
+        command("settings put secure enabled_accessibility_services ${app.packageName}/${SkydiveWindows::class.java.name}")
+        command("settings put secure accessibility_enabled 1")
+        until("app control is off") { SkydiveWindows.instance != null }
+        @Suppress("UNCHECKED_CAST")
+        (Tailnet.javaClass.getDeclaredField("current").apply { isAccessible = true }.get(Tailnet) as MutableStateFlow<TailnetState>).value =
+            TailnetState.Running("test", "100.64.0.1")
+        // Straight to Home: the welcome animation is too much for an emulator without a graphics card.
+        app.getSharedPreferences("setup", Context.MODE_PRIVATE).edit().putBoolean("welcomed", true).putBoolean("finished", true).commit()
+        home = ActivityScenario.launch(MainActivity::class.java)
+        // A slow emulator may miss the two seconds that the home screen has to come up.
+        repeat(5) {
+            home.onActivity { a ->
+                a.startActivity(android.content.Intent(a, MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+                MainActivity::class.java.getDeclaredField("pendingStart").apply { isAccessible = true }.setBoolean(a, true)
+                MainActivity::class.java.getDeclaredMethod("shareScreen").apply { isAccessible = true }.invoke(a)
+            }
+            for (i in 1..150) {
+                SystemClock.sleep(100)
+                if (Ride.active && !Ride.connecting) return
+                if (i > 30 && !Ride.active) break
+            }
+            command("am start -W -n ${app.packageName}/${MainActivity::class.java.name}")
+        }
+        fail("no session")
+    }
+
+    @After fun end() {
+        if (!::home.isInitialized) return
+        driver.runOnMainSync { Ride.end() }
+        home.close()
+        command("input keyevent HOME")
+    }
+
+    private fun stage(scene: String) {
+        command("am start -W -S -n ${driver.context.packageName}/inc.fun.joyride.touch.Stage --es scene $scene")
+        SystemClock.sleep(1500)
+    }
+
+    private fun ask(op: String, vararg more: Pair<String, Any>) =
+        SkydiveWindows.instance!!.hands.ask(JSONObject().put("op", op).apply { more.forEach { (k, v) -> put(k, v) } })
+
+    private fun hits(): String = Regex("STAGE \\{(.*)\\}").find(command("dumpsys activity ${driver.context.packageName}/inc.fun.joyride.touch.Stage"))
+        ?.groupValues?.get(1) ?: "?"
+
+    private fun names(view: JSONObject) = view.list("elements").map { it.getString("head") }
+
+    private fun press(view: JSONObject, name: String): JSONObject {
+        val id = names(view).indexOf(name) + 1
+        return if (id == 0) JSONObject().put("missing", name)
+        else ask("act", "look" to view.getInt("look"), "steps" to JSONArray().put(JSONObject().put("do", "tap").put("id", id)))
+    }
+
+    private fun looked(scene: String, name: String): JSONObject {
+        stage(scene)
+        var view = ask("start", "look" to true)
+        // A web page tells Android of its content a while after it is drawn.
+        for (i in 1..20) if (!view.has("elements") || name !in names(view)) {
+            SystemClock.sleep(500)
+            view = ask("look")
+        }
+        assertTrue("$name is not in ${if (view.has("elements")) names(view) else view.optString("error")}", view.has("elements") && name in names(view))
+        return view
+    }
+
+    @Test fun aPressReachesWhateverListensForIt() {
+        var view = looked("buttons", "Plain")
+        for (name in listOf("Plain", "Touch only", "Tap in a frame", "Accepts and ignores", "Row", "Inside")) {
+            assertEquals("", press(view, name).optString("refused"))
+            view = ask("look")
+        }
+        assertEquals("frame=1, inside=1, lies=1, plain=1, row=1, touch=1", hits())
+    }
+
+    @Test fun aPressReachesWhateverListensInAWebPage() {
+        var view = looked("web", "Web button")
+        for (name in listOf("Web button", "Web touch")) {
+            assertEquals("", press(view, name).optString("refused"))
+            view = ask("look")
+        }
+        assertEquals("web button=1, web touch=1", hits())
+    }
+
+    @Test fun aSheetThatNeverTakesTheFocusIsReadAndCoversWhatIsBehindIt() {
+        val view = looked("sheet", "OK")
+        assertTrue(names(view).containsAll(listOf("By distance", "OK")))
+        assertFalse("Touch only" in names(view))
+        assertEquals("", press(view, "OK").optString("refused"))
+        assertEquals("ok=1", hits())
+    }
+
+    @Test fun onlyTheDialogIsOfferedWhileItIsOpen() {
+        val view = looked("dialog", "OK")
+        assertEquals(listOf("By distance", "OK"), names(view))
+        assertEquals("", press(view, "By distance").optString("refused"))
+        assertEquals("distance=1", hits())
+    }
+
+    @Test fun movementElsewhereDoesNotKeepAPointFromBeingPressed() {
+        looked("moving", "Row")
+        val size = app.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds
+        repeat(5) {
+            val view = ask("look")
+            SystemClock.sleep(400) // a fast model
+            val row = view.list("elements").first { it.getString("head") == "Row" }
+            // The drawn button starts where the row ends.
+            val after = ask("act", "look" to view.getInt("look"), "steps" to JSONArray().put(JSONObject().put("do", "tap")
+                .put("x", 240 * 1000 / size.width()).put("y", row.getInt("y") + (130 + 80) * 1000 / size.height())))
+            assertEquals("", after.optString("refused"))
+        }
+        assertEquals("drawn=5", hits())
+    }
+}
