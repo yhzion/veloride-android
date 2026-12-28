@@ -69,6 +69,19 @@ class AgentTest {
             assertEquals(sent, figures(said))
     }
 
+    @Test fun sumsWithSpacesAreConvertedAsAWholeOrLeftAsSaid() {
+        for ((said, sent) in mapOf("1만 2천 3백 원" to "12300 원", "1만 2천 3백 4십 원" to "12340 원", "1만 2천 3 원" to "12003 원", "2천 3백 원" to "2300 원",
+            "일만 이천 삼백 원" to "12300 원", "1억 2천만 3천 원" to "120003000 원", "1만 2,300 원" to "12300 원", "3 만 원" to "30000 원", "삼천 만 원" to "30000000 원",
+            "이천 삼백만 원" to "23000000 원", "이천삼백오만 원" to "23050000 원", "1억 2천 3백만 원" to "123000000 원",
+            "35백만 원" to "35000000 원", "내일 만 원 보내 줘" to "내일 10000 원 보내 줘", "계좌 110 3만 원" to "계좌 110 30000 원", "3만 원 아니 5만 원" to "30000 원 아니 50000 원",
+            "1만  2천 3 원" to "12003 원", "춘천 3만 원" to "춘천 30000 원"))
+            assertEquals(sent, figures(said))
+        // One or the other, or no exact sum: not for this to decide.
+        for (said in listOf("1만 2만 원", "2천 3천 원", "1만 20000 원", "일이만 원", "이삼 만 원", "2~3만 원", "2,3만 원", "몇 만 원", "두 만 원", "만 억 원",
+            "이천 5만 원 보내 줘", "9천 1만 원", "2천 1 만 원", "1억 2천 3만 원", "몇 만 2천 3 원", "2~3 만 5천 600 원", "1.5 만 2천 원", "일이만 5천 원"))
+            assertEquals(said, figures(said))
+    }
+
     @Test fun keysMayCarryMoreThanTheirSign() {
         val phone = view("button|1|", "button|2,ABC|", "button|3 DEF|", "button|0 +|", "button|2분 추가|")
         assertEquals(listOf(4, 1, 4, 2, 3), understand("dial 01023", phone).steps.map { it.order.getInt("id") })

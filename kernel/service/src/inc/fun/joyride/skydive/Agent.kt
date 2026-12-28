@@ -115,29 +115,53 @@ internal class Step(val order: JSONObject, val words: String) {
 /** What a reply means. Steps, or an end, or [wrong]: why it is neither. */
 internal class Reply(val steps: List<Step> = emptyList(), val done: Boolean = false, val say: String? = null, val wrong: String? = null)
 
-private const val COUNTING = "일이삼사오육칠팔구십백천만억"
-/** 삼천만, 3천만, 12만 3천, 16만 900: figures and words may be mixed, with a space after 만 or 억. */
-private val sum = Regex("(?<![\\d.,가-힣])(?:(?:[\\d,$COUNTING]*[만억] )+[\\d,$COUNTING]+|[\\d,$COUNTING]*[십백천만억][\\d,$COUNTING]*)(?= ?원(?!장| ?씨))")
+private const val ONES = "일이삼사오육칠팔구"
+private const val UNITS = "십백천만억"
+private const val COUNT = "(?:\\d{1,3}(?:,\\d{3})+|\\d+|[$ONES])"
+/** 삼천만, 3천만, 1만 2천 3백, 16만 900: figures and words may be mixed, with spaces in between. */
+private val sum = Regex(
+    // Never only the rest of what was said, which would be read as another sum: not from inside 1.5만 or 2~3만,
+    "(?<![\\d.,~가-힣-])" +
+    // after 이삼 or 몇, whose 만 is no single one,
+    "(?<!(?:[$ONES]{2}|(?<![가-힣])[두세열몇수]) {1,9})" +
+    // after a part that could not be taken in, like the 만 of 몇 만 2천,
+    "(?<!(?:^|[\\d $ONES$UNITS])[$UNITS] {1,9})" +
+    // or from a 만 that has its own figure before it.
+    "(?:(?<!\\d {1,9})|(?=[\\d$ONES]))" +
+    "(?:(?:$COUNT *)?[$UNITS] *)+$COUNT?(?<! )(?= *원(?!장| ?씨))")
 
 /** [request] with sums of money in figures: the model takes some that are spelled out, like 구만 원, for another number. */
 internal fun figures(request: String) = sum.replace(request) { found ->
     var all = 0L
     var part = 0L
     var number = 0L
-    for (c in found.value) when (val n = COUNTING.indexOf(c)) {
-        -1 -> if (c.isDigit()) number = number * 10 + c.digitToInt()
-        in 0..8 -> number = n + 1L
-        in 9..11 -> {
-            part += maxOf(number, 1) * listOf(10, 100, 1000)[n - 9]
+    // Within one sum the units get smaller. 1만 2만 원 is one or the other, and stays as it was said.
+    var big = Long.MAX_VALUE
+    var small = Long.MAX_VALUE
+    // So does 이천 5만 원, which can also be a place and a sum: only 이천오만 is one number.
+    var apart = false
+    for (c in found.value) when (c) {
+        ' ' -> if (number == 0L) apart = part > 0
+        in ONES -> number = ONES.indexOf(c) + 1L
+        in UNITS -> {
+            val unit = listOf(10L, 100L, 1000L, 10_000L, 100_000_000L)[UNITS.indexOf(c)]
+            if (number >= small || unit >= (if (unit < 10_000) small else big)) return@replace found.value
+            if (unit < 10_000) {
+                part += maxOf(number, 1) * unit
+                small = unit
+            } else {
+                if (apart && number > 0) return@replace found.value
+                all += maxOf(part + number, 1) * unit
+                part = 0
+                big = unit
+                small = 10_000
+            }
             number = 0
+            apart = false
         }
-        else -> {
-            all += maxOf(part + number, 1) * if (c == '만') 10_000 else 100_000_000
-            part = 0
-            number = 0
-        }
+        else -> if (c.isDigit()) number = number * 10 + c.digitToInt()
     }
-    "${all + part + number}"
+    if (number >= small) found.value else "${all + part + number}"
 }
 
 /** What a calculator calls its keys for the signs that a model types. */
