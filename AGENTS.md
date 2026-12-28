@@ -18,10 +18,10 @@ Use English for Markdown and fixed menus. Use Korean for conversation and replie
 
 ## Product
 
-- No rules for particular apps, phones or Android versions in code or prompt. Places differ between devices, so the app tries likely ones and remembers what worked per device and version.
+- No rules for particular apps, phones or Android versions in code or prompt. Use live phone state and verify the requested result without saving or replaying action sequences.
 - Voice is the default way to ask. Text comes in only through the interface for other programs.
-- Open only: resolve a unique installed launcher, ask if unclear, bring its existing task forward without clearing it, confirm the package and stop. Never choose a similar icon or replay a learned tap. For an open followed by more work, the screen-action `open` establishes a repeatable starting point. Check the live screen and targets before continuing and verify the requested result. Test these paths separately.
-- Latency is the most important measure.
+- Open only: resolve a unique installed launcher, ask if unclear, bring its existing task forward without clearing it, confirm the package and stop. Never choose a similar icon. For an open followed by more work, the screen-action `open` establishes a repeatable starting point. Check the live screen and targets before continuing and verify the requested result. Test these paths separately.
+- Correctness comes before latency. Do not skip verification to respond faster.
 
 ## Evidence
 

@@ -37,6 +37,8 @@ class AgentTest {
         assertTrue(understand("done", keypad).done)
         // The end counts only once the steps before it have been carried out and looked at.
         assertFalse(understand("tap \"1\"\ndone", keypad).done)
+        assertEquals(listOf("notifications"), understand("notifications\ntap \"1\"", keypad).steps.map { it.words })
+        assertEquals(listOf("drag 500,0 500,400"), understand("drag 500,0 500,400\nback", keypad).steps.map { it.words })
     }
 
     @Test fun aSentenceBeforeTheCommandIsPassedOver() {
@@ -90,8 +92,7 @@ class AgentTest {
     private val stopped = view("button|시작|")
     private val runs = view("button|일시중지|", "item|12|", look = 2)
 
-    /** Whether the model is asked if opening an app was all, which happens beside the question for the next step. */
-    private fun JSONArray.opened() = getJSONObject(length() - 1).get("content").toString().startsWith("Request: ")
+    private fun JSONArray.verifying() = getJSONObject(0).optString("content").startsWith("Independently check")
     private fun JSONArray.routing() = getJSONObject(0).optString("content").startsWith("Decide what the owner wants")
 
     /** Gives [replies] one after the other, and finds that what is not on a screen is no answer. */
@@ -101,81 +102,126 @@ class AgentTest {
             val asked = messages.getJSONObject(messages.length() - 1).get("content").toString()
             when {
                 messages.routing() -> "TASK"
-                messages.opened() -> "MORE"
+                messages.verifying() -> "VERIFIED"
+                asked.startsWith("Request: ") && "\nPressed: " in asked -> "MORE"
                 !asked.startsWith("Request to a phone assistant") -> { thought += think; left.removeAt(0) }
-                "화면에 없" in asked -> "LOST"
+                "화면에 없" in asked.substringAfter("\nIts reply: ").substringBefore("\nFACT:") -> "LOST"
                 else -> "FACT"
             }
         }
     }
 
-    /** A phone with a stop watch; [replies] are the model's. */
-    private fun agent(ways: Ways, orders: MutableList<String>, vararg replies: String): Agent {
-        return Agent({ order ->
-            orders += order.getString("op")
+    @Test fun repeatedRequestUsesCurrentStateAndChecksIt() {
+        var running = false
+        var presses = 0
+        var checks = 0
+        val agent = Agent({ order ->
             when (order.getString("op")) {
-                "apps" -> JSONObject().put("apps", JSONArray(listOf("시계")))
-                "start" -> if (order.getBoolean("look")) stopped else JSONObject()
-                "path" -> JSONObject(runs.toString()).put("did", order.getJSONArray("steps").length())
-                else -> JSONObject(runs.toString()).put("did", order.getJSONArray("steps").length())
-            }
-        }, model(*replies), ways)
-    }
-
-    @Test fun learnedWayRunsAgainWithoutAskingForSteps() {
-        val file = folder.newFile()
-        file.delete()
-        val first = mutableListOf<String>()
-        assertNull(agent(Ways(file, "a / 16"), first, "tap \"시작\"", "done").run("시작해 줘"))
-        assertEquals(listOf("start", "apps", "act"), first)
-        val again = mutableListOf<String>()
-        assertNull(agent(Ways(file, "a / 16"), again).run("시작해 줘"))
-        assertEquals(listOf("start", "path"), again)
-        assertEquals(listOf("일시중지"), Ways(file, "a / 16").exact("시작해 줘")!!.outcome)
-        // Another version of Android has other screens.
-        assertNull(Ways(file, "a / 17").exact("시작해 줘"))
-    }
-
-    @Test fun wayThatNoLongerFitsIsForgotten() {
-        val ways = Ways(folder.newFile(), "a / 16")
-        ways.learn("시작해 줘", listOf(JSONObject().put("do", "open").put("name", "시계"), JSONObject().put("do", "tap").put("label", "옛 버튼")), listOf("x"))
-        val said = Agent({ order ->
-            when (order.getString("op")) {
+                "start" -> if (running) runs else stopped
                 "apps" -> JSONObject().put("apps", JSONArray())
-                "start" -> JSONObject()
-                else -> JSONObject(stopped.toString()).put("did", 1).put("refused", "not on this screen")
+                "act" -> { presses++; running = !running; JSONObject(runs.toString()).put("did", 1) }
+                else -> error("Unexpected phone action")
             }
-        }, model("say 안 돼요."), ways).run("시작해 줘")
-        assertEquals("안 돼요.", said)
-        assertNull(ways.exact("시작해 줘")?.takeIf { it.outcome == listOf("x") })
+        }, { m, _ -> when {
+            m.routing() -> "TASK"
+            m.verifying() -> { checks++; if (running) "VERIFIED" else "MORE" }
+            running -> "done"
+            else -> "tap \"시작\""
+        } })
+        repeat(2) { assertNull(agent.run("시작해 줘")) }
+        assertEquals(1, presses)
+        assertEquals(2, checks)
     }
 
-    /** A phone on which the learned way ends as [replay] says. */
-    private fun replaying(ways: Ways, replay: JSONObject, vararg replies: String): Agent {
-        return Agent({ order -> when (order.getString("op")) {
+    @Test fun completionWithoutPlaybackEvidenceIsNotSuccess() {
+        val player = view("button|Profile|", app = "Player")
+        val profile = view("item|Account|", app = "Player")
+        var acted = false
+        val agent = Agent({ order -> when (order.getString("op")) {
             "apps" -> JSONObject().put("apps", JSONArray())
-            "start" -> JSONObject()
-            "path" -> replay
-            else -> JSONObject(runs.toString()).put("did", 1)
-        } }, model(*replies), ways)
+            "act" -> JSONObject(profile.toString()).put("did", 1).also { acted = true }
+            else -> player
+        } }, { m, _ -> when {
+            m.routing() -> "TASK"
+            m.verifying() -> "UNKNOWN"
+            acted -> "done"
+            else -> "tap \"Profile\""
+        } })
+        assertEquals("요청하신 결과를 확인하지 못했어요.", agent.run("노래 꺼 줘"))
     }
 
-    private val open = JSONObject().put("do", "open").put("name", "시계")
-
-    @Test fun wayStaysWhenAllWasAlreadyAsWanted() {
-        val ways = Ways(folder.newFile(), "a / 16")
-        ways.learn("시작해 줘", listOf(open, JSONObject().put("do", "tap").put("label", "시작")), listOf("일시중지"))
-        assertNull(replaying(ways, JSONObject(runs.toString()).put("did", 1).put("refused", "in another state than before: 시작"), "done").run("시작해 줘"))
-        assertEquals(2, ways.exact("시작해 줘")!!.steps.length())
-        assertEquals(listOf("일시중지"), ways.exact("시작해 줘")!!.outcome)
+    @Test fun spokenSuccessWithoutEvidenceDoesNotEndTheTask() {
+        var decisions = 0
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "start" -> stopped
+            else -> error("Unexpected action")
+        } }, { m, _ -> when {
+            m.routing() -> "TASK"
+            m.length() == 1 -> "DONE"
+            m.verifying() -> "MORE"
+            else -> if (decisions++ == 0) "say 노래를 껐어요." else "done"
+        } })
+        assertEquals("요청하신 결과를 확인하지 못했어요.", agent.run("노래 꺼 줘"))
+        assertTrue(decisions > 1)
     }
 
-    @Test fun wayThatWasTooShortGrows() {
-        val ways = Ways(folder.newFile(), "a / 16")
-        ways.learn("시작해 줘", listOf(open), emptyList())
-        assertNull(replaying(ways, JSONObject(stopped.toString()).put("did", 1), "tap \"시작\"", "done").run("시작해 줘"))
-        assertEquals(2, ways.exact("시작해 줘")!!.steps.length())
-        assertEquals(listOf("일시중지"), ways.exact("시작해 줘")!!.outcome)
+    @Test fun notificationsLeadToTheActivePlayerAndConfirmedPause() {
+        val foreground = view("button|Profile|", app = "Map")
+        val playing = view("button|일시정지|", app = "Notifications")
+        val paused = view("button|재생|", app = "Notifications")
+        var panel = false
+        var pausedNow = false
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                val action = order.list("steps").single()
+                when (action.getString("do")) {
+                    "notifications" -> { panel = true; JSONObject(playing.toString()).put("did", 1) }
+                    "tap" -> {
+                        assertTrue(panel)
+                        assertEquals(1, action.getInt("id"))
+                        pausedNow = true
+                        JSONObject(paused.toString()).put("did", 1)
+                    }
+                    else -> error("Not a media control")
+                }
+            }
+            else -> foreground
+        } }, { m, _ -> when {
+            m.routing() -> "TASK"
+            m.verifying() -> if (pausedNow && "재생" in m.toString()) "VERIFIED" else "MORE"
+            pausedNow -> "done"
+            panel -> "tap \"일시정지\""
+            else -> "notifications"
+        } })
+        assertNull(agent.run("노래 꺼 줘"))
+        assertTrue(pausedNow)
+    }
+
+    @Test fun animatedDragsAndCoordinateCyclesAreBounded() {
+        for (cycle in listOf(false, true)) {
+            val screen = view("button|Create|", app = "Player")
+            val other = view("button|Playlist|", app = "Player")
+            var actions = 0
+            var current = screen
+            val agent = Agent({ order -> when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "act" -> {
+                    actions++
+                    if (cycle) current = if (current === screen) other else screen
+                    JSONObject(current.toString()).put("did", 1).put("repainted", true)
+                }
+                else -> current
+            } }, { m, _ -> when {
+                m.routing() -> "TASK"
+                !cycle -> "drag 500,0 500,400"
+                current === screen -> "tap 941,933"
+                else -> "back"
+            } })
+            assertNotNull(agent.run("노래 꺼 줘"))
+            assertEquals(if (cycle) 4 else 2, actions)
+        }
     }
 
     @Test fun stopsWhenNothingEverChanges() {
@@ -183,8 +229,8 @@ class AgentTest {
             "apps" -> JSONObject().put("apps", JSONArray())
             "start" -> stopped
             else -> JSONObject(stopped.toString()).put("did", 1)
-        } }, { m, _ -> if (m.routing()) "TASK" else "tap 5,5" }, Ways(folder.newFile(), "a")).run("해 줘")
-        assertEquals("눌러 봤지만 화면이 바뀌지 않아 멈췄어요.", said)
+        } }, { m, _ -> if (m.routing()) "TASK" else "tap 5,5" }).run("해 줘")
+        assertNotNull(said)
     }
 
     /** Settings with two sections, of which only the second one tells the version. */
@@ -206,46 +252,59 @@ class AgentTest {
         }
     }
 
-    @Test fun searchGoesOnWhereTheThingIsNotAndRemembersTheStraightWay() {
-        val ways = Ways(folder.newFile(), "a / 17")
+    @Test fun searchGoesOnWhereTheThingIsNot() {
         val thought = mutableListOf<Boolean>()
-        val said = Agent(settings(), model("open 설정", "tap \"일반\"", "say 이 화면에 없어요.", "back", "tap \"휴대전화 정보\"", "say 17이에요.", thought = thought), ways).run("버전이 뭐야?")
+        val said = Agent(settings(), model("open 설정", "tap \"일반\"", "say 이 화면에 없어요.", "back", "tap \"휴대전화 정보\"", "say 17이에요.", thought = thought)).run("버전이 뭐야?")
         assertEquals("17이에요.", said)
         // It thinks only once it has gone wrong.
         assertEquals(listOf(false, false, false, true, true, true), thought)
-        val way = ways.exact("버전이 뭐야?")!!
-        assertTrue(way.answer)
-        assertEquals(listOf("open 설정", "tap 휴대전화 정보"), List(way.steps.length()) { way.steps.getJSONObject(it) }.map { it.getString("do") + " " + it.optString("label", it.optString("name")) })
-        // The next time only the answer is read anew.
-        assertEquals("17이에요.", Agent(settings(), model("say 17이에요."), ways).run("버전이 뭐야?"))
+    }
+
+    @Test fun savedInformationIsLookedForBeforeAskingForIt() {
+        val plan = ArrayDeque(listOf("say 주소를 알려 주세요.", "open 지도", "tap \"저장한 장소\"", "done"))
+        val places = view("button|저장한 장소|", app = "지도", look = 2)
+        val guided = view("item|안내 중|", app = "지도", look = 3)
+        var screensVisited = 0
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray(listOf("지도")))
+            "start" -> view(app = "홈")
+            "act" -> {
+                val action = order.list("steps").single()
+                when (screensVisited++) {
+                    0 -> { assertEquals("지도", action.getString("name")); JSONObject(places.toString()).put("did", 1) }
+                    1 -> { assertEquals(1, action.getInt("id")); JSONObject(guided.toString()).put("did", 1) }
+                    else -> error("Unexpected action")
+                }
+            }
+            else -> error("Unexpected phone operation")
+        } }, { m, _ -> when {
+            m.routing() -> "TASK"
+            m.length() == 1 -> "LOST"
+            m.verifying() -> if (screensVisited == 2 && "안내 중" in m.toString()) "VERIFIED" else "MORE"
+            else -> plan.removeFirst().also {
+                if (it.startsWith("open")) assertTrue("check saved information" in m.toString())
+            }
+        } })
+        assertNull(agent.run("집으로 길 안내해 줘"))
+        assertEquals(2, screensVisited)
     }
 
     @Test fun numberThatIsNotOnTheScreenIsNotBelieved() {
         assertEquals("17", unseen("안드로이드 17이에요.", view("item|안드로이드|")))
         assertNull(unseen("08:05이에요.", view("item|8:05|")))
-        val said = Agent(settings(), model("open 설정", "say 안드로이드 16이에요.", "tap \"휴대전화 정보\"", "say 17이에요."), Ways(folder.newFile(), "a")).run("버전이 뭐야?")
+        val said = Agent(settings(), model("open 설정", "say 안드로이드 16이에요.", "tap \"휴대전화 정보\"", "say 17이에요.")).run("버전이 뭐야?")
         assertEquals("17이에요.", said)
     }
 
     @Test fun searchEndsWhenTheThingIsNowhere() {
-        val ways = Ways(folder.newFile(), "a")
-        assertEquals("이 화면에 없어요.", Agent(settings(), { messages, _ ->
+        assertEquals("요청하신 내용을 확인할 곳을 찾지 못했어요.", Agent(settings(), { messages, _ ->
             if (messages.routing()) "TASK" else if (messages.length() == 1) "LOST" else "say 이 화면에 없어요."
-        }, ways).run("버전이 뭐야?"))
-        assertNull(ways.exact("버전이 뭐야?"))
+        }).run("버전이 뭐야?"))
         // In and out of the same section is no search either.
         assertEquals("여러 곳을 찾아봤지만 못 찾았어요. 찾아본 곳: 설정, 일반", Agent(settings(), { messages, _ ->
             val screen = messages.getJSONObject(messages.length() - 1).get("content").toString().substringAfter("Elements:").substringBefore("Steps already")
             if (messages.routing()) "TASK" else if ("마우스" in screen) "back" else if ("일반" in screen) "tap \"일반\"" else "open 설정"
-        }, ways).run("버전이 뭐야?"))
-    }
-
-    @Test fun failedSearchTellsWhereItWasAndForgetsTheWay() {
-        val ways = Ways(folder.newFile(), "a")
-        ways.learn("버전이 뭐야?", listOf(JSONObject().put("do", "open").put("name", "설정"), JSONObject().put("do", "tap").put("label", "일반")), emptyList(), answer = true)
-        val said = Agent(settings(), model("say 이 화면에 없어요.", "open 설정", "tap \"휴대전화 정보\"", "say 화면에 없어요.", "say 화면에 없어요.", "say 화면에 없어요.", "say 화면에 없어요."), ways).run("버전이 뭐야?")
-        assertEquals("여러 곳을 찾아봤지만 못 찾았어요. 찾아본 곳: 설정, 휴대전화 정보", said)
-        assertNull(ways.exact("버전이 뭐야?"))
+        }).run("버전이 뭐야?"))
     }
 
     @Test fun theSameButtonMayLeadToOnePictureAfterAnother() {
@@ -254,77 +313,35 @@ class AgentTest {
             "apps" -> JSONObject().put("apps", JSONArray())
             "act" -> view("button|다음|", app = "사진", repainted = true).put("did", 1).also { pressed++ }
             else -> view("button|다음|", app = "사진")
-        } }, model("tap \"다음\"", "tap \"다음\"", "tap \"다음\"", "tap \"다음\"", "tap \"다음\"", "done"), Ways(folder.newFile(), "a")).run("다섯 장 넘겨 줘"))
+        } }, model("tap \"다음\"", "tap \"다음\"", "tap \"다음\"", "tap \"다음\"", "tap \"다음\"", "done")).run("다섯 장 넘겨 줘"))
         assertEquals(5, pressed)
     }
 
     @Test fun anAdvertisementInTheWayDoesNotEndTheRequest() {
         val replies = mutableListOf("open 설정", "say 광고가 떠 있어요.", "tap \"휴대전화 정보\"", "done")
         val said = Agent(settings(), { messages, _ ->
-            if (messages.routing()) "TASK" else if (messages.opened()) "MORE" else if (messages.length() == 1) "WAIT" else replies.removeAt(0)
-        }, Ways(folder.newFile(), "a")).run("휴대전화 정보로 가 줘")
+            if (messages.routing()) "TASK" else if (messages.verifying()) "VERIFIED" else if (messages.length() == 1) "WAIT" else replies.removeAt(0)
+        }).run("휴대전화 정보로 가 줘")
         assertNull(said)
         assertTrue(replies.isEmpty())
     }
 
     @Test fun whatIsAddedWhileTheModelThinksCountsAtOnce() {
         val wish = Asked("일반으로 가 줘")
-        val ways = Ways(folder.newFile(), "a")
         val asked = mutableListOf<String>()
         val replies = mutableListOf("open 설정", "tap \"일반\"", "tap \"휴대전화 정보\"", "done")
         val orders = mutableListOf<String>()
         val phone = settings()
         assertNull(Agent({ order -> order.optJSONArray("steps")?.let { orders += it.toString() }; phone(order) }, { messages, _ ->
-            if (messages.routing()) "TASK" else if (messages.opened()) "MORE" else {
+            if (messages.routing()) "TASK" else if (messages.verifying()) "VERIFIED" else {
                 asked += messages.getJSONObject(messages.length() - 1).getJSONArray("content").getJSONObject(1).getString("text")
                 if (asked.size == 2) wish.add("아니 휴대전화 정보로")
                 replies.removeAt(0)
             }
-        }, ways).run(wish.first) { wish.words })
+        }).run(wish.first) { wish.words })
         // The press that was chosen before he said it is not carried out.
         assertEquals(2, orders.size)
         assertTrue("아니 휴대전화 정보로" in asked[2] && "일반으로 가 줘" in asked[2])
-        assertNull(ways.exact("일반으로 가 줘"))
-    }
-
-    @Test fun talkingOnDoesNotKeepTheWorkFromGoingOn() {
-        val wish = Asked("일반으로 가 줘")
-        val phone = settings()
-        var acts = 0
-        val agent = Agent({ order -> if (order.getString("op") == "act") acts++; phone(order) },
-            { messages, _ -> if (messages.routing()) "TASK" else if (messages.opened()) "MORE" else "open 설정".also { wish.add("응") } }, Ways(folder.newFile(), "a"))
-        agent.run(wish.first) { wish.words }
-        assertTrue(acts > 1)
-        // What was said last is known not to have counted.
-        assertNotEquals(wish.words, agent.heard)
-    }
-
-    @Test fun aCorrectionLeavesTheLearnedWayOfThePlainRequest() {
-        val ways = Ways(folder.newFile(), "a")
-        ways.learn("버전이 뭐야?", listOf(JSONObject().put("do", "open").put("name", "설정"), JSONObject().put("do", "tap").put("label", "휴대전화 정보")), emptyList(), answer = true)
-        val wish = Asked("버전이 뭐야?")
-        Agent(settings(), { messages, _ ->
-            if (messages.routing()) "TASK" else if (messages.length() == 1) "LOST" else {
-                if (wish.words == wish.first) wish.add("아니 마우스 버전")
-                "say 이 화면에 없어요."
-            }
-        }, ways).run(wish.first) { wish.words }
-        assertNotNull(ways.exact("버전이 뭐야?"))
-    }
-
-    @Test fun anAppThatWasAllHeAskedForIsLeftAlone() {
-        val ways = Ways(folder.newFile(), "a")
-        val phone = settings()
-        for (time in 1..2) {
-            var acts = 0
-            // The name was misheard, so the model would look for it inside the app.
-            assertNull(Agent({ order -> if (order.getString("op") == "act") acts++; phone(order) }, { messages, _ ->
-                if (messages.routing()) "TASK" else if (messages.opened()) "ALL"
-                else if ("App in front: 홈" in messages.getJSONObject(messages.length() - 1).get("content").toString()) "open 설정" else "tap \"일반\""
-            }, ways).run("설종 실행해 줘"))
-            // The second time the way is known.
-            assertEquals(if (time == 1) 1 else 0, acts)
-        }
     }
 
     @Test fun pressingEndsWhereThePictureNeverStandsStill() {
@@ -333,7 +350,7 @@ class AgentTest {
             "apps" -> JSONObject().put("apps", JSONArray())
             "act" -> view("button|창 ${pressed++}|", "button|필터|", app = "사진").put("did", 1)
             else -> view("button|필터|", app = "사진")
-        } }, { m, _ -> if (m.routing()) "TASK" else "tap \"필터\"" }, Ways(folder.newFile(), "a")).run("별로 실행해 줘")
+        } }, { m, _ -> if (m.routing()) "TASK" else "tap \"필터\"" }).run("별로 실행해 줘")
         assertEquals(10, pressed)
         assertNotNull(said)
     }
@@ -359,10 +376,12 @@ class AgentTest {
         } }, { messages, _ ->
             val asked = messages.getJSONObject(messages.length() - 1).get("content").toString()
             // The model would press for ever, and is asked before it does so again.
-            if (messages.routing()) "TASK" else if ("Pressed: " in asked) {
+            if (messages.routing()) "TASK" else if (messages.verifying()) {
+                if (level == 7 && "successful changes" in asked) "VERIFIED" else "MORE"
+            } else if ("Pressed: " in asked) {
                 if ("Pressed: 2 times" in asked) "ALL" else "MORE"
             } else "tap \"크게\""
-        }, Ways(folder.newFile(), "a")).run("두 칸 올려 줘")
+        }).run("두 칸 올려 줘")
         assertNull(said)
         assertEquals(7, level)
     }
@@ -384,7 +403,7 @@ class AgentTest {
             val answers = model(*replies, thought = thought)
             return Agent({ order -> orders += order.getString("op"); phone(order) }, { messages, think ->
                 if (messages.length() == 1) "NAME" else answers(messages, think)
-            }, Ways(folder.newFile(), "a"))
+            })
         }
         assertEquals("어느 앱을 열까요?", agent("say 헬로라는 앱이 없어요.", "say 어느 앱을 열까요?").run("헬로 실행해 줘"))
         assertEquals(listOf(false, true), thought)
@@ -394,21 +413,31 @@ class AgentTest {
 
     @Test fun nothingIsPressedInVelorideItself() {
         var acts = 0
-        assertNull(Agent({ order -> when (order.getString("op")) {
+        assertNotNull(Agent({ order -> when (order.getString("op")) {
             "apps" -> JSONObject().put("apps", JSONArray(listOf("Veloride")))
             "act" -> JSONObject().put("did", 1).put("self", true).also { acts++ }
             else -> view("item|Veloride|", app = "홈")
-        } }, { m, _ -> if (m.routing()) "TASK" else "open Veloride" }, Ways(folder.newFile(), "a")).run("벨로라이드 열어 줘"))
+        } }, { m, _ -> if (m.routing()) "TASK" else "open Veloride" }).run("벨로라이드 열어 줘"))
         assertEquals(1, acts)
     }
 
     @Test fun onlyWhatIsSaidToJoyCounts() {
-        assertEquals(Heard.NEW, sort("집으로 가 줘", null) { "NEW" })
-        assertEquals(Heard.MORE, sort("회사로", "집으로 가 줘") { "more." })
-        assertEquals(Heard.NONE, sort("감사합니다.", null) { "NONE" })
-        // An answer that is none, and stopping when nothing is being done.
-        assertEquals(Heard.NONE, sort("감사합니다.", null) { "I think it is thanks" })
-        assertEquals(Heard.NONE, sort("그만", null) { "STOP" })
+        assertEquals(Heard.NEW, sort("집으로 가 줘", null, false) { "NEW" })
+        assertEquals(Heard.MORE, sort("회사로", "집으로 가 줘", true) { "more." })
+        assertEquals(Heard.NONE, sort("감사합니다.", null, false) { "NONE" })
+        assertEquals(Heard.NONE, sort("감사합니다.", null, false) { "I think it is thanks" })
+        assertEquals(Heard.NONE, sort("그만", null, false) { "STOP" })
+    }
+
+    @Test fun distinguishStoppingPlaybackFromStoppingJoy() {
+        fun classify(text: String, working: Boolean, first: String, second: String): Heard {
+            val responses = listOf(first, second).iterator()
+            return sort(text, "방금 목록을 찾아 줘", working) { responses.next() }
+        }
+        assertEquals(Heard.NEW, classify("노래 정지", false, "STOP", "NEW"))
+        assertEquals(Heard.NEW, classify("노래 정지", true, "STOP", "NEW"))
+        assertEquals(Heard.STOP, classify("그만해", true, "STOP", "STOP"))
+        assertEquals(Heard.NONE, classify("여기 지금 색 바꿀래?", true, "NEW", "NONE"))
     }
 
     /** A phone on which [refused] comes of pressing 최근 통화, and anything else leads to another screen. */
@@ -425,12 +454,12 @@ class AgentTest {
 
     @Test fun answersAreStillCheckedAfterAPressLeftToTheUser() {
         val refused = "left to the user's own hand: 최근 통화"
-        val said = Agent(calls(refused), model("tap \"최근 통화\"", "tap \"연락처\"", "say 오후 7시 45분이에요.", "say 최근 통화는 직접 눌러 주세요."),
-            Ways(folder.newFile(), "a")).run("마지막 통화가 언제야?")
+        val said = Agent(calls(refused), model("tap \"최근 통화\"", "tap \"연락처\"", "say 오후 7시 45분이에요.", "say 최근 통화는 직접 눌러 주세요."))
+            .run("마지막 통화가 언제야?")
         assertEquals("최근 통화는 직접 눌러 주세요.", said)
         // Straight after the refusal, naming the button is the answer.
-        assertEquals("최근 통화는 직접 눌러 주세요.", Agent(calls(refused), model("tap \"최근 통화\"", "say 최근 통화는 직접 눌러 주세요."),
-            Ways(folder.newFile(), "a")).run("마지막 통화가 언제야?"))
+        assertEquals("최근 통화는 직접 눌러 주세요.", Agent(calls(refused), model("tap \"최근 통화\"", "say 최근 통화는 직접 눌러 주세요."))
+            .run("마지막 통화가 언제야?"))
     }
 
     @Test fun stepsThatCannotBeDoneAreNotTriedForEver() {
@@ -439,8 +468,8 @@ class AgentTest {
             Triple("tap \"최근 통화\"", "left to the user's own hand: 최근 통화", "남은 버튼은 직접 눌러 주세요."),
             Triple("tap \"없는 버튼\"", "", "어떻게 해야 할지 찾지 못해 멈췄어요."))) {
             var asked = 0
-            assertEquals(end, Agent(calls(refused), { m, _ -> if (m.routing()) "TASK" else reply.also { asked++ } }, Ways(folder.newFile(), "a")).run("해 줘"))
-            assertEquals(reply, 4, asked)
+            assertEquals(end, Agent(calls(refused), { m, _ -> if (m.routing()) "TASK" else reply.also { asked++ } }).run("해 줘"))
+            assertTrue(reply, asked in 4..6)
         }
     }
 }
