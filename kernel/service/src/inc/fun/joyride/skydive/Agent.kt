@@ -35,7 +35,8 @@ Use several named taps or dial only when their targets are already on this scree
 - Asked only to open, start or show an app: done as soon as that app is in front. Press nothing in it.
 - The request was heard by a microphone, so a name in it may be misspelled: take the app, person or thing that sounds most like it. Where several people, accounts or things fit equally well, never choose for him: say which ones there are and ask.
 - A step marked done means the input was delivered, not that it solved the request. Do not reply done until there is evidence for the whole result. If a gesture does not reach the target or returns to a prior screen, use a different control or route.
-- Asked for a new one, such as an alarm, a note or an entry: add it and leave those that are there as they are.
+- Where he has changed his request, the steps for the old one are listed with it: what still fits is not done again, and what no longer fits is changed instead of adding another.
+- Asked for a new one, such as an alarm, a note or an entry: add it and leave those that are there as they are. Only one that you made for his old request, and that he has corrected since, is changed itself: press it, do not add another.
 - Do only what he asked. When a step FAILED or changed nothing, try a different one. After three failures say what is in the way.
 - An advertisement, a notice, a tip or an offer that covers the app is not what he asked for: close it (close, skip, later, a cross in the picture, or back) and go on with the request. Never get past it with a button that accepts terms, starts a payment, deletes or discards something, or answers for him who he is: use the other button or back, and if there is none, say what he has to decide. While the app is still loading: wait.
 - A step refused as "left to the user's own hand": say which button he has to press himself.
@@ -57,6 +58,8 @@ private val EXAMPLES = listOf(
     listOf("App in front: 도면\nElements:\nbutton \"저장\" @900,60", "1. zoom in 300,600 -> done, the picture changed", "왼쪽 아래를 확대해 줘", "done"),
     listOf("App in front: 여행\nElements:\nitem \"내 예약\" @500,200\nitem \"환경\" (소리, 언어) @500,300", "1. open 여행 -> done, now in 여행", "다음 숙소가 어디야?", "tap \"내 예약\""),
     listOf("App in front: 여행\nElements:\nimage \"여름 특가 50%\" @500,450\nbutton \"자세히\" @500,700\nbutton \"오늘 그만 보기\" @300,850\nbutton \"닫기\" @700,850", "1. open 여행 -> done, now in 여행", "내 예약 보여 줘", "tap \"닫기\""),
+    listOf("App in front: 달력\nElements:\nitem \"치과\" (3월 2일) @500,200\nitem \"세차\" (3월 5일) @500,300\nbutton \"새 일정\" @900,60", "1. (when his request was still: 2일에 치과 적어 줘) tap \"새 일정\" -> done; tap \"저장\" -> done, appeared: \"치과\"", "3일에 치과 적어 줘", "tap \"치과\""),
+    listOf("App in front: 상점\nElements:\nbutton \"뒤로\" @60,60\nitem \"우산\" (파란색) @500,300\nbutton \"크기 고르기\" @500,900", "1. (when his request was still: 우산 찾아 줘) type \"찾기\" 우산 -> done; tap \"우산\" -> done, appeared: \"크기 고르기\"", "장화 찾아 줘", "back"),
     listOf("App in front: 여행\nElements:\nitem \"제주행\" (3월 2일 오전 9시) @500,200", "1. open 여행 -> done", "제주 가는 비행기 언제야?", "say 3월 2일 오전 9시예요."),
 )
 
@@ -385,7 +388,9 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
      * What to tell the owner, or null when the request was simply carried out. [words] tells the request with all he
      * has added to it, also while this is running.
      */
-    fun run(request: String, words: () -> String = { request }): String? {
+    fun run(request: String): String? = run { request }
+
+    fun run(words: () -> String): String? {
         // An icon on the current screen must never decide which application a name means.
         heard = words()
         val routing = System.nanoTime()
@@ -393,9 +398,10 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         record?.add("route", "route" to route.toString(), "ms" to ms(routing))
         if (words() != heard) return null
         if (route is RequestRoute.App) return launch(route.name, words)
-        val until = System.nanoTime() + LIMIT_MS * 1_000_000
-        val asks = looks.containsMatchIn(request)
+        var until = System.nanoTime() + LIMIT_MS * 1_000_000
         val steps = mutableListOf<String>()
+        /** What was done for the request as it was before he changed it: no evidence for what he wants now, but not to be done twice. */
+        var before = emptyList<String>()
         var acted = false
         var panelPending = route == RequestRoute.MediaPanel
         var view = hands(op("start").put("look", true))
@@ -424,6 +430,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             val began = System.nanoTime()
             val wish = words()
             if (heard != wish) {
+                until = System.nanoTime() + LIMIT_MS * 1_000_000
                 panelPending = false
                 rejectedCompletion = false
                 rejectedScreens.clear()
@@ -433,6 +440,9 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 idle = 0
                 lost = 0
                 think = 0
+                steps.filter { " -> done" in it }.takeIf { it.isNotEmpty() }?.let { done ->
+                    before = (before + "(when his request was still: ${heard.replace('\n', ' ')}) ${done.joinToString("; ")}").takeLast(3)
+                }
                 steps.clear()
                 noted = 0
                 places.clear()
@@ -444,9 +454,10 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 times = 0
             }
             heard = wish
+            val asks = looks.containsMatchIn(wish)
             val thinking = think > 0
             val answer = if (panelPending && !view.optBoolean("notificationPanel")) "notifications"
-                else ask(conversation(apps, view, steps, wish, view.getString("image")), thinking)
+                else ask(conversation(apps, view, before + steps, wish, view.getString("image")), thinking)
             panelPending = false
             record?.add("step", "app" to view.getString("app"), "screen" to describe(view).take(1500), "asked" to wish, "thinking" to thinking,
                 "model" to answer, "ms" to ms(began))

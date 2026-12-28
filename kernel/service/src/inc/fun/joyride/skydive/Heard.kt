@@ -1,8 +1,11 @@
 package inc.`fun`.joyride.skydive
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.CopyOnWriteArrayList
 
 /** What a sentence means for the request that is being carried out. */
 internal enum class Heard { NEW, MORE, STOP, NONE }
@@ -140,17 +143,54 @@ private val WERE_JOINED = listOf(
 internal fun joined(text: String, before: Asked, ask: (JSONArray) -> String) =
     answer(JOINED, WERE_JOINED.map { "$it" to it.whole }, "${Following(before.words, before.reply, text)}", ask).ifEmpty { text }
 
-/** A request and what its owner has added to it since. */
+private const val CHANGED = """A phone assistant is at work on a request, and its owner says something more about it. Write the one request that he means now, complete in itself, in his language and as short as he would say it.
+What he corrects is replaced: the old value, name, place or app is not mentioned any more, and all that he did not correct stays. What he adds or narrows is put in beside the rest. How to get on with it, such as what to close or where to look, is put in front. What he takes back is left out.
+Keep his own words, names and numbers. Only the request, nothing else."""
+
+private class Change(val request: String, val said: String, val whole: String = "") {
+    override fun toString() = "Request: $request\nHe says: $said"
+}
+
+/** Made up as well. */
+private val WERE_CHANGED = listOf(
+    Change("모레 아침 기차표 찾아 줘", "아니 저녁", "모레 저녁 기차표 찾아 줘"),
+    Change("학교로 가자", "도서관 말이야", "도서관으로 가자"),
+    Change("파란 우산 찾아 줘", "장화도", "파란 우산하고 장화 찾아 줘"),
+    Change("파란 우산 찾아 줘", "접는 걸로", "파란 접는 우산 찾아 줘"),
+    Change("6번 채널 틀어 줘", "9번이라니까", "9번 채널 틀어 줘"),
+    Change("연필하고 지우개 적어 줘", "지우개는 빼", "연필 적어 줘"),
+    Change("내 표 보여 줘", "그 창부터 닫아", "그 창부터 닫고 내 표 보여 줘"),
+    Change("영수증 찾아 줘", "편지함에서 봐 봐", "편지함에서 영수증 찾아 줘"),
+    Change("파란 우산 찾아 줘", "그거 말고 옆에 거", "파란 우산 찾아 줘, 그거 말고 옆에 거"),
+    Change("라디오 꺼 줘", "라디오 끄라고", "라디오 꺼 줘"),
+)
+
+/** What [request] has become by [text], which was said while it is being carried out: one request with what he means now. */
+internal fun changed(text: String, request: String, ask: (JSONArray) -> String) =
+    answer(CHANGED, WERE_CHANGED.map { "$it" to it.whole }, "${Change(request, text)}", ask)
+
+/** A request and what has become of it by what its owner said since. */
 internal class Asked(val first: String) {
-    private val added = CopyOnWriteArrayList<String>()
-    val words: String get() = first + added.joinToString("") { "\nWhile you were at it he added: $it" }
+    @Volatile var words = first
+        private set
+    /** How many sentences are being understood that may change it. */
+    private val open = MutableStateFlow(0)
     /** Nothing can be added any more: what he says about it now is another request. */
     var ended = false
         private set
     var reply: String? = null
         private set
 
-    fun add(text: String) { added += text }
+    /** It means [whole] now. When nobody could tell what that is, his own words are put behind the request. */
+    fun change(text: String, whole: String = "") { words = whole.ifBlank { "$words\nWhile you were at it he added: $text" } }
+
+    /** Something was heard, and until [release] nobody knows whether it changes the request. */
+    fun hold() = open.update { it + 1 }
+
+    fun release() = open.update { it - 1 }
+
+    /** Waits until what he just said is understood, but not for ever: the server may be slow. */
+    suspend fun settled() { withTimeoutOrNull(5_000) { open.first { it == 0 } } }
 
     /** It is over, with [message] for him, or none when it was simply done. */
     fun end(message: String?) {

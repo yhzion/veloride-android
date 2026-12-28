@@ -207,6 +207,9 @@ final class Hands implements AutoCloseable {
         synchronized (changed) { changed.notifyAll(); }
     }
 
+    /** Joy shakes his head: he heard something and takes it for nothing that was said to him. */
+    void pass() { main.post(() -> { if (overlays != null) overlays.pass(); }); }
+
     /** The end of the session: the cursor goes too. */
     void stop() {
         halt();

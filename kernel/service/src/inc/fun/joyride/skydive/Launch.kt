@@ -23,6 +23,7 @@ private val ROUTES = listOf(
     "녹음 시작해 줘" to "TASK",
     "Start the recorder" to "APP recorder",
     "녹음기 켜 줘" to "APP 녹음기",
+    "녹음기 꺼 줘" to "TASK",
     "시작해" to "TASK",
     "통화 끊어" to "TASK",
     "화면 밝게 해 줘" to "TASK",

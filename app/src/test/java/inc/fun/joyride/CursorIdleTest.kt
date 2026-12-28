@@ -20,6 +20,20 @@ class CursorIdleTest {
         assertEquals(CursorIdle().angle(600), idle.angle(600), 0f)
     }
 
+    @Test fun shakesOnceAndComesToRest() {
+        val idle = CursorIdle()
+        assertEquals(0f, idle.shake(100), 0f)
+        idle.pass(1000)
+        val way = (1000L..1900L).map(idle::shake)
+        assertTrue(way.max() > 5 && way.min() < -5 && way.all { abs(it) < 8 })
+        assertEquals(0f, way.first(), 0f)
+        assertEquals(0f, way.last(), .001f)
+        assertEquals(0f, idle.shake(5000), 0f)
+        idle.pass(6000)
+        idle.reset()
+        assertEquals(0f, idle.shake(6100), 0f)
+    }
+
     @Test fun glidesAndTapsEaseOutAndBackEvenWhenInterrupted() {
         val idle = CursorIdle()
         fun move(at: Long, duration: Long) {

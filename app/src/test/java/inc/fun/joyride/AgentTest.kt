@@ -1,5 +1,10 @@
 package inc.`fun`.joyride.skydive
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -489,13 +494,15 @@ class AgentTest {
                 "VERIFIED"
             } else {
                 asked += messages.getJSONObject(messages.length() - 1).getJSONArray("content").getJSONObject(1).getString("text")
-                if (asked.size == 2) wish.add("아니 휴대전화 정보로")
+                if (asked.size == 2) wish.change("아니 휴대전화 정보로", "휴대전화 정보로 가 줘")
                 replies.removeAt(0)
             }
-        }).run(wish.first) { wish.words })
+        }).run { wish.words })
         // The press that was chosen before he said it is not carried out.
         assertEquals(2, orders.size)
-        assertTrue("아니 휴대전화 정보로" in asked[2] && "일반으로 가 줘" in asked[2])
+        assertTrue("\nRequest: 휴대전화 정보로 가 줘\n" in asked[2])
+        // What was done already is told apart from what is done for the new request.
+        assertTrue("1. (when his request was still: 일반으로 가 줘) open 설정 -> done" in asked[2])
     }
 
     @Test fun aCorrectionCanRetryAnActionThatReachedTheOldLimit() {
@@ -517,12 +524,12 @@ class AgentTest {
             else -> {
                 if (attempts == 2 && !offeredCorrection && "already tried here" in m.screenPrompt()) {
                     offeredCorrection = true
-                    wish.add("지금 다시 켜 줘")
+                    wish.change("지금 다시 켜 줘")
                 }
                 "tap \"조명\""
             }
         } })
-        assertNull(agent.run(wish.first) { wish.words })
+        assertNull(agent.run { wish.words })
         assertTrue(offeredCorrection)
         assertEquals(3, attempts)
     }
@@ -576,6 +583,33 @@ class AgentTest {
             " 여덟 시 알람 만들어 줘 "
         })
         assertEquals("여덟 시 것도", joined("여덟 시 것도", done) { "" })
+    }
+
+    @Test fun aSentenceDuringTheWorkMakesOneRequest() {
+        val wish = Asked("내일 7시 알람 맞춰 줘")
+        wish.change("아니 8시", changed("아니 8시", wish.words) { messages ->
+            assertEquals("Request: 내일 7시 알람 맞춰 줘\nHe says: 아니 8시", messages.getJSONObject(messages.length() - 1).getString("content"))
+            " 내일 8시 알람 맞춰 줘 "
+        })
+        assertEquals("내일 8시 알람 맞춰 줘", wish.words)
+        // Nobody could tell what it is now: his words are kept instead of being lost.
+        wish.change("이름은 약", "")
+        assertEquals("내일 8시 알람 맞춰 줘\nWhile you were at it he added: 이름은 약", wish.words)
+        assertEquals("내일 7시 알람 맞춰 줘", wish.first)
+    }
+
+    @Test fun nothingIsDecidedWhileASentenceIsBeingUnderstood() = runBlocking {
+        val wish = Asked("불 켜 줘")
+        withTimeout(1_000) { wish.settled() }
+        wish.hold()
+        wish.hold()
+        val waiting = async(Dispatchers.Default) { wish.settled(); wish.words }
+        wish.release()
+        delay(100)
+        assertFalse(waiting.isCompleted)
+        wish.change("아니 꺼", "불 꺼 줘")
+        wish.release()
+        assertEquals("불 꺼 줘", withTimeout(1_000) { waiting.await() })
     }
 
     @Test fun anUnknownAppIsThoughtAboutOnceAndThenAskedFor() {

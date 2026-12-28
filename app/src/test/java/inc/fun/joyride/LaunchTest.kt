@@ -91,9 +91,9 @@ class LaunchTest {
         val wish = Asked(request)
         val model = replies("APP 토리", "Tori", "Tori = 토리")
         val agent = Agent(::phone, { messages, think -> model(messages, think).also {
-            if (it == "Tori = 토리") wish.add("아니 다른 거")
+            if (it == "Tori = 토리") wish.change("아니 다른 거")
         } })
-        agent.run(request) { wish.words }
+        agent.run { wish.words }
         assertTrue(opened.isEmpty())
         assertNotEquals(wish.words, agent.heard)
     }

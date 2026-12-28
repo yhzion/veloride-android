@@ -81,6 +81,8 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         pointer.point(x, y, press, travelMs)
     }
 
+    fun pass() = pointer.pass()
+
     fun targetChanged(available: Boolean) {
         ink.clear()
         pointer.targetChanged(available)
