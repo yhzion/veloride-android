@@ -54,13 +54,13 @@ class SkydiveWindows : AccessibilityService() {
 }
 
 // Match specific panel contents because System UI also owns confirmation dialogs.
-private val systemPanelIds = listOf(
-    "notification_stack_scroller", "qs_panel", "quick_settings_panel",
-    "volume_panel_expand_view_contents"
-)
+private val notificationPanelIds = listOf("notification_stack_scroller", "qs_panel", "quick_settings_panel")
+
+internal fun notificationPanel(root: AccessibilityNodeInfo): Boolean =
+    notificationPanelIds.any { root.findAccessibilityNodeInfosByViewId("com.android.systemui:id/$it").isNotEmpty() }
 
 private fun AccessibilityNodeInfo.isNavigationPanel(): Boolean {
-    if (systemPanelIds.any { findAccessibilityNodeInfosByViewId("com.android.systemui:id/$it").isNotEmpty() })
+    if (notificationPanel(this) || findAccessibilityNodeInfosByViewId("com.android.systemui:id/volume_panel_expand_view_contents").isNotEmpty())
         return true
 
     // Compose exposes VolumePanel on a virtual node that Android's ID search can miss.

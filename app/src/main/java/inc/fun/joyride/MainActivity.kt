@@ -10,8 +10,11 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.Icon
+import android.media.projection.MediaProjectionConfig
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -205,11 +208,7 @@ class MainActivity : ComponentActivity() {
                         ControlsWait.Result.READY -> {
                             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
                                 requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS), MICROPHONE)
-                            else {
-                                pendingStart = false
-                                // Starting refreshes this page: not from within its own refresh.
-                                main.post(::listen)
-                            }
+                            else main.post(::shareScreen)
                         }
                         ControlsWait.Result.TIMEOUT -> {
                             pendingStart = false
@@ -497,19 +496,38 @@ class MainActivity : ComponentActivity() {
         refresh()
     }
 
-    private fun listen() {
-        if (live || visible !== this) return
-        if (!Ride.listen()) message = getString(R.string.controls_timeout)
+    private fun shareScreen() {
+        if (live || !pendingStart || visible !== this) return
+        val manager = getSystemService(MediaProjectionManager::class.java)!!
+        val consent = if (Build.VERSION.SDK_INT >= 34)
+            manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+        else manager.createScreenCaptureIntent()
+        startActivityForResult(consent, SCREEN_SHARE)
+    }
+
+    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        super.onActivityResult(code, result, data)
+        if (code != SCREEN_SHARE || !pendingStart) return
+        pendingStart = false
+        if (!live) {
+            message = when {
+                result != RESULT_OK || data == null -> getString(R.string.share_needed)
+                !Ride.listen(data) -> getString(R.string.share_failed)
+                else -> ""
+            }
+        }
         refresh()
     }
 
     override fun onRequestPermissionsResult(code: Int, names: Array<String>, grants: IntArray) {
         super.onRequestPermissionsResult(code, names, grants)
         if (code != MICROPHONE || !pendingStart) return
-        pendingStart = false
-        // Without notifications Android still shows that the microphone is in use.
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) main.post(::listen)
-        else message = getString(R.string.microphone_needed)
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            main.post(::shareScreen)
+        } else {
+            pendingStart = false
+            message = getString(R.string.microphone_needed)
+        }
         refresh()
     }
 
@@ -568,6 +586,7 @@ class MainActivity : ComponentActivity() {
         private var visible: MainActivity? = null
         private var message = ""
         private const val MICROPHONE = 1
+        private const val SCREEN_SHARE = 2
         private const val UPDATES = "inc.fun.joyride.UPDATES"
 
         internal val open get() = visible != null

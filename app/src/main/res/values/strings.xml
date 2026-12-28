@@ -78,6 +78,9 @@
     <string name="listening_stop">Tap to stop listening and control.</string>
     <string name="listening_channel">Voice session</string>
     <string name="microphone_needed">Allow microphone access to talk to Joy.</string>
+    <string name="share_needed">Share your entire screen to start.</string>
+    <string name="share_failed">Could not start full-screen sharing. Tap Start to try again.</string>
+    <string name="share_ended">Screen sharing ended</string>
     <string name="updates">Updates</string>
     <string name="update_check">Check for updates</string>
     <string name="update_to">Update to %1$s</string>

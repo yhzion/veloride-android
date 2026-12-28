@@ -13,6 +13,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
@@ -32,6 +33,7 @@ class ListenService : Service() {
     @Volatile private var recorder: AudioRecord? = null
     /** The session this service is for, so that its end ends no other. */
     private var session = 0
+    private var capture: SharedScreen? = null
     private val locked = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = Ride.end(getString(R.string.ended_locked))
     }
@@ -54,21 +56,43 @@ class ListenService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val mine = intent?.getIntExtra(SESSION, 0) ?: 0
         when (intent?.action) {
-            STOP -> {
-                Ride.end()
-                stopSelf()
-            }
-            MUTE -> if (mine == Ride.number) silence()
-            UNMUTE -> if (mine == Ride.number && recorder == null && !listen()) Ride.end(getString(R.string.ended_microphone))
+            STOP -> if (mine != 0 && mine == session && mine == Ride.number) Ride.end()
+            MUTE -> if (mine == session && mine == Ride.number) silence()
+            UNMUTE -> if (mine == session && mine == Ride.number && capture != null && recorder == null && !listen())
+                Ride.end(getString(R.string.ended_microphone))
             else -> {
-                startForeground(NOTE, note(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+                val consent = intent?.getParcelableExtra(CONSENT, Intent::class.java)
+                if (mine == 0 || mine != Ride.number || consent == null) {
+                    stopSelf(startId)
+                    return START_NOT_STICKY
+                }
+                if (session == mine && capture != null) return START_NOT_STICKY
+                silence()
+                capture?.close()
+                capture = null
                 session = mine
-                // Stopped before Android got round to starting this.
-                if (mine != Ride.number) stopSelf()
-                else if (recorder == null && !Ride.muted && !listen()) Ride.end(getString(R.string.ended_microphone))
+                try {
+                    startForeground(NOTE, note(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+                    val screen = SharedScreen.open(this, consent) {
+                        if (mine == Ride.number) Ride.end(getString(R.string.share_ended))
+                    }
+                    capture = screen
+                    if (!Ride.muted && !listen()) Ride.end(getString(R.string.ended_microphone))
+                    else Ride.shared(mine, screen)
+                    if (mine != Ride.number) screen.close()
+                } catch (_: RuntimeException) {
+                    if (mine == Ride.number) Ride.end(getString(R.string.share_failed))
+                    stopSelf(startId)
+                }
             }
         }
         return START_NOT_STICKY
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        capture?.updateDisplaySize()
     }
 
     /** Set up like a call, so that Android takes the phone's own loudspeaker out of what the microphone hears. */
@@ -90,42 +114,74 @@ class ListenService : Service() {
             source.release()
             return false
         }
-        val echo = AcousticEchoCanceler.create(source.audioSessionId)
-        val effects = listOfNotNull(echo, NoiseSuppressor.create(source.audioSessionId)).onEach { it.enabled = true }
-        Log.i("Ride", "echo cancellation ${if (echo?.enabled == true) "on" else "not available"}")
+        val echo = enabledEffect { AcousticEchoCanceler.create(source.audioSessionId) }
+        val noise = enabledEffect { NoiseSuppressor.create(source.audioSessionId) }
+        Log.i("Ride", "echo cancellation ${if (echo != null) "on" else "not available"}")
+        try {
+            source.startRecording()
+        } catch (_: RuntimeException) {
+            echo?.release()
+            noise?.release()
+            source.release()
+            return false
+        }
+        if (source.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+            echo?.release()
+            noise?.release()
+            source.release()
+            return false
+        }
         recorder = source
-        source.startRecording()
         Thread({
-            try { read(source) } finally { effects.forEach(AudioEffect::release) }
+            try { read(source, echo) } finally {
+                echo?.release()
+                noise?.release()
+                source.release()
+            }
         }, "Listen").start()
         return true
     }
 
-    private fun read(source: AudioRecord) {
-        val utterances = Utterances()
-        try {
-            while (recorder === source) {
-                val frame = ShortArray(Utterances.FRAME)
-                var filled = 0
-                while (filled < frame.size) {
-                    val n = source.read(frame, filled, frame.size - filled)
-                    if (n <= 0) {
-                        main.post { if (recorder === source) Ride.end(getString(R.string.ended_microphone)) }
-                        return
-                    }
-                    filled += n
+    private fun enabledEffect(create: () -> AudioEffect?): AudioEffect? {
+        val effect = try { create() } catch (_: RuntimeException) { null } ?: return null
+        if (runCatching { effect.enabled || (effect.setEnabled(true) == AudioEffect.SUCCESS && effect.enabled) }.getOrDefault(false)) return effect
+        effect.release()
+        return null
+    }
+
+    private fun read(source: AudioRecord, echo: AudioEffect?) {
+        val audio = getSystemService(AudioManager::class.java)
+        val input = VoiceInput()
+        var warned = false
+        while (recorder === source) {
+            val frame = ShortArray(Utterances.FRAME)
+            var filled = 0
+            while (filled < frame.size) {
+                val n = source.read(frame, filled, frame.size - filled)
+                if (n <= 0) {
+                    main.post { if (recorder === source) Ride.end(getString(R.string.ended_microphone)) }
+                    return
                 }
-                utterances.add(frame)?.let { sound -> main.post { if (recorder === source) Ride.heard(sound) } }
+                filled += n
             }
-        } finally {
-            source.release()
+            val blocked = echo?.enabled != true && audio.isMusicActive
+            input.setBlocked(blocked)
+            if (!blocked) warned = false
+            if (blocked && !warned && !Ride.connecting) {
+                warned = true
+                main.post { if (recorder === source && !Ride.muted) Ride.echoUnavailable() }
+            }
+            input.add(frame)?.let { sound -> main.post {
+                if (recorder === source && !Ride.muted && (echo?.enabled == true || !audio.isMusicActive)) Ride.heard(sound)
+            } }
         }
     }
 
     private fun note(): Notification {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.listening_channel), NotificationManager.IMPORTANCE_LOW))
-        val stop = PendingIntent.getService(this, 0, Intent(this, javaClass).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
+        val stop = PendingIntent.getService(this, session, Intent(this, javaClass).setAction(STOP)
+            .putExtra(SESSION, session), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.notification_cursor)
             .setContentTitle(getString(R.string.session_active)).setContentText(getString(R.string.listening_stop))
             .setContentIntent(stop).setOngoing(true)
@@ -134,6 +190,8 @@ class ListenService : Service() {
 
     override fun onDestroy() {
         silence()
+        capture?.close()
+        capture = null
         getSystemService(AudioManager::class.java).unregisterAudioRecordingCallback(taken)
         unregisterReceiver(locked)
         // Ends the session only while it is still this service's: a newer one has its own.
@@ -151,6 +209,7 @@ class ListenService : Service() {
     companion object {
         /** The number of the session an order is for. */
         const val SESSION = "session"
+        const val CONSENT = "screen consent"
         const val MUTE = "mute"
         const val UNMUTE = "unmute"
         private const val STOP = "stop"

@@ -52,6 +52,18 @@ class UtterancesTest {
 
     @Test fun aClickIsNoUtterance() = assertEquals(0, cut(silence(20), sound(2) { .3 }, silence(60)).size)
 
+    @Test fun blockedPlaybackDropsThePartialUtteranceAndRecognitionResumes() {
+        val input = VoiceInput()
+        val initial = silence(20) + speech(.10)
+        assertTrue(initial.mapNotNull(input::add).isEmpty())
+        assertTrue(input.setBlocked(true))
+        assertFalse(input.setBlocked(true))
+        assertTrue((silence(20) + speech(.10) + silence(40)).mapNotNull(input::add).isEmpty())
+        input.setBlocked(false)
+        assertTrue(silence(40).mapNotNull(input::add).isEmpty())
+        assertEquals(1, (speech(.10) + silence(40)).mapNotNull(input::add).size)
+    }
+
     @Test fun wavSaysHowLongItIs() {
         val file = wav(shortArrayOf(1, -2, 3))
         assertEquals(50, file.size)
