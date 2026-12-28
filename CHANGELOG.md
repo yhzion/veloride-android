@@ -3,7 +3,7 @@
 ## 0.4.1
 
 - Sums of money may have spaces in them, such as 1만 2천 3백 원 or 3 만 원. When you name two sums, such as 1만 2만 원, Joy no longer adds them up.
-- If Tailscale couldn't start, Veloride tries again when you open the app or ask for something. You no longer have to log in again first.
+- If Tailscale couldn't start, Veloride tries again when you start a session or ask for something. You no longer have to log in again first.
 
 ## 0.4.0
 

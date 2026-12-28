@@ -132,7 +132,10 @@ internal fun figures(request: String) = sum.replace(request) { found ->
     // Within one sum the units get smaller. 1만 2만 원 is one or the other, and stays as it was said.
     var big = Long.MAX_VALUE
     var small = Long.MAX_VALUE
+    // So does 이천 5만 원, which can also be a place and a sum: only 이천오만 is one number.
+    var apart = false
     for (c in found.value) when (c) {
+        ' ' -> if (number == 0L) apart = part > 0
         in ONES -> number = ONES.indexOf(c) + 1L
         in UNITS -> {
             val unit = listOf(10L, 100L, 1000L, 10_000L, 100_000_000L)[UNITS.indexOf(c)]
@@ -141,12 +144,14 @@ internal fun figures(request: String) = sum.replace(request) { found ->
                 part += maxOf(number, 1) * unit
                 small = unit
             } else {
+                if (apart && number > 0) return@replace found.value
                 all += maxOf(part + number, 1) * unit
                 part = 0
                 big = unit
                 small = 10_000
             }
             number = 0
+            apart = false
         }
         else -> if (c.isDigit()) number = number * 10 + c.digitToInt()
     }
