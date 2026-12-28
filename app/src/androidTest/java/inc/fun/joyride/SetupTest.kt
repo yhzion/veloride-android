@@ -1,6 +1,7 @@
 package inc.`fun`.joyride
 
 import android.appwidget.AppWidgetManager
+import android.content.ClipData
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -11,12 +12,17 @@ import android.os.SystemClock
 import android.service.quicksettings.TileService
 import android.text.Spanned
 import android.text.method.LinkMovementMethod
+import android.text.method.PasswordTransformationMethod
 import android.text.style.CharacterStyle
+import android.view.ContentInfo
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
+import android.view.autofill.AutofillValue
+import android.view.inputmethod.EditorInfo
 import android.view.inspector.WindowInspector
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ListView
 import android.widget.TextView
@@ -102,6 +108,34 @@ class SetupTest {
             assertEquals(next, access.footer("Skip for now"))
             assertEquals(welcome.footer("Drag the blue dot to open the package").top,
                 home.footer(context.getString(R.string.home_credit)).top)
+        }
+    }
+
+    @Test fun modelFieldsAcceptTypingAndPasteButNotAutofill() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            var submitted: Pair<String, String>? = null
+            val model = ModelView(context, {}, { address, key -> submitted = address to key }, {})
+            model.fill("https://old.example", hasKey = true)
+            val (address, key) = model.descendants().filterIsInstance<EditText>().toList()
+            assertEquals("https://old.example", address.text.toString())
+            assertTrue(key.text.isEmpty())
+            assertTrue(key.transformationMethod is PasswordTransformationMethod)
+            fun enter(field: EditText, typed: String, pasted: String) {
+                assertEquals(View.AUTOFILL_TYPE_NONE, field.autofillType)
+                field.selectAll()
+                val input = checkNotNull(field.onCreateInputConnection(EditorInfo()))
+                assertTrue(input.commitText(typed, 1))
+                val clip = ClipData.newPlainText(null, pasted)
+                assertNull(field.performReceiveContent(ContentInfo.Builder(clip, ContentInfo.SOURCE_CLIPBOARD).build()))
+                assertNull(field.autofillValue)
+                field.autofill(AutofillValue.forText("unwanted"))
+                assertEquals(typed + pasted, field.text.toString())
+                input.closeConnection()
+            }
+            enter(address, "https://", "new.example")
+            enter(key, "test-", "value")
+            model.descendants().filterIsInstance<Button>().single { it.text == context.getString(R.string.server_connect) }.performClick()
+            assertEquals("https://new.example" to "test-value", submitted)
         }
     }
 
