@@ -554,7 +554,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             if (words() != wish) return@repeat
             tried.merge(press, 1, Int::plus)
             // Android has two ways to press something by its name, and an app may listen to only one of them.
-            if (press == vain) for (step in reply.steps) if (step.order.has("id")) step.order.put("again", true)
+            if (press == vain) for (step in reply.steps) step.order.put("again", true)
             val start = System.nanoTime()
             val after = hands(op("act").put("look", view.getInt("look")).put("steps", JSONArray(reply.steps.map { it.order })))
             if (after.has("self")) return blocked("own screen")

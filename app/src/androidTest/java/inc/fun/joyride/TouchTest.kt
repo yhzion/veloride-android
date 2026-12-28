@@ -140,6 +140,29 @@ class TouchTest {
         assertEquals("web article=1, web hidden=1", hits())
     }
 
+    @Test fun aLowRowIsPushedAlongAndTheListBelowStaysWhereItIs() {
+        val view = looked("chips", "Chip 1")
+        val right = scroll(view, "right")
+        assertEquals("", right.optString("refused"))
+        assertFalse("Chip 1" in names(right))
+        assertTrue("Line 1" in names(right))
+        val down = scroll(right, "down")
+        assertEquals(names(right).filter { "Chip" in it }, names(down).filter { "Chip" in it })
+        assertFalse("Line 1" in names(down))
+        var left = scroll(down, "left")
+        for (i in 1..6) if (!left.has("refused")) left = scroll(left, "left")
+        assertTrue("end of the list" in left.optString("refused"))
+        // Smaller than a finger needs, but nothing covers it.
+        fun second(view: JSONObject) = view.list("elements").first { it.getString("head") == "Few 2" }.getInt("y")
+        val few = looked("few", "Few 1")
+        val on = scroll(few, "down")
+        assertEquals("", on.optString("refused"))
+        assertTrue("${second(few)} ${second(on)}", second(on) < second(few))
+    }
+
+    private fun scroll(view: JSONObject, way: String) =
+        ask("act", "look" to view.getInt("look"), "steps" to JSONArray().put(JSONObject().put("do", "scroll").put("way", way)))
+
     @Test fun whatIsDrawnOnTopDecidesWhereAFingerGoes() {
         val view = looked("late", "One more")
         assertTrue(names(view).indexOf("Order bar") < names(view).indexOf("One more"))

@@ -88,7 +88,7 @@ final class Hands implements AutoCloseable {
     private int[] thumb;
     private int moving;
     /** Where the cursor points, and where the last press of this step went and when. */
-    private int[] cursor;
+    private volatile int[] cursor;
     private int[] pressed;
     private long pressedAt;
     private Around around;
@@ -221,6 +221,7 @@ final class Hands implements AutoCloseable {
         halt();
         SkydiveOverlays own = overlays;
         overlays = null;
+        cursor = null;
         boolean pill = false;
         try { pill = own != null && own.showEndPill(message); }
         catch (RuntimeException e) { Log.w(TAG, "could not show the end message", e); }
@@ -339,6 +340,7 @@ final class Hands implements AutoCloseable {
     }
 
     private void closeOverlays() {
+        cursor = null;
         if (overlays != null) overlays.close();
         overlays = null;
     }
@@ -1053,7 +1055,8 @@ final class Hands implements AutoCloseable {
         if (e != null && OWN_HAND.matcher(e.label()).find()) throw new Refused(LEFT + cut(e.label(), 40));
         String name = e != null ? e.label() : in.optString("called");
         boolean once = ONCE.matcher(name).find();
-        if (once && pressedOnce) throw new Refused("already pressed for this request; it is under way: " + cut(name, 40));
+        // Unless nothing at all came of the first press.
+        if (once && pressedOnce && !in.optBoolean("again")) throw new Refused("already pressed for this request; it is under way: " + cut(name, 40));
         point(at[0], at[1], true, 100);
         shared();
         if (front().getWindowId() != on.window) throw new Moved();
@@ -1115,17 +1118,20 @@ final class Hands implements AutoCloseable {
         Region above = new Region();
         boolean found = false;
         boolean end = false;
+        boolean covered = false;
         for (AccessibilityNodeInfo layer : layers(root)) {
             list.setEmpty();
             boolean more = list(layer, on.area, upright, go, list) != null;
             Region free = new Region(list);
             free.op(above, Region.Op.DIFFERENCE);
             Rect part = largest(free);
-            found = more && Math.min(part.width(), part.height()) >= dp(96);
+            // Whatever its size when nothing covers it; else there has to be room for the finger.
+            found = more && (part.equals(list) || (upright ? part.height() : part.width()) >= dp(96) && (upright ? part.width() : part.height()) >= dp(24));
             if (found) {
                 list.set(part);
                 break;
             }
+            covered |= more;
             end |= !more && list(layer, on.area, upright, null, new Rect()) != null;
             AccessibilityWindowInfo window = layer.getWindow();
             Region covers = new Region();
@@ -1134,6 +1140,7 @@ final class Hands implements AutoCloseable {
         }
         if (!found) {
             if (end) throw new Refused("this is the end of the list; what is sought is further " + (upright ? onward ? "up" : "down" : onward ? "left" : "right") + " or elsewhere");
+            if (covered) throw new Refused("something lies on top of the list");
             list.set(on.area);
         }
         int reach = (upright ? list.height() : list.width()) * 3 / 10 * (onward ? 1 : -1);

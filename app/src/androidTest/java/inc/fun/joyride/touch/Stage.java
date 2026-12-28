@@ -53,6 +53,7 @@ public final class Stage extends Activity {
             case "web" -> web(all, false);
             case "webhead" -> web(all, true);
             case "late" -> late(all);
+            case "chips", "few" -> chips(all);
             default -> { }
         }
     }
@@ -169,6 +170,38 @@ public final class Stage extends Activity {
         dialog = new Dialog(this);
         dialog.setContentView(choices());
         dialog.show();
+    }
+
+    /** A low row that goes on to the right, above a list that goes on downwards. */
+    private void chips(FrameLayout all) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(0, 160, 0, 0);
+        all.addView(rows);
+        LinearLayout chips = new LinearLayout(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        for (int i = 1; i <= 40; i++) {
+            String at = String.valueOf(i);
+            chips.addView(button("Chip " + at, null), new LinearLayout.LayoutParams(300, 126));
+            list.addView(button("Line " + at, null), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 200));
+        }
+        android.widget.HorizontalScrollView across = new android.widget.HorizontalScrollView(this);
+        across.addView(chips);
+        rows.addView(across);
+        // A list of its own that shows less than one line.
+        LinearLayout few = new LinearLayout(this);
+        few.setOrientation(LinearLayout.VERTICAL);
+        for (int i = 1; i <= 9; i++) few.addView(button("Few " + i, null), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 126));
+        if ("few".equals(getIntent().getStringExtra("scene"))) {
+            android.widget.ScrollView small = new android.widget.ScrollView(this);
+            small.addView(few);
+            rows.addView(small, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 160));
+            return;
+        }
+        android.widget.ScrollView down = new android.widget.ScrollView(this);
+        down.addView(list);
+        rows.addView(down);
     }
 
     private Button bus;
