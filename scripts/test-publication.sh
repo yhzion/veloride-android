@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Local Git fixtures only. No installed hooks, SDK, signing files or network.
+# Local Git and APK fixtures only. No installed hooks, SDK, signing files or network.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
@@ -83,3 +83,61 @@ reject 'unavailable peer base' "$hook" <<<"HEAD $tip refs/heads/main ${zero//0/1
 reject 'malformed input' "$hook" <<<"HEAD $tip refs/heads/main"
 reject 'commit message' push "$(git commit-tree 'HEAD^{tree}' -p HEAD -m "$private"):refs/heads/main"
 push main
+
+# Ordinary ZIPs exercise both direct and deflated APK payloads. Assemble
+# rejected strings only in the disposable fixtures, not in this Git blob.
+python3 - <<'PY'
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
+
+arm = "lib/arm64-v8a/libtailnet.so"
+x86 = "lib/x86_64/libtailnet.so"
+disk = b"apply-di" + b"sk-" + b"configip-forward"
+client = b"tskey-" + b"client-"
+table = b"/proc/self/fd" + client + b"tailscale-clipre"
+network = b"100.64." + b"0.0"
+ipv6 = b"fd7a:115c:" + b"a1e0::"
+suffix = b"ts.net"
+library = b"\0".join((disk + b"ingfalse", table + b"fix", network, ipv6 + b"53", b"mullvad." + suffix))
+with ZipFile("public.apk", "w") as apk:
+    apk.writestr(arm, library)
+    apk.writestr(x86, library, compress_type=ZIP_DEFLATED)
+    apk.writestr("resources.arsc", b"100.64.0.1\0")
+
+
+def bad(name, data, member=arm, method=ZIP_DEFLATED, comment=b""):
+    with ZipFile(f"bad-{name}.apk", "w", method) as apk:
+        apk.writestr(member, data)
+        apk.comment = comment
+
+
+bad("compressed-secret", b"gh" + b"p_" + b"a" * 32, "classes.dex")
+bad("overlapping-key", disk + b"sk-" + b"x" * 32)
+bad("adjacent-client", table + client + b"x" * 32, method=ZIP_STORED)
+bad("wrong-prefix", client + b"tailscale-clipre")
+bad("wrong-suffix", b"/proc/self/fd" + client + b"tailscale-clisecret")
+bad("wrong-member", library, "assets/" + arm)
+bad("resource", network, "resources.arsc")
+bad("comment", library, method=ZIP_STORED, comment=table)
+bad("wrong-disk-prefix", b"other-" + disk[6:] + b"ingfalse")
+bad("wrong-disk-suffix", disk[:-1] + b"x" * 20)
+bad("compressed-resource-address", b"100.64." + b"2.3", "resources.arsc")
+bad("longer-ipv6", ipv6 + b"530", x86)
+bad("ipv4", library + b"\0" + b"100.64." + b"2.3")
+bad("ipv6", ipv6 + b"1234", x86)
+bad("hostname", b"private." + suffix)
+bad("stored-address", b"100.64." + b"2.3", method=ZIP_STORED)
+bad("crc", b"harmless", method=ZIP_STORED)
+crc = Path("bad-crc.apk")
+crc.write_bytes(crc.read_bytes().replace(b"harmless", b"modified"))
+Path("bad-malformed.apk").write_bytes(b"not an archive")
+PY
+"$check" --files public public.apk
+for file in bad-*.apk; do
+    reject "$file" "$check" --files "$file"
+done
+cp public.apk public.zip
+reject 'APK exceptions in ordinary files' "$check" --files public.zip
+git add public.apk
+git commit -qm packaged
+reject 'APK exceptions in Git history' "$check" --since "$tip" HEAD

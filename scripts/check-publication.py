@@ -2,10 +2,14 @@
 """Check the objects being made public, without a build or signing environment."""
 
 import argparse
+import io
 import os
 import re
+import struct
 import subprocess
 import sys
+import zipfile
+import zlib
 
 
 ALLOWED = {b"gplusit@gmail.com", b"noreply@github.com"}
@@ -23,16 +27,87 @@ TAILNET = re.compile(
 )
 EXAMPLES = {b"100.64.0.1", b"100.64.0.7", b"fd7a:115c:a1e0::1", b"example.ts.net"}
 
+# Only these native APK members contain the public Go string table. Keep
+# the literals split here: source blobs get no APK exceptions.
+TAILNET_LIBRARY = re.compile(r"lib/(?:arm64-v8a|armeabi-v7a|x86_64|x86)/libtailnet\.so")
+GO_CONTEXTS = (
+    (b"apply-di", b"sk-" + b"configip-forward"),
+    (b"/proc/self/fd", b"tskey-" + b"client-tailscale-clipre"),
+)
+GO_ADDRESSES = {
+    b"100.64." + b"0.0",
+    b"fd7a:115c:" + b"a1e0::53",
+    b"mullvad." + b"ts.net",
+}
+# The last two fields of a local ZIP header are the name and extra lengths.
+LOCAL_HEADER = struct.Struct("<26xHH")
+
 
 def fail(reason):
     sys.exit("Publication refused: " + reason)
 
 
-def check_bytes(data, where):
-    if SECRET.search(data):
-        fail("possible secret in " + where)
-    if any(m[0].lower() not in EXAMPLES for m in TAILNET.finditer(data)):
+def check_bytes(data, where, *, go_ranges=()):
+    offset = 0
+    while match := SECRET.search(data, offset):
+        start = match.start()
+        if not any(
+            lo <= start
+            and match.end() <= hi
+            and data.endswith(before, lo, start)
+            and data.startswith(after, start, hi)
+            for lo, hi in go_ranges
+            for before, after in GO_CONTEXTS
+        ):
+            fail("possible secret in " + where)
+        # A real key can start inside the broad match on the end of 'disk'.
+        offset = start + 1
+    for match in TAILNET.finditer(data):
+        if match[0].lower() in EXAMPLES:
+            continue
+        if match[0] in GO_ADDRESSES and any(
+            lo <= match.start() and match.end() <= hi for lo, hi in go_ranges
+        ):
+            continue
         fail("tailnet address or name in " + where)
+
+
+def check_apk(data):
+    stored_libraries = []
+    seen = set()
+    with zipfile.ZipFile(io.BytesIO(data)) as apk:
+        for entry in apk.infolist():
+            if entry.filename in seen or entry.filename != entry.orig_filename:
+                fail("ambiguous APK member")
+            seen.add(entry.filename)
+            if entry.flag_bits & 1 or entry.compress_type not in (
+                zipfile.ZIP_STORED,
+                zipfile.ZIP_DEFLATED,
+            ):
+                fail("encrypted or unsupported APK member")
+            stored = entry.compress_type == zipfile.ZIP_STORED
+            if stored and entry.compress_size != entry.file_size:
+                fail("invalid stored APK member")
+            # Read by entry, including stored members, for CRC and local header
+            # validation and to check matches at the very edges of each member.
+            member = apk.read(entry)
+            if len(member) != entry.file_size:
+                fail("incomplete APK member")
+            go_ranges = ()
+            if TAILNET_LIBRARY.fullmatch(entry.filename):
+                go_ranges = ((0, len(member)),)
+                if stored:
+                    # ZIP alignment padding can differ from the central directory.
+                    name, extra = LOCAL_HEADER.unpack_from(data, entry.header_offset)
+                    start = entry.header_offset + LOCAL_HEADER.size + name + extra
+                    stored_libraries.append((start, start + len(member)))
+            check_bytes(member, "APK member", go_ranges=go_ranges)
+            del member
+    if not seen:
+        fail("empty APK archive")
+    # Include filenames, comments, signing blocks and compressed bytes. Only
+    # literal copies in stored library payloads get the same narrow exceptions.
+    check_bytes(data, "APK", go_ranges=stored_libraries)
 
 
 def check_identity(data, kind, where):
@@ -172,7 +247,10 @@ def main():
     if args.files:
         for path in args.files:
             with open(path, "rb") as asset:
-                check_bytes(asset.read(), "public release file")
+                if path.lower().endswith(".apk"):
+                    check_apk(asset.read())
+                else:
+                    check_bytes(asset.read(), "public release file")
     elif args.pre_push:
         check_history(list(push_updates()))
     else:
@@ -190,5 +268,13 @@ if __name__ == "__main__":
         main()
     except subprocess.CalledProcessError as error:
         fail("git " + error.cmd[1] + " failed")
+    except (
+        zipfile.BadZipFile,
+        EOFError,
+        NotImplementedError,
+        struct.error,
+        zlib.error,
+    ):
+        fail("cannot read APK archive")
     except (OSError, ValueError):
         fail("cannot read publication data")

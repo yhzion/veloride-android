@@ -89,6 +89,16 @@ checksums=$(sha256sum "${assets[@]}")
 # GitHub receives the original notes, not the plain text in the manifest.
 python3 "$checker" --files /dev/stdin "${assets[@]}" <<< "$notes"
 reject_password - "${assets[@]}" <<< "$notes"
+# The raw APK check cannot see a password in a deflated member. With pipefail
+# a failed extraction also stops publication, even if grep finds no match.
+python3 - "$apk" <<'PY' | reject_password
+import shutil, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as apk:
+    for entry in apk.infolist():
+        if entry.compress_type != zipfile.ZIP_STORED:
+            with apk.open(entry) as member:
+                shutil.copyfileobj(member, sys.stdout.buffer)
+PY
 [[ -n $publish ]] || exit 0
 
 ref=refs/tags/$tag
