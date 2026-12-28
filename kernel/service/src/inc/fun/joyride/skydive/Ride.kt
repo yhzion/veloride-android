@@ -3,7 +3,6 @@ package inc.`fun`.joyride.skydive
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
@@ -20,7 +19,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import org.json.JSONObject
-import java.io.File
 
 /** A session: one request sent as text, or a conversation by voice that lasts until it is stopped. Main thread only. */
 object Ride {
@@ -152,7 +150,7 @@ object Ride {
             val meaning = try {
                 withContext(Dispatchers.IO) {
                     val server = ModelServer(ax)
-                    if (working && text == about?.first) Heard.NONE else sort(text, about?.words) { server.ask(it, false) }
+                    if (working && text == about?.first) Heard.NONE else sort(text, about?.words, working) { server.ask(it, false) }
                 }
             } catch (e: ServerFailure) {
                 // Nobody can tell whether it was said to Joy or only a sound: it is not carried out.
@@ -160,11 +158,12 @@ object Ride {
                 if (mine == number && !working) job = scope.launch { tell(ax, e.message) }
                 return@launch
             }
-            Log.i(TAG, "taken for $meaning after ${SystemClock.elapsedRealtime() - ended} ms")
+            val decision = if (meaning == Heard.STOP && (job?.isActive != true || about?.ended != false || asked !== about)) Heard.NONE else meaning
+            Log.i(TAG, "taken for $decision after ${SystemClock.elapsedRealtime() - ended} ms")
             Record(ax.noBackupFilesDir).add("heard", "words" to text, "length" to sound.size * 1000 / Utterances.RATE, "understood" to understood,
-                "about" to about?.words, "working" to working, "taken" to meaning.name, "ms" to SystemClock.elapsedRealtime() - ended)
-            if (meaning == Heard.NONE || mine != number) return@launch
-            if (meaning == Heard.MORE && about != null) {
+                "about" to about?.words, "working" to working, "taken" to decision.name, "ms" to SystemClock.elapsedRealtime() - ended)
+            if (decision == Heard.NONE || mine != number) return@launch
+            if (decision == Heard.MORE && about != null) {
                 if (job?.isActive == true && !about.ended) {
                     about.add(text)
                     return@launch
@@ -190,7 +189,7 @@ object Ride {
             job?.cancel()
             // A request that was stopped is over: nothing said later is about it.
             asked = null
-            if (meaning == Heard.NEW) {
+            if (decision == Heard.NEW) {
                 val wish = Asked(text).also { asked = it }
                 job = scope.launch { carryOut(ax, wish) }
             }
@@ -209,7 +208,6 @@ object Ride {
                 connected(ax)
                 withContext(Dispatchers.IO) {
                     val server = ModelServer(ax)
-                    val ways = Ways(File(ax.noBackupFilesDir, "ways.jsonl"), "${Build.MODEL} / Android ${Build.VERSION.SDK_INT}")
                     // Durations and kinds of steps only: requests, screens and answers stay out of the log.
                     // A stopped request may still wait for the model or the phone: it must not go on inside the next one.
                     val agent = Agent({ order ->
@@ -217,7 +215,7 @@ object Ride {
                             // Stopped just as the cursor was coming up: it goes again.
                             if (!active) ax.hands.stop()
                         }
-                    }, { messages, think -> ensureActive(); server.ask(messages, think).also { ensureActive() } }, ways, record) { Log.i(TAG, it) }
+                    }, { messages, think -> ensureActive(); server.ask(messages, think).also { ensureActive() } }, record) { Log.i(TAG, it) }
                     try { agent.run(wish.first) { wish.words } } finally { known = agent.heard }
                 }
             } catch (e: CancellationException) {
@@ -231,12 +229,12 @@ object Ride {
                 "Something went wrong, so I stopped."
             }
             currentCoroutineContext().ensureActive()
-            record.add("end", "said" to (message ?: ""), "ms" to SystemClock.elapsedRealtime() - began)
             if (known != wish.words) continue
+            record.add("end", "said" to (message ?: ""), "ms" to SystemClock.elapsedRealtime() - began)
             wish.end(message)
+            doneAt = SystemClock.elapsedRealtime()
             outcome = if (message == null) "done" else "said: $message"
             tell(ax, message)
-            doneAt = SystemClock.elapsedRealtime()
             Log.i(TAG, "finished ${if (message == null) "silently" else "with a message"} in ${SystemClock.elapsedRealtime() - began} ms")
             return
         }

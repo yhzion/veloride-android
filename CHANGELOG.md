@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.5
+
+- Joy checks the current result before finishing a task and no longer saves or replays sequences of taps.
+- Music can be paused through Android's notification controls. Joy checks the player before saying a playback request is done and distinguishes a request to pause music from a request to stop Joy.
+- Joy tries other ways when the same gesture keeps getting nowhere and checks likely apps for saved information before asking for it.
+
 ## 0.3.4
 
 - When you ask only to open an app, Joy looks it up among installed apps instead of tapping a similar icon. He asks when the name is unclear and leaves the app as you had it.

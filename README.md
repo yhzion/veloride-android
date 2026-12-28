@@ -26,7 +26,7 @@ Listening ends when you tap **Stop**, lock the screen, when another app takes th
 
 Joy goes on with a request when other things are heard. The phone keeps its own sound out of the microphone as in a call, and the model tells what was said to Joy from announcements, other people and noise. Correct him while he works, or say “stop”. He closes advertisements and notices that are in the way.
 
-If something isn’t where it looked first, it tries other places for up to 90 seconds. A way that worked is remembered on the phone for this device and Android version, and used again for the same request.
+If something isn’t where Joy looked first, he tries other places. Every request starts from the current screen, not a stored sequence of taps. Joy checks whether the requested result was achieved before finishing silently.
 
 New versions are found when you open the app and in the background. Tap **Update to …** on Home, in the **•••** menu or the notification.
 

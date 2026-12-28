@@ -9,10 +9,10 @@ internal enum class Heard { NEW, MORE, STOP, NONE }
 
 private const val SORT = """Sentences heard by the microphone of a phone whose assistant carries out what its owner says. The assistant is called Joy (조이). Sort each into one word.
 NEW: a wish or a question an assistant can take up: open, find, go somewhere, change, start, stop, calculate or tell something. Also while it is working: something else shall be done, or something else shall stop, such as the sound, a call or a video.
-MORE: only while it is working: corrects, narrows or continues what it is working on, or tells how to get on with it, such as closing what is in the way.
-STOP: only while it is working: it shall stop that.
-NONE: anything else: an announcement or advertisement from a loudspeaker, a remark to somebody else, words to an assistant with another name, thanks, a goodbye, a single sound.
-A wish is said to somebody who shall do it; an announcement tells what is happening or what the driver or viewer shall do. Where several sentences were heard at once and one of them counts, sort by that one."""
+MORE: corrects, narrows or continues the current or just-finished request, or tells how to get on with it, such as closing what is in the way.
+STOP: only when Joy is working and the owner asks Joy to abandon that work. If named music, video, a call or another activity is to stop, it is NEW or MORE, not STOP. This holds even for terse phrases without a verb ending.
+NONE: anything else: an announcement or advertisement from a loudspeaker, a remark or conversation with somebody else, words to an assistant with another name, thanks, a goodbye, a single sound. A conversational suggestion that sounds actionable is not enough to count as a command to Joy.
+A wish is directed to Joy; an announcement tells what is happening or what the driver or viewer shall do. Where several sentences were heard at once and one of them counts, sort by that one."""
 
 /** Made up, like the screens in the examples for the next step: at work on, heard, meaning. */
 private val SORTED = listOf(
@@ -32,6 +32,9 @@ private val SORTED = listOf(
     Triple("운동화 찾아 줘", "양말도 한 켤레 더.", Heard.MORE),
     Triple("운동화 찾아 줘", "라디오 좀 꺼.", Heard.NEW),
     Triple("운동화 찾아 줘", "이 노래 멈춰.", Heard.NEW),
+    Triple("노래 꺼 줘", "노래 정지", Heard.MORE),
+    Triple(null, "영상 정지", Heard.NEW),
+    Triple("사진 찾아 줘", "여기 지금 색 바꿀래?", Heard.NONE),
     Triple(null, "여보세요, 어디야?", Heard.NONE),
     Triple("운동화 찾아 줘", "팝업 먼저 닫아 줘.", Heard.MORE),
     Triple("운동화 찾아 줘", "됐어.", Heard.STOP),
@@ -39,27 +42,20 @@ private val SORTED = listOf(
     Triple(null, "학교로 가자.", Heard.NEW),
 )
 
-private const val OPENED = """A phone assistant has just brought an app to the front for its owner and done nothing in it yet. Was that all he asked for? One word.
-ALL: he only wanted an app opened, started or shown. Its name may look wrong, because the request was heard by a microphone.
-MORE: something is still to be done, found, played, switched, changed or told, in this app or elsewhere, or the app is to be closed, ended or removed."""
+private const val INTERRUPT = """A phone assistant named Joy heard a sentence. Recheck what it refers to; the last request may already be finished. Reply with exactly one word.
+NEW: a clear command or question directed to Joy for a different task, including stopping something other than Joy's work, like music, a call or a video.
+MORE: an explicit correction or continuation of this task. A command to stop the activity that Joy is trying to stop is a continuation, not cancellation.
+STOP: only if Joy is still working and the owner clearly wants Joy to abandon its current work, not to stop any other activity.
+NONE: speech to another person or assistant, background audio, or unclear whether it is for Joy. Never interrupt on an ambiguous conversational question or suggestion."""
 
-/** Made up: request, app in front, whether that was all. */
-private val WERE_ALL = listOf(
-    Triple("라디오 켜 줘", "라디오", true),
-    Triple("라디오에서 뉴스 틀어 줘", "라디오", false),
-    Triple("나디오 실행해 줘", "라디오", true),
-    Triple("노트 열고 새 메모 써 줘", "노트", false),
-    Triple("소리 줄여 줘", "설정", false),
-    Triple("노트 앱 좀 띄워 줘", "노트", true),
-    Triple("비행기 모드 켜 줘", "설정", false),
-    Triple("녹음 시작해 줘", "녹음기", false),
-    Triple("녹은기 켜", "녹음기", true),
-    Triple("두 번째 메모 열어 줘", "노트", false),
-    Triple("새 메모 있어?", "노트", false),
-    Triple("Open Notes", "노트", true),
-    Triple("나디오 꺼 줘", "라디오", false),
-    Triple("노트 여러 종", "노트", true),
-    Triple("노트 닫아", "노트", false),
+private val INTERRUPTIONS = listOf(
+    "Working on: looking for a file\nHeard: Actually, open the camera" to "NEW",
+    "Working on: looking for a file\nHeard: 노래 정지" to "NEW",
+    "Working on: pausing music\nHeard: 노래 정지" to "MORE",
+    "Working on: looking for a file\nHeard: 됐어, 그만" to "STOP",
+    "Working on: looking for a file\nHeard: 여기 지금 색 바꿀래?" to "NONE",
+    "Previous request (not working): started music\nHeard: 노래 정지" to "NEW",
+    "Previous request (not working): started music\nHeard: 됐어, 그만" to "NONE",
 )
 
 /** What the model answers to [case] by [rules] and [examples] of cases with their answers. */
@@ -78,24 +74,20 @@ private fun word(rules: String, examples: List<Pair<String, String>>, case: Stri
  * The microphone also hears the phone's own loudspeaker and other people, and the recognizer makes up words for mere
  * sounds: whether [text] was said to Joy, who may be at work on [request], is for the model to tell.
  */
-internal fun sort(text: String, request: String?, ask: (JSONArray) -> String): Heard {
-    fun case(request: String?, text: String) = "Working on: ${request ?: "nothing"}\nHeard: $text"
-    val word = word(SORT, SORTED.map { (job, said, meaning) -> case(job, said) to meaning.name }, case(request, text), ask)
-    val meaning = Heard.entries.firstOrNull { it.name == word } ?: Heard.NONE
-    return if (request != null) meaning else when (meaning) {
-        Heard.MORE -> Heard.NEW
-        Heard.STOP -> Heard.NONE
+internal fun sort(text: String, request: String?, working: Boolean, ask: (JSONArray) -> String): Heard {
+    fun case(request: String?, text: String, active: Boolean) =
+        "${if (active) "Working on" else "Previous request (not working)"}: ${request ?: "nothing"}\nHeard: $text"
+    fun parse(word: String) = Heard.entries.firstOrNull { it.name == word } ?: Heard.NONE
+    val examples = SORTED.map { (job, said, meaning) -> case(job, said, job != null) to meaning.name }
+    val input = case(request, text, working)
+    val first = parse(word(SORT, examples, input, ask))
+    val meaning = if (first == Heard.STOP || (working && first == Heard.NEW))
+        parse(word(INTERRUPT, INTERRUPTIONS, input, ask)) else first
+    return when {
+        meaning == Heard.STOP && (!working || request == null) -> Heard.NONE
+        meaning == Heard.MORE && request == null -> Heard.NEW
         else -> meaning
     }
-}
-
-/**
- * Whether [request] is fulfilled now that [app] is in front. Asked for on its own, because a name that was misheard is
- * looked for inside the app otherwise.
- */
-internal fun onlyOpened(request: String, app: String, ask: (JSONArray) -> String): Boolean {
-    fun case(request: String, app: String) = "Request: $request\nApp in front: $app"
-    return word(OPENED, WERE_ALL.map { (wish, front, all) -> case(wish, front) to if (all) "ALL" else "MORE" }, case(request, app), ask) == "ALL"
 }
 
 private const val PRESSED = """A phone assistant has pressed a button for its owner, and it worked each time. Was that all he asked for? One word.

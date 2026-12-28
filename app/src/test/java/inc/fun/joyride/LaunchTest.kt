@@ -3,13 +3,9 @@ package inc.`fun`.joyride.skydive
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
 
 class LaunchTest {
-    @get:Rule val folder = TemporaryFolder()
-    private val ways by lazy { Ways(folder.newFile(), "test") }
     private val catalog = JSONObject().put("Tori", "example.bird/Main").put("토리나", "example.other/Main").put("Tori Go", "example.go/Main")
     private val opened = mutableListOf<String>()
 
@@ -34,7 +30,7 @@ class LaunchTest {
             opened += component
             JSONObject().put("package", component.substringBefore('/'))
         }
-        else -> error("An app launch must not act on the screen or replay a way: ${order.getString("op")}")
+        else -> error("An app launch must not act on the screen: ${order.getString("op")}")
     }
 
     private fun replies(vararg answers: String): (JSONArray, Boolean) -> String {
@@ -45,12 +41,10 @@ class LaunchTest {
         }
     }
 
-    @Test fun correctedLaunchNeverReplaysAnOldTapOrFollowsASimilarIcon() {
-        val tap = JSONObject().put("do", "tap").put("label", "토리나")
-        ways.learn(request, listOf(tap), emptyList())
+    @Test fun appLaunchNeverFollowsASimilarIcon() {
         for ((q, route) in launchOnly) {
             val model = replies(route, "Tori Go\nTori", "Tori = 토리\nTori Go = 토리 고")
-            assertNull(Agent(::phone, model, ways).run(q))
+            assertNull(Agent(::phone, model).run(q))
         }
         assertEquals(listOf("example.bird/Main", "example.bird/Main"), opened)
     }
@@ -59,7 +53,7 @@ class LaunchTest {
         val agent = Agent({ order ->
             assertEquals("start", order.getString("op"))
             phone(order)
-        }, replies(missingName.second), ways)
+        }, replies(missingName.second))
         assertNotNull(agent.run(missingName.first))
     }
 
@@ -75,7 +69,7 @@ class LaunchTest {
     @Test fun theNameMayBeEasierToReadInTheOtherDirection() {
         catalog.put("루나", "example.moon/Main")
         val model = replies("APP Luna", "루나", "루나 = runa", "Luna = 루나")
-        assertNull(Agent(::phone, model, ways).run("Open Luna"))
+        assertNull(Agent(::phone, model).run("Open Luna"))
         assertEquals(listOf("example.moon/Main"), opened)
     }
 
@@ -86,10 +80,10 @@ class LaunchTest {
             arrayOf("APP 토리", "Tori Go", "Tori Go = 토리 고", "토리 = Tori"), arrayOf("APP 토리", "Tori\nTory", "Tori = 토리\nTory = 토리"),
             arrayOf("APP 토리", "Tori\nTory", "Tori = 토리"), arrayOf("APP 토리", "Tori", "Tory = 토리"),
             arrayOf("APP 토리", "Tori\nTory", "Tori = 토리\nTori = 토리 고"))) {
-            assertNotNull(Agent(::phone, replies(*answers), ways).run(request))
+            assertNotNull(Agent(::phone, replies(*answers)).run(request))
         }
         catalog.put("Tori", "")
-        assertNotNull(Agent(::phone, replies("APP Tori"), ways).run("Open Tori"))
+        assertNotNull(Agent(::phone, replies("APP Tori")).run("Open Tori"))
         assertTrue(opened.isEmpty())
     }
 
@@ -98,7 +92,7 @@ class LaunchTest {
         val model = replies("APP 토리", "Tori", "Tori = 토리")
         val agent = Agent(::phone, { messages, think -> model(messages, think).also {
             if (it == "Tori = 토리") wish.add("아니 다른 거")
-        } }, ways)
+        } })
         agent.run(request) { wish.words }
         assertTrue(opened.isEmpty())
         assertNotEquals(wish.words, agent.heard)
@@ -106,9 +100,45 @@ class LaunchTest {
 
     @Test fun onlyTheRequestedPackageCountsAsSuccess() {
         for (after in listOf(JSONObject().put("package", "example.other"), JSONObject().put("error", "launcher changed"))) {
-            val agent = Agent({ order -> if (order.getString("op") == "launch") after else phone(order) }, replies("APP Tori"), ways)
+            val agent = Agent({ order -> if (order.getString("op") == "launch") after else phone(order) }, replies("APP Tori"))
             assertNotNull(agent.run("Launch Tori"))
         }
+    }
+
+    @Test fun aTaskCannotFinishJustBecauseTheAppOpened() {
+        val home = JSONObject().put("app", "Home").put("package", "example.home").put("look", 1)
+            .put("image", "x").put("elements", JSONArray()).put("texts", JSONArray())
+        val player = JSONObject(home.toString()).put("app", "Tori").put("package", "example.player").put("look", 2)
+            .put("did", 1).put("texts", JSONArray(listOf("Playback paused")))
+        var opened = false
+        var verifications = 0
+        val request = "Open Tori and start playing"
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray(listOf("Tori")))
+            "start" -> home
+            "act" -> {
+                assertFalse(opened)
+                assertEquals("Tori", order.list("steps").single().getString("name"))
+                opened = true
+                player
+            }
+            else -> error("Unexpected phone action")
+        } }, { m, _ ->
+            val content = m.getJSONObject(m.length() - 1).get("content")
+            when {
+                m.getJSONObject(0).optString("content").startsWith("Independently check") -> {
+                    assertTrue("Playback paused" in content.toString())
+                    assertTrue(request in content.toString())
+                    verifications++
+                    "MORE"
+                }
+                content is String && content.startsWith("Foreground app:") -> error("An app transition must not bypass outcome verification")
+                content is String -> "TASK"
+                else -> if (opened) "done" else "open Tori"
+            }
+        })
+        assertEquals("요청하신 결과를 확인하지 못했어요.", agent.run(request))
+        assertEquals(1, verifications)
     }
 
     @Test fun openingAnAppAsPartOfATaskStillDoesTheTask() {
@@ -139,13 +169,13 @@ class LaunchTest {
         } }, { m, _ ->
             val prompt = m.getJSONObject(m.length() - 1).get("content")
             when {
-                prompt is String && prompt.startsWith("Request:") -> "MORE"
+                m.getJSONObject(0).optString("content").startsWith("Independently check") -> if (done) "VERIFIED" else "MORE"
                 prompt is String -> withAction.second
                 "App in front: 홈" in prompt.toString() -> "open 지도"
                 done -> "done"
                 else -> "tap 200,300"
             }
-        }, ways)
+        })
         assertNull(agent.run(withAction.first))
         assertTrue(done)
     }
