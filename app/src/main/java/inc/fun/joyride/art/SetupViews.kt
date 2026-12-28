@@ -25,6 +25,7 @@ import android.view.ViewOutlineProvider
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.animation.OvershootInterpolator
+import android.view.autofill.AutofillValue
 import android.widget.*
 import androidx.core.net.toUri
 import inc.`fun`.joyride.AccessGuide
@@ -370,7 +371,12 @@ internal class SetupView(
 /** The address and API key of the model server, and the model that was chosen there. */
 internal class ModelView(context: Context, back: () -> Unit, connect: (String, String) -> Unit, private val next: () -> Unit) :
     LinearLayout(context) {
-    private fun field(hint: Int, type: Int) = EditText(context).apply {
+    private fun field(hint: Int, type: Int) = object : EditText(context) {
+        // Android can request autofill even for unimportant views. TextView also reads and fills editable text independently of its autofill type.
+        override fun getAutofillType() = AUTOFILL_TYPE_NONE
+        override fun getAutofillValue(): AutofillValue? = null
+        override fun autofill(value: AutofillValue) = Unit
+    }.apply {
         setHint(hint)
         inputType = InputType.TYPE_CLASS_TEXT or type
         importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO

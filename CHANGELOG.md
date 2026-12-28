@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.3
+
+- The server address and API key no longer request password manager suggestions, including those above the keyboard. You can still type or paste both values.
+
 ## 0.3.2
 
 - Joy carries on when something else is heard. Announcements, videos and other people no longer end your request or start a new one, and Android’s echo cancellation keeps the phone’s own sound out of the microphone. Correct him while he works, or say “stop”.
