@@ -32,6 +32,8 @@ import android.view.inputmethod.EditorInfo;
 import android.widget.Toast;
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -41,6 +43,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -151,6 +154,8 @@ final class Hands implements AutoCloseable {
         }
 
         String label() { return String.join(" · ", words); }
+
+        String head() { return words.isEmpty() ? "" : words.iterator().next(); }
 
         boolean inside(Element other) {
             for (Element e = around; e != null; e = e.around) if (e == other) return true;
@@ -453,10 +458,32 @@ final class Hands implements AutoCloseable {
         }
     }
 
+    /** What tells one of several with the same name from the others: the card that it is on, the words in its row, or those right above it. */
+    private static String beside(Look look, Element e) {
+        for (Element card = e.around; card != null; card = card.around) if (!card.words.isEmpty()) return card.label();
+        List<Loose> row = new ArrayList<>();
+        List<Loose> above = new ArrayList<>();
+        for (Loose l : look.loose) {
+            // Words that cover a good part of the screen describe a page.
+            if (l.layer != e.layer || l.box.height() > look.area.height() / 6) continue;
+            int shared = Math.min(l.box.bottom, e.box.bottom) - Math.max(l.box.top, e.box.top);
+            if (shared * 2 >= Math.min(l.box.height(), e.box.height())) row.add(l);
+            else if (l.box.bottom <= e.box.centerY() && e.box.top - l.box.bottom < look.area.height() / 8
+                    && l.box.left < e.box.right && e.box.left < l.box.right) above.add(l);
+        }
+        List<Loose> near = row.isEmpty() ? above : row;
+        near.sort(Comparator.comparingInt(l -> row.isEmpty() ? e.box.top - l.box.bottom : Math.max(l.box.left - e.box.right, e.box.left - l.box.right)));
+        return near.stream().limit(2).sorted(Comparator.comparingInt((Loose l) -> l.box.top).thenComparingInt(l -> l.box.left)).map(Loose::words).collect(Collectors.joining(", "));
+    }
+
     private static JSONObject tell(Look look, JSONObject out) throws JSONException {
         JSONArray elements = new JSONArray();
+        Set<String> once = new HashSet<>();
+        Set<String> more = new HashSet<>();
+        for (Element e : look.elements) if (!once.add(e.head())) more.add(e.head());
         for (Element e : look.elements) {
-            elements.put(new JSONObject().put("role", e.role).put("label", cut(e.label(), 90)).put("head", e.words.isEmpty() ? "" : e.words.iterator().next()).put("state", e.state)
+            boolean alike = e.head().isEmpty() || more.contains(e.head());
+            elements.put(new JSONObject().put("beside", alike ? cut(beside(look, e), 50) : "").put("role", e.role).put("label", cut(e.label(), 90)).put("head", e.head()).put("state", e.state)
                     .put("x", per(e.box.centerX(), look.area.left, look.area.width()))
                     .put("y", per(e.box.centerY(), look.area.top, look.area.height())));
         }

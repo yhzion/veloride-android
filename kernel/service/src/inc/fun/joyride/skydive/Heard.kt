@@ -169,6 +169,30 @@ private val WERE_CHANGED = listOf(
 internal fun changed(text: String, request: String, ask: (JSONArray) -> String) =
     answer(CHANGED, WERE_CHANGED.map { "$it" to it.whole }, "${Change(request, text)}", ask)
 
+private const val LEFT = """A phone assistant was at work on a request when its owner changed it. Look at the steps that were done for the old request. Did they make, add, enter or switch something that he does not want any more by what he asks for now?
+If so, name that thing in his language, in as few words as tell it apart. If it still fits, or the steps only opened, looked for or showed something, or did not get that far: NONE. Only that, nothing else."""
+
+private class Left(val old: String, val now: String, val steps: String, val thing: String = "") {
+    override fun toString() = "Old request: $old\nNow: $now\nSteps done:\n$steps"
+}
+
+/** Made up as well. */
+private val WERE_LEFT = listOf(
+    Left("우산 담아 줘", "장화 담아 줘", "open 상점 -> done\ntap \"담기\" (next to 우산, 9,000원) -> done, appeared: \"빼기 (next to 우산, 9,000원)\"", "우산"),
+    Left("우산 담아 줘", "우산하고 장화 담아 줘", "tap \"담기\" (next to 우산, 9,000원) -> done, appeared: \"빼기 (next to 우산, 9,000원)\"", "NONE"),
+    Left("영수증 찾아 줘", "편지함에서 영수증 찾아 줘", "open 파일 -> done\ntype \"찾기\" 영수증 -> done", "NONE"),
+    Left("2일에 치과 적어 줘", "3일에 치과 적어 줘", "tap \"새 일정\" -> done\ntap \"저장\" -> done, appeared: \"치과\"", "2일 치과"),
+    Left("2일에 치과 적어 줘", "3일에 치과 적어 줘", "open 달력 -> done\ntap \"새 일정\" -> done", "NONE"),
+    Left("창문 열어 줘", "커튼 열어 줘", "tap \"창문\" -> done, appeared: \"창문 [on]\"; gone: \"창문 [off]\"", "열린 창문"),
+    Left("파란색으로 바꿔 줘", "초록색으로 바꿔 줘", "tap \"파랑\" -> done, appeared: \"파랑 [selected]\"", "NONE"),
+    Left("학교로 가자", "도서관으로 가자", "tap \"학교\" -> done, appeared: \"출발\"", "NONE"),
+)
+
+/** What [steps] made for the request [old] that he does not want any more now that he asks for [now]; null if nothing. */
+internal fun leftover(old: String, now: String, steps: List<String>, ask: (JSONArray) -> String) =
+    answer(LEFT, WERE_LEFT.map { "$it" to it.thing }, "${Left(old, now, steps.joinToString("\n"))}", ask).lines().first().trim()
+        .takeIf { it.isNotEmpty() && !it.startsWith("NONE", ignoreCase = true) }
+
 /** A request and what has become of it by what its owner said since. */
 internal class Asked(val first: String) {
     @Volatile var words = first

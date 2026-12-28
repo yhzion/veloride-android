@@ -58,6 +58,7 @@ public final class Stage extends Activity {
             case "late" -> late(all);
             case "chips", "few" -> chips(all);
             case "fields" -> fields(all);
+            case "cart" -> cart(all);
             case "shop" -> shop(all);
             default -> { }
         }
@@ -209,6 +210,38 @@ public final class Stage extends Activity {
             LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             at.bottomMargin = name.equals("Short chat") ? 100 : 20;
             rows.addView(row, at);
+        }
+    }
+
+    /** Rows whose buttons all have the same name, and change it when pressed. */
+    private void cart(FrameLayout all) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(40, 160, 40, 0);
+        all.addView(rows);
+        android.widget.TextView head = new android.widget.TextView(this);
+        head.setText("장바구니 0개");
+        head.setTextSize(20);
+        rows.addView(head);
+        int[] n = {0};
+        for (String[] g : new String[][] {{"식빵", "2,900원"}, {"우유", "2,500원"}, {"두유", "3,100원"}, {"계란", "6,900원"}}) {
+            LinearLayout row = new LinearLayout(this);
+            for (String s : g) {
+                android.widget.TextView t = new android.widget.TextView(this);
+                t.setText(s);
+                t.setTextSize(18);
+                row.addView(t, new LinearLayout.LayoutParams(0, 160, 1));
+            }
+            Button b = button("담기", null);
+            b.setOnClickListener(v -> {
+                boolean in = "담기".contentEquals(b.getText());
+                if (in) count("cart " + g[0]); else synchronized (this) { counts.remove("cart " + g[0]); }
+                n[0] += in ? 1 : -1;
+                b.setText(in ? "빼기" : "담기");
+                head.setText("장바구니 " + n[0] + "개");
+            });
+            row.addView(b);
+            rows.addView(row);
         }
     }
 

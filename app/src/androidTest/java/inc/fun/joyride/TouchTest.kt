@@ -207,6 +207,15 @@ class TouchTest {
         assertEquals("card=1, filter=1", hits())
     }
 
+    @Test fun buttonsWithTheSameNameAreToldApartByTheirRow() {
+        val view = looked("cart", "담기")
+        val rows = listOf("식빵, 2,900원", "우유, 2,500원", "두유, 3,100원", "계란, 6,900원")
+        assertEquals(rows, view.list("elements").map { it.getString("beside") })
+        val after = ask("act", "look" to view.getInt("look"), "steps" to JSONArray().put(JSONObject().put("do", "tap").put("id", 2)))
+        assertEquals("done, appeared: \"빼기\"; gone: \"담기 (next to 우유, 2,500원)\"", difference(view, after))
+        assertEquals("cart 우유=1", hits())
+    }
+
     @Test fun whatIsDrawnOnTopDecidesWhereAFingerGoes() {
         val view = looked("late", "One more")
         assertTrue(names(view).indexOf("Order bar") < names(view).indexOf("One more"))

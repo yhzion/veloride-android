@@ -2,7 +2,8 @@
 
 ## 0.4.2
 
-- When you correct yourself while Joy is at work, as with "아니, 8시", he drops what you corrected instead of reading both. What you add is put beside the rest, and what he has done already isn't done twice.
+- When you correct yourself while Joy is at work, as with "아니, 8시", he drops what you corrected instead of reading both. What you add is put beside the rest, and what he has done already isn't done twice. What he has made and you no longer want, he takes back.
+- Joy tells buttons with the same name apart by what stands beside them, such as "담기" in each row of a list.
 - Joy doesn't press anything while he is still understanding what you just said.
 - Joy shakes his head when he heard something but didn't take it for a request.
 - Joy opens cards that show a price and uses filters such as "포장주문". What pays, orders or sends is still left to you, and now so is the enter key where it sends a message.

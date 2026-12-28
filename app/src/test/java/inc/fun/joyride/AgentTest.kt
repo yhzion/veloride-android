@@ -484,14 +484,21 @@ class AgentTest {
         val wish = Asked("일반으로 가 줘")
         val asked = mutableListOf<String>()
         val replies = mutableListOf("open 설정", "tap \"일반\"", "tap \"휴대전화 정보\"", "done")
+        var left = 0
         val orders = mutableListOf<String>()
         val phone = settings()
         assertNull(Agent({ order -> order.optJSONArray("steps")?.let { orders += it.toString() }; phone(order) }, { messages, _ ->
             if (messages.routing()) "TASK" else if (messages.verifying()) {
                 val prompt = messages.screenPrompt()
                 assertTrue("안드로이드 버전 17" in prompt)
-                assertFalse("1. open 설정" in prompt || "open 설정 ->" in prompt)
+                // What was done for the old request is told as that, not as evidence for the new one.
+                assertTrue("(when his request was still: 일반으로 가 줘) open 설정 -> done" in prompt)
+                assertTrue("not wanted any more: 일반 화면." in prompt)
                 "VERIFIED"
+            } else if (messages.getJSONObject(0).optString("content").startsWith("A phone assistant was at work on a request when")) {
+                assertTrue(messages.getJSONObject(messages.length() - 1).getString("content").startsWith("Old request: 일반으로 가 줘\nNow: 휴대전화 정보로 가 줘\nSteps done:\nopen 설정 -> done"))
+                left++
+                "일반 화면"
             } else {
                 asked += messages.getJSONObject(messages.length() - 1).getJSONArray("content").getJSONObject(1).getString("text")
                 if (asked.size == 2) wish.change("아니 휴대전화 정보로", "휴대전화 정보로 가 줘")
@@ -500,7 +507,8 @@ class AgentTest {
         }).run { wish.words })
         // The press that was chosen before he said it is not carried out.
         assertEquals(2, orders.size)
-        assertTrue("\nRequest: 휴대전화 정보로 가 줘\n" in asked[2])
+        assertTrue("\nRequest: 휴대전화 정보로 가 줘\n(Made for his old request and not wanted any more: 일반 화면." in asked[2])
+        assertEquals(1, left)
         // What was done already is told apart from what is done for the new request.
         assertTrue("1. (when his request was still: 일반으로 가 줘) open 설정 -> done" in asked[2])
     }
@@ -583,6 +591,21 @@ class AgentTest {
             " 여덟 시 알람 만들어 줘 "
         })
         assertEquals("여덟 시 것도", joined("여덟 시 것도", done) { "" })
+    }
+
+    @Test fun buttonsWithTheSameNameAreToldApartByWhatStandsBesideThem() {
+        fun cart(vararg rows: Pair<String, String>) = view(*rows.map { "button|${it.second}|" }.toTypedArray(), app = "장보기").also { v ->
+            rows.forEachIndexed { i, (goods, _) -> v.getJSONArray("elements").getJSONObject(i).put("beside", goods) }
+        }
+        val before = cart("식빵" to "담기", "우유" to "담기", "두유" to "담기")
+        assertTrue("button \"담기\"#2 (next to 우유) @" in describe(before))
+        val step = understand("tap \"담기\"#2", before).steps.single()
+        assertEquals("tap \"담기\"#2 (next to 우유)", step.words)
+        assertEquals("\"담기\"#2 (next to 우유)", step.button)
+        // Copied from the steps that are listed, alone and in a row.
+        assertEquals(listOf(2, 3), understand("tap \"담기\"#2 (next to 우유) \"담기\"#3 (next to 두유)", before).steps.map { it.order.getInt("id") })
+        val after = cart("식빵" to "담기", "우유" to "빼기", "두유" to "담기")
+        assertEquals("done, appeared: \"빼기 (next to 우유)\"; gone: \"담기 (next to 우유)\"", difference(before, after))
     }
 
     @Test fun aSentenceDuringTheWorkMakesOneRequest() {
