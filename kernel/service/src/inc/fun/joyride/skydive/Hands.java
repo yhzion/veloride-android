@@ -778,10 +778,11 @@ final class Hands implements AutoCloseable {
     private void still(Look on, JSONObject in) throws Exception {
         int[] at = point(on, in, "x", "y");
         int reach = dp(24);
-        if (on.motion == motionChanges || again(on, at[0], at[1])) return;
+        if (on.motion == motionChanges) return;
         Look now = read(Integer.MAX_VALUE);
         if (now.window != on.window) throw new Moved();
         spare(now, at[0], at[1]);
+        if (again(on, at[0], at[1])) return;
         Element meant = at(on, at[0], at[1]);
         Element there = at(now, at[0], at[1]);
         if (meant == null || there != null && there.node.equals(meant.node) && ticked(meant.label(), there.label(), now.at - on.at)) {
@@ -887,8 +888,10 @@ final class Hands implements AutoCloseable {
         say(e.node, again);
         if (!e.node.isVisibleToUser() || !box.intersect(on.area) || !e.state.equals(again.state)) throw new Moved();
         if (!ticked(before, again.label(), SystemClock.elapsedRealtime() - on.at)) {
-            // A compass has another name at every look, but stays where it is.
-            if (!again(on, box.centerX(), box.centerY()) || !renumbered(before, again.label())) {
+            // A compass has another name at every look, but stays where it is. Among others of its kind the figures are the name.
+            boolean only = true;
+            for (Element other : on.elements) only &= other == e || !renumbered(before, other.label());
+            if (!only || !again(on, box.centerX(), box.centerY()) || !renumbered(before, again.label())) {
                 refusedAt = new int[] {box.centerX(), box.centerY(), on.window};
                 throw new Moved();
             }

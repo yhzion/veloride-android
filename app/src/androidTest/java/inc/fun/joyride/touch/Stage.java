@@ -205,6 +205,8 @@ public final class Stage extends Activity {
     }
 
     private Button bus;
+    private Button compass;
+    private int renamed;
     private View cover;
 
     /** Changes after it was looked at, when it is told to. */
@@ -231,6 +233,9 @@ public final class Stage extends Activity {
             count("choice");
             choice.setTextColor(Color.rgb(0, 160, 70));
         });
+        compass = button("North 5", () -> count("compass"));
+        rows.addView(button("720 · 9분 후", () -> count("other bus")));
+        rows.addView(compass);
         rows.addView(choice, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 160));
         // The bar begins further left, so that Android names it first, and is drawn last.
         LinearLayout part = new LinearLayout(this);
@@ -265,7 +270,10 @@ public final class Stage extends Activity {
     @Override protected void onNewIntent(android.content.Intent now) {
         super.onNewIntent(now);
         switch (String.valueOf(now.getStringExtra("scene"))) {
-            case "rename" -> bus.setText("341 · 5분 후");
+            case "rename" -> {
+                bus.setText(renamed++ == 0 ? "341 · 5분 후" : "999 · 7분 후");
+                compass.setText("North " + renamed * 20);
+            }
             case "cover" -> cover.setVisibility(View.VISIBLE);
             default -> { }
         }

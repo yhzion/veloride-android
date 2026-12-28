@@ -146,8 +146,10 @@ class TouchTest {
         assertEquals("", right.optString("refused"))
         assertFalse("Chip 1" in names(right))
         assertTrue("Line 1" in names(right))
-        val down = scroll(right, "down")
-        assertEquals(names(right).filter { "Chip" in it }, names(down).filter { "Chip" in it })
+        SystemClock.sleep(1500) // It rolls on for a while.
+        val rest = ask("look")
+        val down = scroll(rest, "down")
+        assertEquals(names(rest).filter { "Chip" in it }, names(down).filter { "Chip" in it })
         assertFalse("Line 1" in names(down))
         var left = scroll(down, "left")
         for (i in 1..6) if (!left.has("refused")) left = scroll(left, "left")
@@ -193,10 +195,22 @@ class TouchTest {
         assertEquals("under=1", hits())
     }
 
+    @Test fun aNameThatChangesAllTheTimeIsPressedAtTheSecondTryUnlessItTellsOneFromAnother() {
+        for ((names, refused) in listOf(listOf("146 · 3분 후", "341 · 5분 후") to true, listOf("North 5", "North 20") to false)) {
+            var view = looked("late", names[0])
+            then("rename")
+            view = press(view, names[0])
+            assertTrue("nothing done" in view.optString("refused"))
+            then("rename")
+            assertEquals(refused, "nothing done" in press(view, names[1]).optString("refused"))
+        }
+        assertEquals("compass=1", hits())
+    }
+
     @Test fun aChoiceThatOnlyGetsAnotherColourIsSeen() {
         val view = looked("late", "Click only")
         val size = app.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds
-        val above = view.list("elements").first { it.getString("head") == "Click only" }.getInt("y")
+        val above = view.list("elements").first { it.getString("head") == "North 5" }.getInt("y")
         fun at(y: Int) = ask("act", "look" to ask("look").getInt("look"), "steps" to JSONArray().put(JSONObject().put("do", "tap").put("x", 500).put("y", y)))
         val choice = above + (64 + 80) * 1000 / size.height()
         // Beside it nothing happens, and Joy's own cursor is no sign.
