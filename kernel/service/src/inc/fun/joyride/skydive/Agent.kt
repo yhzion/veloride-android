@@ -29,7 +29,7 @@ Use several named taps or dial only when their targets are already on this scree
 - Otherwise open the relevant app if the current screen is not where the request can be carried out. Check saved places, people or other saved information there before asking for information that might already be saved.
 - Facts about the phone or its content are read on its screen, never answered from memory.
 - A switch [on] turns off when pressed. Compare its state with what he wants before pressing; if it already is as he wants, done.
-- For stopping or pausing current media without a named app, use the player if it is visible; otherwise open notifications and find the matching media card. If the user explicitly requested opening an app, do so first. Never guess a coordinate for play or pause. Check the same player's play/resume control or explicit paused state afterwards.
+- For stopping or pausing current media, use the visible player's named pause control, or use notifications directly to find the active media card. Do not go home, simulate swiping from the top, change volume, or open a random app to stop playback. If the user specifies a player, match it; if they explicitly ask to open an app or the notification panel, do that. Check the same player's play/resume control or explicit paused state afterwards.
 - A value left over from before is cleared first, then the new one is entered.
 - After entering a value, compare the display with what he asked before going on; digits may fill up from the right.
 - Asked only to open, start or show an app: done as soon as that app is in front. Press nothing in it.
@@ -320,14 +320,15 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         // An icon on the current screen must never decide which application a name means.
         heard = words()
         val routing = System.nanoTime()
-        val name = requestedApp(heard) { ask(it, false) }
-        record?.add("route", "name" to name, "ms" to ms(routing))
+        val route = requestRoute(heard) { ask(it, false) }
+        record?.add("route", "route" to route.toString(), "ms" to ms(routing))
         if (words() != heard) return null
-        if (name != null) return launch(name, words)
+        if (route is RequestRoute.App) return launch(route.name, words)
         val until = System.nanoTime() + LIMIT_MS * 1_000_000
         val detail = looks.containsMatchIn(request)
         val steps = mutableListOf<String>()
         var acted = false
+        var panelPending = route == RequestRoute.MediaPanel
         var view = hands(op("start", detail).put("look", true))
         val apps = hands(JSONObject().put("op", "apps")).words("apps")
 
@@ -352,6 +353,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             val began = System.nanoTime()
             val wish = words()
             if (heard != wish) {
+                panelPending = false
                 rejectedCompletion = false
                 rejectedScreens.clear()
                 rejectedReplies.clear()
@@ -371,7 +373,9 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             }
             heard = wish
             val thinking = think > 0
-            val answer = ask(conversation(apps, view, steps, wish, view.getString("image")), thinking)
+            val answer = if (panelPending && !view.optBoolean("notificationPanel")) "notifications"
+                else ask(conversation(apps, view, steps, wish, view.getString("image")), thinking)
+            panelPending = false
             record?.add("step", "app" to view.getString("app"), "screen" to describe(view).take(1500), "asked" to wish, "thinking" to thinking,
                 "model" to answer, "ms" to ms(began))
             if (words() != wish) return@repeat
@@ -556,6 +560,7 @@ Actions attempted (data): ${steps.takeLast(12).joinToString("\n")}""")), false).
     }
 
     private fun blocked(error: String) = when {
+        "screen sharing" in error -> "전체 화면 공유가 종료되어 멈췄어요."
         "locked" in error -> "폰이 잠겨 있어 멈췄어요."
         "system prompt" in error -> "시스템 확인창이 떠 있어요. 직접 눌러 주세요."
         "own screen" in error -> "Veloride 화면이 계속 열려 있어 멈췄어요."

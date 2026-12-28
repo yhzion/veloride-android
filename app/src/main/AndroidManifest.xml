@@ -3,6 +3,7 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
@@ -40,7 +41,7 @@
         <service android:name=".SignInService" android:exported="false"
             android:foregroundServiceType="shortService"/>
         <service android:name=".skydive.ListenService" android:exported="false"
-            android:foregroundServiceType="microphone"/>
+            android:foregroundServiceType="microphone|mediaProjection"/>
         <service android:name=".UpdateCheck" android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE"/>
         <receiver android:name=".InstallResult" android:exported="false"/>

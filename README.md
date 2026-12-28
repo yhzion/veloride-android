@@ -12,7 +12,7 @@ Veloride is a personal project. It is public so that its owner’s phones can up
 2. Tap **Log in with Tailscale** and approve the phone in your browser.
 3. Enter the address and an API key of your OpenCodeX server, then choose a model that can see pictures.
 4. Tap **Enable app access**, then turn on [**Veloride Controls**](docs/controls.jpg) in Android’s Accessibility settings.
-5. Tap **Start**, allow the microphone, and say what you want done. Joy greets you once he is connected. One request can follow another until you tap **Stop**.
+5. Tap **Start**, allow the microphone, and approve sharing your entire screen in Android. Say what you want done after Joy greets you. You can make more requests until you stop the session.
 
 On Samsung Galaxy, go to **Accessibility → Installed apps → Veloride Controls** and turn on the top switch.
 
@@ -20,11 +20,11 @@ To launch from Quick Settings, open the **•••** menu, choose **Add to Quic
 
 To add a home screen widget, open the **•••** menu and choose [**Add Widget to Home**](docs/widget.png). Tap Joy in the widget to start. The widget stays empty until Joy is done.
 
-While it works, Veloride sends pictures and texts of the screen to the server you entered, and OpenCodeX passes them to the provider of the model you chose. It doesn’t press buttons whose words say that they send, buy, delete or share something, and tells you which one is left to you.
+During a session Android shares the entire display with Veloride, including notifications. When working on a request, Veloride sends screen images and text to the configured server and its model provider. It leaves payment, sending, deletion, and confirmation dialogs to you.
 
-Listening ends when you tap **Stop**, lock the screen, when another app takes the microphone, or at the session limit of 60 minutes. Choose a shorter one with **••• → Session limit**. During a session, **••• → Mute microphone** closes the microphone while the request goes on.
+The session ends when you tap **Stop**, stop sharing in Android, lock the screen, when another app takes the microphone, or when the session limit expires. You can still use **Mute microphone** without stopping the share.
 
-Joy goes on with a request when other things are heard. The phone keeps its own sound out of the microphone as in a call, and the model tells what was said to Joy from announcements, other people and noise. Correct him while he works, or say “stop”. He closes advertisements and notices that are in the way.
+Veloride does not capture internal playback audio. It uses Android echo cancellation to reduce speaker sound on the microphone. If Android reports active music and echo cancellation is unavailable, Veloride holds speech recognition until playback stops. Correct Joy while he works, or say “stop”.
 
 If something isn’t where Joy looked first, he tries other places. Every request starts from the current screen, not a stored sequence of taps. Joy checks whether the requested result was achieved before finishing silently.
 
@@ -36,7 +36,7 @@ What you say goes to the computer of the server address, port 8130, and the word
 
 ### Requests from other programs
 
-A computer connected over adb can send text instead. Ordinary apps can’t: the sender needs Android’s `DUMP` permission.
+A computer connected over adb can send text during an idle, already-approved sharing session. Start sharing from Veloride first; adb cannot approve or start sharing. The sender needs Android’s `DUMP` permission.
 
 ```sh
 V="io.github.yhzion.veloride/inc.fun.joyride.skydive.RequestReceiver"
@@ -48,7 +48,7 @@ adb shell "am broadcast -n $V --ez stop true"                      # stops it
 |Result|Data|
 |---|---|
 |1|`started`, `working`, `done`, `stopped`, `said: …` with the words shown to you, or `idle`|
-|0|Not started: `busy`, `empty request` or `app control is off`|
+|0|Not started: app control is off, screen sharing has not started, the session is busy, or the request is empty.|
 
 To find out why a request went wrong, read the record: the sentences that were heard and what they were taken for, and for each step the screen, the model’s answer and what came of it. It stays on the phone, at most 2 MB, never enters Android’s log, and may hold anything that was said or shown.
 

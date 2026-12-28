@@ -27,6 +27,8 @@ object Ride {
     private var job: Job? = null
     val session = running.asStateFlow()
     val active get() = running.value
+    @get:JvmName("getSharedScreen") @Volatile internal var screen: SharedScreen? = null
+        private set
     private var sessions = 0
     /** The session that is on, and 0 when none is. What a session began is finished only while it is still this one. */
     internal var number = 0
@@ -35,7 +37,7 @@ object Ride {
     internal var voice = false
         private set
     /** The voice session still waits for the tailnet; the greeting has not given way to "Let's ride!" yet. */
-    internal var connecting = false
+    @Volatile internal var connecting = false
         private set
     /** The user closed the microphone, while the session goes on. */
     internal var muted = false
@@ -51,25 +53,16 @@ object Ride {
     private var asked: Asked? = null
     private var doneAt = 0L
 
-    /** Whether the one [request] has begun: not without app control, nor while a session lasts. */
     fun start(request: String): Boolean {
         val ax = SkydiveWindows.instance ?: return false
-        if (active || request.isBlank()) return false
-        val app = ax.applicationContext
-        number = ++sessions
-        running.value = true
-        changed(app)
+        if (!voice || connecting || screen == null || job?.isActive == true || request.isBlank()) return false
         val wish = Asked(request.trim()).also { asked = it }
-        job = scope.launch {
-            carryOut(ax, wish)
-            // Hands has been told what became of it, and closes the cursor after what it says.
-            end(cursor = false)
-        }
+        job = scope.launch { carryOut(ax, wish) }
         return true
     }
 
-    /** Whether listening has begun. The caller is on screen and has seen to the microphone permission. */
-    fun listen(): Boolean {
+    /** The visible caller has obtained Android's full-display consent. */
+    fun listen(consent: Intent): Boolean {
         val ax = SkydiveWindows.instance ?: return false
         if (active) return false
         val app = ax.applicationContext
@@ -80,23 +73,56 @@ object Ride {
         connecting = true
         running.value = true
         changed(app)
-        app.startForegroundService(Intent(app, ListenService::class.java).putExtra(ListenService.SESSION, mine))
+        try {
+            app.startForegroundService(Intent(app, ListenService::class.java)
+                .putExtra(ListenService.SESSION, mine).putExtra(ListenService.CONSENT, consent))
+        } catch (_: IllegalStateException) {
+            end(app.getString(R.string.share_failed))
+            return false
+        } catch (_: SecurityException) {
+            end(app.getString(R.string.share_failed))
+            return false
+        }
+        return true
+    }
+
+    internal fun shared(mine: Int, capture: SharedScreen) {
+        val ax = SkydiveWindows.instance
+        if (mine != number || !voice || ax == null) {
+            capture.close()
+            return
+        }
+        screen = capture
+        val app = ax.applicationContext
         Tailnet.resume(app)
         limit = scope.launch {
             delay(SessionLimit(app).timeoutMs)
             end(app.getString(R.string.pill_timeout), timedOut = true)
         }
         scope.launch {
-            withContext(Dispatchers.IO) { ax.hands.ask(JSONObject().put("op", "greet")) }
+            val greeting = withContext(Dispatchers.IO) {
+                synchronized(ax.hands) {
+                    if (screen !== capture || !capture.isOpen()) return@synchronized null
+                    ax.hands.ask(JSONObject().put("op", "greet"))
+                }
+            }
             // Stopped while the greeting was on its way: its cursor goes too, unless a newer session brought its own.
             if (mine != number) {
                 if (number == 0) ax.hands.stop()
                 return@launch
             }
+            if (greeting == null || greeting.has("error")) {
+                end(app.getString(R.string.share_failed))
+                return@launch
+            }
             try {
                 connected(ax)
                 if (mine != number) return@launch
-                withContext(Dispatchers.IO) { ax.hands.ask(JSONObject().put("op", "ready")) }
+                withContext(Dispatchers.IO) {
+                    synchronized(ax.hands) {
+                        if (screen === capture && capture.isOpen()) ax.hands.ask(JSONObject().put("op", "ready"))
+                    }
+                }
             } catch (e: ServerFailure) {
                 // Without the tailnet nothing can be heard or done.
                 if (mine == number) end(e.message)
@@ -106,7 +132,6 @@ object Ride {
             connecting = false
             MainActivity.update()
         }
-        return true
     }
 
     /** The user's mute: the microphone is really closed, and what was half heard is dropped; the session goes on. */
@@ -119,10 +144,17 @@ object Ride {
         MainActivity.update()
     }
 
+    internal fun echoUnavailable() {
+        val ax = SkydiveWindows.instance ?: return
+        if (voice && !connecting && job?.isActive != true) job = scope.launch {
+            tell(ax, "재생음을 분리할 수 없어요. 재생을 잠시 멈춘 뒤 다시 말씀해 주세요.")
+        }
+    }
+
     /** Something was heard. What is being done goes on, unless it was said to Joy and tells otherwise. */
     internal fun heard(sound: ShortArray) {
         val ax = SkydiveWindows.instance ?: return
-        if (!voice) return
+        if (!voice || connecting || screen == null) return
         val mine = number
         val earlier = latest
         val ended = SystemClock.elapsedRealtime()
@@ -264,11 +296,15 @@ object Ride {
         voice = false
         connecting = false
         muted = false
+        latest?.cancel()
         latest = null
         limit?.cancel()
         job?.cancel()
         job = null
         if (outcome == "working") outcome = "stopped"
+        val sharing = screen
+        screen = null
+        sharing?.close()
         // The end pill says why when the session ran out of time; otherwise the cursor simply goes.
         if (cursor) { if (timedOut && reason != null) ax?.hands?.over(reason) else ax?.hands?.stop() }
         running.value = false
@@ -308,7 +344,12 @@ class RequestReceiver : BroadcastReceiver() {
         if (intent.getBooleanExtra("stop", false)) Ride.end()
         else if (text != null && !Ride.start(text)) {
             resultCode = 0
-            resultData = if (SkydiveWindows.instance == null) "app control is off" else if (Ride.active) "busy" else "empty request"
+            resultData = when {
+                SkydiveWindows.instance == null -> "app control is off"
+                text.isBlank() -> "empty request"
+                Ride.screen == null -> "start full-screen sharing in Veloride first"
+                else -> "busy"
+            }
             return
         }
         resultCode = 1

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+- Starting a voice session now asks Android to share the entire screen, including the notification shade. Stopping the share also stops Joy.
+- To pause whatever is playing, Joy opens the notification shade if needed, uses the player's pause control, and checks the result.
+- If Android reports active music and echo cancellation is unavailable, Joy holds speech recognition until playback stops.
+- Requests sent by other programs now require an idle, already-approved screen-sharing session.
+
 ## 0.3.5
 
 - Joy checks the current result before finishing a task and no longer saves or replays sequences of taps.

@@ -200,36 +200,43 @@ class AgentTest {
     }
 
     @Test fun notificationsLeadToTheActivePlayerAndConfirmedPause() {
-        val foreground = view("button|Profile|", app = "Map")
-        val playing = view("button|일시정지|", app = "Notifications")
-        val paused = view("button|재생|", app = "Notifications")
-        var panel = false
-        var pausedNow = false
-        val agent = Agent({ order -> when (order.getString("op")) {
-            "apps" -> JSONObject().put("apps", JSONArray())
-            "act" -> {
-                val action = order.list("steps").single()
-                when (action.getString("do")) {
-                    "notifications" -> { panel = true; JSONObject(playing.toString()).put("did", 1) }
-                    "tap" -> {
-                        assertTrue(panel)
-                        assertEquals(1, action.getInt("id"))
-                        pausedNow = true
-                        JSONObject(paused.toString()).put("did", 1)
+        for (alreadyOpen in listOf(false, true)) {
+            val foreground = view("button|Profile|", app = "Map")
+            val playing = view("button|일시정지|", app = "Notifications").put("notificationPanel", true)
+            val paused = view("button|재생|", app = "Notifications").put("notificationPanel", true)
+            var panel = alreadyOpen
+            var pausedNow = false
+            val agent = Agent({ order -> when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "start" -> if (alreadyOpen) playing else foreground
+                "act" -> {
+                    val action = order.list("steps").single()
+                    when (action.getString("do")) {
+                        "notifications" -> {
+                            assertFalse(panel)
+                            panel = true
+                            JSONObject(playing.toString()).put("did", 1)
+                        }
+                        "tap" -> {
+                            assertTrue(panel)
+                            assertEquals(1, action.getInt("id"))
+                            pausedNow = true
+                            JSONObject(paused.toString()).put("did", 1)
+                        }
+                        else -> error("Not a media control")
                     }
-                    else -> error("Not a media control")
                 }
-            }
-            else -> foreground
-        } }, { m, _ -> when {
-            m.routing() -> "TASK"
-            m.verifying() -> if (pausedNow && "재생" in m.toString()) "VERIFIED" else "MORE"
-            pausedNow -> "done"
-            panel -> "tap \"일시정지\""
-            else -> "notifications"
-        } })
-        assertNull(agent.run("노래 꺼 줘"))
-        assertTrue(pausedNow)
+                else -> error("Unexpected phone action")
+            } }, { m, _ -> when {
+                m.routing() -> "MEDIA_PANEL"
+                m.verifying() -> if ("button \"재생\"" in m.screenPrompt()) "VERIFIED" else "MORE"
+                "button \"재생\"" in m.screenPrompt() -> "done"
+                "button \"일시정지\"" in m.screenPrompt() -> "tap \"일시정지\""
+                else -> error("The current-media route must read notifications before asking for a screen action")
+            } })
+            assertNull(agent.run("노래 꺼 줘"))
+            assertTrue(pausedNow)
+        }
     }
 
     @Test fun animatedDragsAndCoordinateCyclesAreBounded() {

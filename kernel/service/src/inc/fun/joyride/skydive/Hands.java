@@ -2,8 +2,6 @@ package inc.fun.joyride.skydive;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityService.GestureResultCallback;
-import android.accessibilityservice.AccessibilityService.ScreenshotResult;
-import android.accessibilityservice.AccessibilityService.TakeScreenshotCallback;
 import android.accessibilityservice.GestureDescription;
 import android.app.KeyguardManager;
 import android.content.ComponentName;
@@ -14,7 +12,6 @@ import android.graphics.Bitmap;
 import android.graphics.Path;
 import android.graphics.PathMeasure;
 import android.graphics.Rect;
-import android.hardware.HardwareBuffer;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -22,10 +19,7 @@ import android.os.SystemClock;
 import android.text.InputType;
 import android.util.Base64;
 import android.util.Log;
-import android.view.Display;
-import android.view.WindowInsets;
 import android.view.WindowManager;
-import android.view.WindowMetrics;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction;
@@ -38,9 +32,6 @@ import java.util.List;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executor;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -53,8 +44,6 @@ import org.json.JSONObject;
  */
 final class Hands implements AutoCloseable {
     private static final String TAG = "Veloride";
-    // The system refuses screenshots less than 333 ms apart.
-    private static final long SHOT_GAP_MS = 340;
     private static final int MAX_ELEMENTS = 120;
     private static final int THUMB_WIDTH = 54;
     private static final int THUMB_HEIGHT = 120;
@@ -75,14 +64,15 @@ final class Hands implements AutoCloseable {
 
     private final SkydiveWindows ax;
     private final Object changed = new Object();
-    private final ExecutorService shots = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private SkydiveOverlays overlays; // main thread only
     private boolean pressedOnce;
     private long lastEvent;
     private long lastMotion;
-    private long lastShot;
     private volatile int motionChanges;
+    private volatile int windowChanges;
+    private volatile long lastWindowAt;
+    private long frameAfterAction;
     private int serial;
     private Look seen;
     private int[] thumb;
@@ -124,8 +114,13 @@ final class Hands implements AutoCloseable {
         int serial;
         int window;
         int motion;
+        int windowVersion;
+        boolean systemPanel;
+        boolean notificationPanel;
         String app;
         Rect area;
+        SharedScreen capture;
+        long frameAfter;
         final List<Element> elements = new ArrayList<>();
         final Set<String> texts = new LinkedHashSet<>();
         final List<Loose> loose = new ArrayList<>();
@@ -144,6 +139,12 @@ final class Hands implements AutoCloseable {
                             | AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_TITLE)) != 0) {
                 lastMotion = lastEvent;
                 motionChanges++;
+            }
+            if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                    event.getEventType() == AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
+                        (event.getWindowChanges() & (AccessibilityEvent.WINDOWS_CHANGE_ACTIVE | AccessibilityEvent.WINDOWS_CHANGE_FOCUSED)) != 0) {
+                lastWindowAt = lastEvent;
+                windowChanges++;
             }
             changed.notifyAll();
         }
@@ -177,7 +178,6 @@ final class Hands implements AutoCloseable {
 
     @Override public void close() {
         stop();
-        shots.shutdown();
     }
 
     synchronized JSONObject ask(JSONObject in) {
@@ -204,11 +204,13 @@ final class Hands implements AutoCloseable {
                         else look(out, in);
                     }
                     case "start" -> {
+                        capture();
                         begin();
                         leave();
                         if (in.optBoolean("look", true)) look(out, in);
                     }
                     case "greet" -> {
+                        capture();
                         greet();
                         leave();
                     }
@@ -326,6 +328,7 @@ final class Hands implements AutoCloseable {
     /** Leaves this app, where a request was typed. */
     private void leave() throws Refused {
         if (!own()) return;
+        shared();
         ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
         long until = SystemClock.elapsedRealtime() + 2000;
         while (ax.getRootInActiveWindow(0) == null || own()) {
@@ -336,22 +339,20 @@ final class Hands implements AutoCloseable {
 
     private void look(JSONObject out, JSONObject in) throws Exception {
         for (int attempt = 0; ; attempt++) {
-            front();
-            int before = motionChanges;
-            CompletableFuture<Picture> picture = picture(in.optBoolean("detail") ? .5f : .3f);
-            long t = SystemClock.elapsedRealtime();
+            SharedScreen capture = shared();
             Look now = read();
-            spent("tree", t);
-            t = SystemClock.elapsedRealtime();
-            Picture shot = picture.get(3, TimeUnit.SECONDS);
-            spent("picture_after_tree", t);
+            now.capture = capture;
+            now.frameAfter = Math.max(lastWindowAt, frameAfterAction);
+            Picture shot = picture(capture, now.area, in.optBoolean("detail") ? .5f : .3f, now.frameAfter);
             AccessibilityNodeInfo live = front();
-            if (before != motionChanges || live.getWindowId() != now.window) {
+            if (live.getWindowId() != now.window || now.windowVersion != windowChanges || !area().equals(now.area)) {
                 if (attempt < 2) continue;
                 throw new Refused("screen changed while looking");
             }
             seen = now;
+            shared();
             out.put("look", now.serial).put("app", appLabel(now.app)).put("package", now.app).put("image", shot.jpeg)
+                    .put("notificationPanel", now.notificationPanel)
                     .put("repainted", thumb != null && differs(thumb, shot.thumb));
             thumb = shot.thumb;
             JSONArray elements = new JSONArray();
@@ -386,6 +387,9 @@ final class Hands implements AutoCloseable {
         now.motion = motionChanges;
         now.window = root.getWindowId();
         now.app = String.valueOf(root.getPackageName());
+        now.windowVersion = windowChanges;
+        now.systemPanel = "com.android.systemui".equals(now.app);
+        now.notificationPanel = now.systemPanel && SkydiveWindowsKt.notificationPanel(root);
         now.area = area();
         walk(root, null, now);
         return now;
@@ -395,12 +399,15 @@ final class Hands implements AutoCloseable {
 
     private static String cut(String s, int most) { return s.length() <= most ? s : s.substring(0, most) + "…"; }
 
-    /** The display below the status bar, where the progress line is drawn. */
     private Rect area() {
-        WindowMetrics all = ax.getSystemService(WindowManager.class).getMaximumWindowMetrics();
-        Rect r = new Rect(all.getBounds());
-        r.top += all.getWindowInsets().getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top;
-        return r;
+        return new Rect(ax.getSystemService(WindowManager.class).getMaximumWindowMetrics().getBounds());
+    }
+
+    private static String state(AccessibilityNodeInfo n) {
+        String state = n.isCheckable() ? n.isChecked() ? "on" : "off" : "";
+        if (n.isSelected()) state += " selected";
+        if (!n.isEnabled()) state += " disabled";
+        return state.trim();
     }
 
     private void walk(AccessibilityNodeInfo n, Element owner, Look look) {
@@ -413,9 +420,7 @@ final class Hands implements AutoCloseable {
         else if ((n.isClickable() || n.isLongClickable() || n.isCheckable() || n.isEditable() || n.getRangeInfo() != null)
                 && box.intersect(look.area) && look.elements.size() < MAX_ELEMENTS) {
             here = new Element(n, box, role(n));
-            if (n.isCheckable()) here.state = n.isChecked() ? "on" : "off";
-            if (n.isSelected()) here.state = (here.state + " selected").trim();
-            if (!n.isEnabled()) here.state = (here.state + " disabled").trim();
+            here.state = state(n);
             look.elements.add(here);
         } else if (n.isScrollable()) {
             here = null;
@@ -438,10 +443,14 @@ final class Hands implements AutoCloseable {
     private static void say(AccessibilityNodeInfo n, Element e) {
         String words = words(n);
         if (!words.isEmpty()) e.words.add(words);
+        if (n == e.node) e.state = state(n);
         for (int i = 0; i < n.getChildCount(); i++) {
             AccessibilityNodeInfo child = n.getChild(i);
             if (child != null && child.isVisibleToUser() && !child.isClickable() && !child.isLongClickable() && !child.isEditable()
-                    && child.getRangeInfo() == null && !(child.isCheckable() && child.isClickable())) say(child, e);
+                    && child.getRangeInfo() == null) {
+                if (child.isCheckable()) e.state = child.isChecked() ? "on" : "off";
+                say(child, e);
+            }
         }
     }
 
@@ -461,42 +470,39 @@ final class Hands implements AutoCloseable {
         return c.endsWith("Button") ? "button" : c.contains("Image") ? "icon" : "item";
     }
 
-    private CompletableFuture<Picture> picture(float scale) throws Exception {
-        long t = SystemClock.elapsedRealtime();
-        long gap = lastShot + SHOT_GAP_MS - t;
-        if (gap > 0) Thread.sleep(gap);
-        spent("shot_gap", t);
-        lastShot = SystemClock.elapsedRealtime();
-        Rect area = area();
-        CompletableFuture<Picture> done = new CompletableFuture<>();
-        shoot(area, scale, 0, done);
-        return done;
+    private SharedScreen capture() throws Refused {
+        SharedScreen capture = Ride.INSTANCE.getSharedScreen();
+        if (capture == null || !capture.isOpen()) throw new Refused("screen sharing ended");
+        return capture;
     }
 
-    private void shoot(Rect area, float scale, int again, CompletableFuture<Picture> done) {
-        ax.takeScreenshot(Display.DEFAULT_DISPLAY, shots, new TakeScreenshotCallback() {
-            @Override public void onSuccess(ScreenshotResult r) {
-                try (HardwareBuffer buffer = r.getHardwareBuffer()) {
-                    Bitmap full = Bitmap.wrapHardwareBuffer(buffer, r.getColorSpace()).copy(Bitmap.Config.ARGB_8888, false);
-                    Bitmap part = Bitmap.createBitmap(full, area.left, area.top, area.width(), area.height());
-                    ByteArrayOutputStream jpeg = new ByteArrayOutputStream(1 << 17);
-                    Bitmap.createScaledBitmap(part, Math.round(area.width() * scale), Math.round(area.height() * scale), true).compress(Bitmap.CompressFormat.JPEG, 75, jpeg);
-                    int[] small = new int[THUMB_WIDTH * THUMB_HEIGHT];
-                    Bitmap.createScaledBitmap(part, THUMB_WIDTH, THUMB_HEIGHT, true).getPixels(small, 0, THUMB_WIDTH, 0, 0, THUMB_WIDTH, THUMB_HEIGHT);
-                    done.complete(new Picture(Base64.encodeToString(jpeg.toByteArray(), Base64.NO_WRAP), small));
-                } catch (RuntimeException e) {
-                    done.completeExceptionally(e);
-                }
-            }
-            @Override public void onFailure(int code) {
-                if (code == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT && again < 5) {
-                    SystemClock.sleep(40);
-                    shoot(area, scale, again + 1, done);
-                } else {
-                    done.completeExceptionally(new Refused("screenshot error " + code));
-                }
-            }
-        });
+    private SharedScreen shared() throws Refused {
+        if (stopped) throw new Refused("stopped by the user");
+        return capture();
+    }
+
+    private Picture picture(SharedScreen capture, Rect area, float scale, long notBefore) throws Exception {
+        long t = SystemClock.elapsedRealtime();
+        Bitmap full = capture.picture(area.width(), area.height(), notBefore);
+        if (full == null) throw new Refused("no matching shared screen frame");
+        Bitmap scaled = full;
+        Bitmap small = full;
+        try {
+            scaled = Bitmap.createScaledBitmap(full, Math.max(1, Math.round(area.width() * scale)),
+                    Math.max(1, Math.round(area.height() * scale)), true);
+            ByteArrayOutputStream jpeg = new ByteArrayOutputStream(1 << 17);
+            scaled.compress(Bitmap.CompressFormat.JPEG, 75, jpeg);
+            int[] pixels = new int[THUMB_WIDTH * THUMB_HEIGHT];
+            small = Bitmap.createScaledBitmap(full, THUMB_WIDTH, THUMB_HEIGHT, true);
+            small.getPixels(pixels, 0, THUMB_WIDTH, 0, 0, THUMB_WIDTH, THUMB_HEIGHT);
+            if (capture != shared()) throw new Refused("screen sharing changed");
+            spent("shared_frame", t);
+            return new Picture(Base64.encodeToString(jpeg.toByteArray(), Base64.NO_WRAP), pixels);
+        } finally {
+            if (scaled != full) scaled.recycle();
+            if (small != full && small != scaled) small.recycle();
+            full.recycle();
+        }
     }
 
     // Acting
@@ -505,17 +511,24 @@ final class Hands implements AutoCloseable {
     private void act(JSONObject out, JSONObject in) throws Exception {
         Look on = seen;
         if (on == null || in.getInt("look") != on.serial) throw new Refused("not the screen that was looked at");
+        if (on.capture != shared()) throw new Refused("screen sharing changed");
         JSONArray steps = in.getJSONArray("steps");
         long t = SystemClock.elapsedRealtime();
         int did = 0;
         try {
             for (; did < steps.length(); did++) {
-                AccessibilityNodeInfo root = ax.getRootInActiveWindow(0);
-                if (root == null || root.getWindowId() != on.window) throw new Refused("screen changed; nothing done");
+                AccessibilityNodeInfo root = front();
+                if (on.capture != shared()) throw new Refused("screen sharing changed");
+                if (root.getWindowId() != on.window || !area().equals(on.area)) throw new Refused("screen changed before the step");
                 JSONObject action = steps.getJSONObject(did);
-                if ((action.has("x") || "scroll".equals(action.getString("do"))) && on.motion != motionChanges)
+                if (on.systemPanel && (action.has("x") || "enter".equals(action.getString("do")) || "type".equals(action.getString("do"))))
+                    throw new Refused("use a named control on the system panel");
+                if ((action.has("x") || "scroll".equals(action.getString("do")) && !on.systemPanel) && on.motion != motionChanges)
                     throw new Refused("screen moved since it was looked at; nothing done");
                 step(on, action);
+                long finished = SystemClock.elapsedRealtime();
+                if (!"wait".equals(action.getString("do")) && !(on.notificationPanel && "notifications".equals(action.getString("do"))))
+                    frameAfterAction = finished;
             }
         } catch (Refused e) {
             out.put("refused", e.getMessage());
@@ -529,7 +542,7 @@ final class Hands implements AutoCloseable {
     }
 
     private void step(Look on, JSONObject step) throws Exception {
-        stepAside();
+        shared();
         switch (step.getString("do")) {
             case "tap" -> tap(on, step, false);
             case "hold" -> tap(on, step, true);
@@ -550,8 +563,18 @@ final class Hands implements AutoCloseable {
             case "back" -> ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
             case "home" -> ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
             case "notifications" -> {
+                if (on.notificationPanel) return;
                 if (!ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS))
                     throw new Refused("Android could not open the notification panel");
+                long until = SystemClock.elapsedRealtime() + 1400;
+                while (SystemClock.elapsedRealtime() < until) {
+                    shared();
+                    AccessibilityNodeInfo root = ax.getRootInActiveWindow(0);
+                    if (root != null && "com.android.systemui".contentEquals(root.getPackageName()) &&
+                            SkydiveWindowsKt.notificationPanel(root)) return;
+                    SystemClock.sleep(30);
+                }
+                throw new Refused("the notification panel did not become readable");
             }
             case "open" -> open(step.getString("name"), null);
             case "wait" -> SystemClock.sleep(500);
@@ -586,9 +609,10 @@ final class Hands implements AutoCloseable {
         Rect box = new Rect();
         if (!e.node.refresh()) throw new Moved();
         e.node.getBoundsInScreen(box);
-        // The screen may still settle while the model thinks: what counts is that the element says the same as before.
+        long until = SystemClock.elapsedRealtime() + 250;
         String before = e.label();
         for (int calm = 0; calm < 2; ) {
+            if (SystemClock.elapsedRealtime() >= until) throw new Moved();
             Rect now = new Rect();
             if (!e.node.refresh()) throw new Moved();
             e.node.getBoundsInScreen(now);
@@ -598,7 +622,7 @@ final class Hands implements AutoCloseable {
         }
         Element again = new Element(e.node, box, e.role);
         say(e.node, again);
-        if (!box.intersect(on.area) || !again.label().equals(before)) throw new Moved();
+        if (!e.node.isVisibleToUser() || !box.intersect(on.area) || !again.label().equals(before) || !e.state.equals(again.state)) throw new Moved();
         e.box.set(box);
         return e;
     }
@@ -636,8 +660,11 @@ final class Hands implements AutoCloseable {
             pressedOnce = true;
         }
         point(at[0], at[1], true, 100);
+        shared();
+        if (front().getWindowId() != on.window) throw new Moved();
         int action = hold ? AccessibilityNodeInfo.ACTION_LONG_CLICK : AccessibilityNodeInfo.ACTION_CLICK;
         if (in.has("id") && (hold ? e.node.isLongClickable() : e.node.isClickable()) && e.node.performAction(action)) return;
+        if (on.systemPanel) throw new Refused("the named system control did not accept the press");
         gesture(stroke(at[0], at[1], at[0], at[1], hold ? 700 : 40));
     }
 
@@ -651,8 +678,10 @@ final class Hands implements AutoCloseable {
     private void type(Look on, JSONObject in) throws Exception {
         Element e = element(on, in);
         if (!e.node.isEditable() || e.node.isPassword() || sensitive(e.node.getInputType())) throw new Refused("not a text field for this");
+        shared();
         e.node.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
         Bundle text = new Bundle();
+        shared();
         text.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, in.getString("text"));
         if (!e.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, text)) throw new Refused("text not accepted");
     }
@@ -666,6 +695,13 @@ final class Hands implements AutoCloseable {
         Rect list = new Rect();
         AccessibilityNodeInfo root = front();
         // A list knows its end, and the frame around it may have reached its own before; a map or a game only takes the finger.
+        if (on.systemPanel) {
+            shared();
+            AccessibilityAction action = onward ? AccessibilityAction.ACTION_SCROLL_FORWARD : AccessibilityAction.ACTION_SCROLL_BACKWARD;
+            AccessibilityNodeInfo target = list(root, on.area, upright, action, list);
+            if (target == null || !target.performAction(action.getId())) throw new Refused("the system panel could not be scrolled");
+            return;
+        }
         if (list(root, on.area, upright, onward ? AccessibilityAction.ACTION_SCROLL_FORWARD : AccessibilityAction.ACTION_SCROLL_BACKWARD, list) == null) {
             if (list(root, on.area, upright, null, list) != null)
                 throw new Refused("this is the end of the list; what is sought is further " + (upright ? onward ? "up" : "down" : onward ? "left" : "right") + " or elsewhere");
@@ -731,6 +767,7 @@ final class Hands implements AutoCloseable {
         GestureDescription.Builder all = new GestureDescription.Builder();
         for (GestureDescription.StrokeDescription s : strokes) all.addStroke(s);
         CompletableFuture<Boolean> sent = new CompletableFuture<>();
+        shared();
         boolean accepted = ax.dispatchGesture(all.build(), new GestureResultCallback() {
             @Override public void onCompleted(GestureDescription g) { sent.complete(true); }
             @Override public void onCancelled(GestureDescription g) { sent.complete(false); }
@@ -766,6 +803,7 @@ final class Hands implements AutoCloseable {
             intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK);
         }
         if (stopped) throw new Refused("stopped by the user");
+        shared();
         ax.startActivity(intent);
         long until = SystemClock.elapsedRealtime() + 4000;
         while (SystemClock.elapsedRealtime() < until) {
