@@ -50,7 +50,9 @@ public final class Stage extends Activity {
                 buttons(all, false);
                 all.post(this::dialog);
             }
-            case "web" -> web(all);
+            case "web" -> web(all, false);
+            case "webhead" -> web(all, true);
+            case "late" -> late(all);
             default -> { }
         }
     }
@@ -169,13 +171,61 @@ public final class Stage extends Activity {
         dialog.show();
     }
 
-    private void web(FrameLayout all) {
+    private Button bus;
+    private View cover;
+
+    /** Changes after it was looked at, when it is told to. */
+    private void late(FrameLayout all) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(40, 160, 40, 0);
+        all.addView(rows);
+        bus = button("146 · 3분 후", () -> count("bus"));
+        rows.addView(bus);
+        rows.addView(button("Under", () -> count("under")), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 200));
+        // Does not feel a finger, only what a screen reader does.
+        Button deaf = button("Click only", () -> count("click"));
+        deaf.setOnTouchListener((v, e) -> true);
+        rows.addView(deaf);
+        // Not reported, and only its colour tells that it was chosen.
+        android.widget.TextView choice = new android.widget.TextView(this);
+        choice.setText("By distance");
+        choice.setTextSize(16);
+        choice.setGravity(Gravity.CENTER);
+        choice.setTextColor(Color.DKGRAY);
+        choice.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        choice.setOnClickListener(v -> {
+            count("choice");
+            choice.setTextColor(Color.rgb(0, 160, 70));
+        });
+        rows.addView(choice, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 160));
+        cover = button("New", () -> count("new"));
+        cover.setVisibility(View.GONE);
+        FrameLayout.LayoutParams low = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 500, Gravity.TOP);
+        low.topMargin = 160;
+        all.addView(cover, low);
+    }
+
+    @Override protected void onNewIntent(android.content.Intent now) {
+        super.onNewIntent(now);
+        switch (String.valueOf(now.getStringExtra("scene"))) {
+            case "rename" -> bus.setText("341 · 5분 후");
+            case "cover" -> cover.setVisibility(View.VISIBLE);
+            default -> { }
+        }
+    }
+
+    private void web(FrameLayout all, boolean head) {
         WebView page = new WebView(this);
         page.getSettings().setJavaScriptEnabled(true);
         page.addJavascriptInterface(new Object() {
             @JavascriptInterface public void hit(String what) { count(what); }
         }, "stage");
-        page.loadDataWithBaseURL(null, """
+        page.loadDataWithBaseURL(null, head ? """
+            <meta name=viewport content="width=device-width"><style>body{font:20px sans-serif;margin:0}</style>
+            <div role=button aria-label="Web head" onclick="stage.hit('web head')" style="position:fixed;top:60px;height:120px;width:100%;background:#abc;z-index:9">Head</div>
+            <div role=button aria-label="Web article" onclick="stage.hit('web article')" style="position:absolute;top:120px;height:100px;width:100%;background:#ddd">Article</div>
+            <div style="height:3000px"></div>""" : """
             <meta name=viewport content="width=device-width"><style>body{font:20px sans-serif;margin:60px 10px}
             div,button{display:block;padding:14px;margin:10px;background:#ddd}</style>
             <button onclick="stage.hit('web button')">Web button</button>

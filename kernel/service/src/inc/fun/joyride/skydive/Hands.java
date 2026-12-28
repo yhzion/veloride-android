@@ -36,6 +36,8 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -50,7 +52,7 @@ final class Hands implements AutoCloseable {
     private static final int MAX_ELEMENTS = 120;
     private static final int THUMB_WIDTH = 54;
     private static final int THUMB_HEIGHT = 120;
-    /** Small controls are read and pointed at far better in a large picture; more than 4096 cells of 28 by 28 a model does not take in. */
+    /** Small controls are read and pointed at far better in a large picture. Beyond 4096 cells of 28 by 28 it was no better; a server shrinks what its model does not take in. */
     private static final double MOST_PIXELS = 4096 * 28 * 28;
     /** How much smaller the picture is that tells whether something still stands where it was seen. */
     private static final int COARSE = 4;
@@ -82,9 +84,17 @@ final class Hands implements AutoCloseable {
     private long frameAfterAction;
     private int serial;
     private Look seen;
+    /** The picture that the next one is compared with, very small, and how much of it had changed by itself before a press, in thousandths. */
     private int[] thumb;
-    /** Where a point was refused last because something moved there. */
+    private int moving;
+    /** Where the cursor points, and where the last press of this step went and when. */
+    private int[] cursor;
+    private int[] pressed;
+    private long pressedAt;
+    private Around around;
+    /** Where a press was refused because something moved there, and in which window; the one before is that of the step just before. */
     private int[] refusedAt;
+    private int[] refusedBefore;
     private volatile boolean stopped = true;
     /** Counts what was said and begun since, so that the end of one message closes nothing newer. Main thread only. */
     private int told;
@@ -106,17 +116,25 @@ final class Hands implements AutoCloseable {
         final String role;
         /** Which window of the look it is in; 0 is the top. */
         final int layer;
+        /** The element around it, if any. */
+        final Element around;
         final Set<String> words = new LinkedHashSet<>();
         String state = "";
 
-        Element(AccessibilityNodeInfo node, Rect box, String role, int layer) {
+        Element(AccessibilityNodeInfo node, Rect box, String role, int layer, Element around) {
             this.node = node;
             this.box = box;
             this.role = role;
             this.layer = layer;
+            this.around = around;
         }
 
         String label() { return String.join(" · ", words); }
+
+        boolean inside(Element other) {
+            for (Element e = around; e != null; e = e.around) if (e == other) return true;
+            return false;
+        }
     }
 
     /** Words that belong to nothing that can be pressed, as far as Android tells. */
@@ -125,7 +143,11 @@ final class Hands implements AutoCloseable {
     /** The brightness of a picture, {@link #COARSE} times smaller. */
     private record Grey(byte[] luma, int width, int height) {}
 
+    /** The place around a press as it was right before it, with the cursor still at {@code from}. */
+    private record Around(Rect box, int[] pixels, Rect area, int[] at, int[] from, long when) {}
+
     private static final class Look {
+        final long at = SystemClock.elapsedRealtime();
         int serial;
         int window;
         int motion;
@@ -143,9 +165,10 @@ final class Hands implements AutoCloseable {
         final Set<String> texts = new LinkedHashSet<>();
         final List<Loose> loose = new ArrayList<>();
 
+        /** The window on top at a point; -1 if none says that it is there. */
         int layerAt(int x, int y) {
             for (int i = 0; i < layers.size(); i++) if (layers.get(i).contains(x, y)) return i;
-            return layers.size() - 1;
+            return -1;
         }
     }
 
@@ -225,10 +248,10 @@ final class Hands implements AutoCloseable {
                         act(out, in);
                         if (out.getInt("did") > 0 && own()) out.put("self", true);
                         else try { look(out); }
-                        catch (Refused e) {
+                        catch (Exception e) {
                             // What was done stays done, also when nobody saw what came of it.
                             if (out.getInt("did") == 0) throw e;
-                            out.put("unseen", e.getMessage());
+                            out.put("unseen", String.valueOf(e.getMessage()));
                         }
                     }
                     case "start" -> {
@@ -265,6 +288,7 @@ final class Hands implements AutoCloseable {
         pressedOnce = false;
         stopped = false;
         thumb = null;
+        refusedAt = null;
         CompletableFuture<Boolean> ready = new CompletableFuture<>();
         main.post(() -> {
             if (overlays == null) overlays = new SkydiveOverlays(ax, MESSAGE_MS);
@@ -308,6 +332,7 @@ final class Hands implements AutoCloseable {
     }
 
     private void point(float x, float y, boolean press, long travel) {
+        cursor = new int[] {Math.round(x), Math.round(y)};
         main.post(() -> { if (overlays != null) overlays.point(x, y, press, travel); });
     }
 
@@ -366,59 +391,131 @@ final class Hands implements AutoCloseable {
     }
 
     private void look(JSONObject out) throws Exception {
-        for (int attempt = 0; ; attempt++) {
+        // While one screen follows another, the words and the picture do not fit together for a moment.
+        for (long until = SystemClock.elapsedRealtime() + 4000; ; SystemClock.sleep(50)) {
             SharedScreen capture = shared();
-            Look now = read();
+            Look now = read(MAX_ELEMENTS);
             now.capture = capture;
             now.frameAfter = Math.max(lastWindowAt, frameAfterAction);
             Picture shot = picture(capture, now.area, now.frameAfter);
             AccessibilityNodeInfo live = front();
-            if (live.getWindowId() != now.window || now.windowVersion != windowChanges || !area().equals(now.area)) {
-                if (attempt < 2) continue;
-                throw new Refused("screen changed while looking");
+            if (shot == null || live.getWindowId() != now.window || now.windowVersion != windowChanges || !area().equals(now.area)) {
+                if (SystemClock.elapsedRealtime() < until) continue;
+                throw new Refused(shot == null ? "no matching shared screen frame" : "screen changed while looking");
             }
             now.grey = shot.grey;
             seen = now;
             shared();
             out.put("look", now.serial).put("app", appLabel(now.app)).put("package", now.app).put("image", shot.jpeg)
                     .put("notificationPanel", now.notificationPanel)
-                    .put("repainted", thumb != null && differs(thumb, shot.thumb));
+                    .put("repainted", thumb != null && changed(thumb, shot.thumb) > COVERED)
+                    .put("restless", thumb != null && moving > COVERED && changed(thumb, shot.thumb) <= moving + Math.max(100, moving / 2));
+            // A choice in a list may only get another colour.
+            if (around != null && around.area.equals(now.area) && changed(thumb, shot.thumb) <= COVERED) out.put("nearby", nearby(capture, around));
             thumb = shot.thumb;
-            JSONArray elements = new JSONArray();
-            for (Element e : now.elements) {
-                elements.put(new JSONObject().put("role", e.role).put("label", cut(e.label(), 90)).put("head", e.words.isEmpty() ? "" : e.words.iterator().next()).put("state", e.state)
-                        .put("x", per(e.box.centerX(), now.area.left, now.area.width()))
-                        .put("y", per(e.box.centerY(), now.area.top, now.area.height())));
-            }
-            JSONArray texts = new JSONArray();
-            for (String s : now.texts) texts.put(cut(s, 200));
-            out.put("elements", elements).put("texts", texts);
+            moving = 0;
+            around = null;
+            tell(now, out);
             return;
         }
     }
 
+    private static JSONObject tell(Look look, JSONObject out) throws JSONException {
+        JSONArray elements = new JSONArray();
+        for (Element e : look.elements) {
+            elements.put(new JSONObject().put("role", e.role).put("label", cut(e.label(), 90)).put("head", e.words.isEmpty() ? "" : e.words.iterator().next()).put("state", e.state)
+                    .put("x", per(e.box.centerX(), look.area.left, look.area.width()))
+                    .put("y", per(e.box.centerY(), look.area.top, look.area.height())));
+        }
+        JSONArray texts = new JSONArray();
+        for (String s : look.texts) texts.put(cut(s, 200));
+        return out.put("elements", elements).put("texts", texts);
+    }
+
     private record Picture(String jpeg, int[] thumb, Grey grey) {}
 
-    /** Whether more changed than the app's own cursor covers: a map or a camera changes no element. */
-    static boolean differs(int[] a, int[] b) {
+    private static int[] pixels(Bitmap full, Rect box, Rect area) {
+        int[] pixels = new int[box.width() * box.height()];
+        full.getPixels(pixels, 0, box.width(), box.left - area.left, box.top - area.top, box.width(), box.height());
+        return pixels;
+    }
+
+    /** Whether something looks different around a press, beside the cursor that came there and the one that was there. */
+    private boolean nearby(SharedScreen capture, Around a) {
+        // The ring that shows a press is gone after 310 ms.
+        SystemClock.sleep(Math.max(0, a.when + 330 - SystemClock.elapsedRealtime()));
+        Bitmap full = capture.picture(a.area.width(), a.area.height(), 0);
+        if (full == null) return false;
+        int[] now = pixels(full, a.box, a.area);
+        full.recycle();
+        Rect here = drawn(a.at, a.area);
+        Rect there = drawn(a.from == null ? new int[] {a.area.left + a.area.width() * 38 / 100, a.area.top + a.area.height() / 3} : a.from, a.area);
+        int changed = 0;
+        for (int i = 0; i < now.length; i++) {
+            int x = a.box.left + i % a.box.width();
+            int y = a.box.top + i / a.box.width();
+            if (now[i] != a.pixels[i] && !here.contains(x, y) && !there.contains(x, y) && far(now[i], a.pixels[i])) changed++;
+        }
+        return changed >= dp(6) * dp(6);
+    }
+
+    private static boolean far(int a, int b) {
+        for (int shift = 0; shift < 24; shift += 8) if (Math.abs((a >> shift & 255) - (b >> shift & 255)) >= 24) return true;
+        return false;
+    }
+
+    /** What the cursor covers when it points there; at the right and lower edge it is turned around. */
+    private Rect drawn(int[] at, Rect area) {
+        int left = at[0] + dp(41) > area.right ? at[0] - dp(48) : at[0] - dp(8);
+        int top = at[1] + dp(41) > area.bottom ? at[1] - dp(48) : at[1] - dp(8);
+        return new Rect(left, top, left + dp(56), top + dp(56));
+    }
+
+    /** More than the app's own cursor covers, in thousandths of the picture: a map or a camera changes no element. */
+    private static final int COVERED = 30;
+
+    /** How many thousandths of a picture look different. */
+    static int changed(int[] a, int[] b) {
         int changed = 0;
         for (int i = 0; i < a.length; i++) if (Math.abs(luma(a[i]) - luma(b[i])) >= 24) changed++;
-        return changed > a.length * 3 / 100;
+        return changed * 1000 / a.length;
     }
 
     private static int luma(int c) { return ((c >> 16 & 255) * 77 + (c >> 8 & 255) * 150 + (c & 255) * 29) >> 8; }
 
-    /** Whether something else is around this point of two pictures of {@code width}: a good part of what was there looks different. */
+    /**
+     * Whether something else is around this point of two pictures of {@code width}. Only what stands out from the
+     * background tells: most of a list is empty. Where nothing does, the row further left and right is looked at.
+     */
     static boolean moved(byte[] a, byte[] b, int width, int x, int y, int reach) {
-        int all = 0;
-        int changed = 0;
-        for (int row = Math.max(0, y - reach); row <= y + reach && (row + 1) * width <= a.length; row++)
-            for (int column = Math.max(0, x - reach); column <= Math.min(width - 1, x + reach); column++) {
-                int i = row * width + column;
-                all++;
-                if (Math.abs((a[i] & 255) - (b[i] & 255)) >= 24) changed++;
+        int top = Math.max(0, y - reach);
+        int bottom = Math.min(a.length / width - 1, y + reach);
+        for (int wide = reach; ; wide *= 2) {
+            int left = Math.max(0, x - wide);
+            int right = Math.min(width - 1, x + wide);
+            int groundA = ground(a, width, left, right, top, bottom);
+            int groundB = ground(b, width, left, right, top, bottom);
+            int drawn = 0;
+            int changed = 0;
+            for (int row = top; row <= bottom; row++) for (int i = row * width + left; i <= row * width + right; i++) {
+                int p = a[i] & 255;
+                int q = b[i] & 255;
+                boolean other = Math.abs(p - q) >= 24;
+                if (other) changed++;
+                if (other || Math.abs(p - groundA) >= 24 || Math.abs(q - groundB) >= 24) drawn++;
             }
-        return changed > all * 3 / 10;
+            if (drawn * 20 >= (2 * reach + 1) * (2 * reach + 1) || left == 0 && right == width - 1) return changed * 2 > drawn && changed >= 8;
+        }
+    }
+
+    /** The brightness in the middle of all there is in this part of a picture. */
+    private static int ground(byte[] luma, int width, int left, int right, int top, int bottom) {
+        int[] count = new int[256];
+        for (int row = top; row <= bottom; row++) for (int i = row * width + left; i <= row * width + right; i++) count[luma[i] & 255]++;
+        int half = (right - left + 1) * (bottom - top + 1) / 2;
+        int at = 0;
+        for (int sum = count[0]; sum <= half && at < 255; ) sum += count[++at];
+        return at;
     }
 
     private static Grey grey(Bitmap full) {
@@ -458,7 +555,8 @@ final class Hands implements AutoCloseable {
         return all;
     }
 
-    private Look read() throws Refused {
+    /** What is on the screen: up to {@code most} elements of each window. What another window of the app covers is left out. */
+    private Look read(int most) throws Refused {
         ax.clearCache();
         AccessibilityNodeInfo root = front();
         Look now = new Look();
@@ -470,12 +568,14 @@ final class Hands implements AutoCloseable {
         now.systemPanel = "com.android.systemui".equals(now.app);
         now.notificationPanel = now.systemPanel && SkydiveWindowsKt.notificationPanel(root);
         now.area = area();
+        Region above = new Region();
         for (AccessibilityNodeInfo layer : now.systemPanel ? List.of(root) : layers(root)) {
             Region covers = new Region();
             AccessibilityWindowInfo window = layer.getWindow();
             if (window == null) covers.set(now.area); else window.getRegionInScreen(covers);
             now.layers.add(covers);
-            walk(layer, null, now);
+            walk(layer, null, null, now, above, (int) Math.min(Integer.MAX_VALUE, (long) now.elements.size() + most));
+            above.op(covers, Region.Op.UNION);
         }
         return now;
     }
@@ -495,32 +595,36 @@ final class Hands implements AutoCloseable {
         return state.trim();
     }
 
-    private void walk(AccessibilityNodeInfo n, Element owner, Look look) {
+    private void walk(AccessibilityNodeInfo n, Element owner, Element around, Look look, Region above, int most) {
         if (!n.isVisibleToUser()) return;
         Rect box = new Rect();
         n.getBoundsInScreen(box);
         Element here = owner;
-        boolean ticks = n.isCheckable() && !n.isClickable() && owner != null;
-        if (ticks) owner.state = n.isChecked() ? "on" : "off";
-        else if ((n.isClickable() || n.isLongClickable() || n.isCheckable() || n.isEditable() || n.getRangeInfo() != null)
-                && box.intersect(look.area) && look.elements.size() < MAX_ELEMENTS) {
-            here = new Element(n, box, role(n), look.layers.size() - 1);
-            here.state = state(n);
-            look.elements.add(here);
+        boolean covered = !above.isEmpty() && !new Region(box).op(above, Region.Op.DIFFERENCE);
+        if (n.isCheckable() && !n.isClickable() && owner != null) owner.state = n.isChecked() ? "on" : "off";
+        else if (n.isClickable() || n.isLongClickable() || n.isCheckable() || n.isEditable() || n.getRangeInfo() != null) {
+            here = null;
+            // A web page also reports what is scrolled away, with no height left.
+            if (!covered && box.intersect(look.area) && !box.isEmpty() && look.elements.size() < most) {
+                here = new Element(n, box, role(n), look.layers.size() - 1, around);
+                here.state = state(n);
+                look.elements.add(here);
+                around = here;
+            }
         } else if (n.isScrollable()) {
             here = null;
         }
         String words = words(n);
         if (!words.isEmpty()) {
             if (here != null) here.words.add(words);
-            else {
+            else if (!covered) {
                 look.texts.add(words);
                 look.loose.add(new Loose(box, words, look.layers.size() - 1));
             }
         }
         for (int i = 0; i < n.getChildCount(); i++) {
             AccessibilityNodeInfo child = n.getChild(i);
-            if (child != null) walk(child, here, look);
+            if (child != null) walk(child, here, around, look, above, most);
         }
     }
 
@@ -566,10 +670,11 @@ final class Hands implements AutoCloseable {
         return capture();
     }
 
+    /** Null if none of this size has come since {@code notBefore}. */
     private Picture picture(SharedScreen capture, Rect area, long notBefore) throws Exception {
         long t = SystemClock.elapsedRealtime();
         Bitmap full = capture.picture(area.width(), area.height(), notBefore);
-        if (full == null) throw new Refused("no matching shared screen frame");
+        if (full == null) return null;
         Bitmap scaled = full;
         try {
             double scale = Math.min(1, Math.sqrt(MOST_PIXELS / ((double) area.width() * area.height())));
@@ -596,14 +701,23 @@ final class Hands implements AutoCloseable {
         JSONArray steps = in.getJSONArray("steps");
         long t = SystemClock.elapsedRealtime();
         long begun = t;
+        long finished = t;
         int did = 0;
-        // A map or a video goes on without being pressed: then a new picture is no sign that a press did anything.
+        refusedBefore = refusedAt;
+        refusedAt = null;
+        // A map, a video or a clock goes on without being pressed: what a press did is told from here on, not from the look before.
         Bitmap latest = on.capture.picture(on.area.width(), on.area.height(), 0);
-        if (latest != null) {
-            out.put("restless", thumb != null && differs(thumb, small(latest, THUMB_WIDTH, THUMB_HEIGHT)));
-            latest.recycle();
-        }
+        moving = 0;
+        around = null;
+        pressed = null;
+        int[] from = cursor;
         try {
+            if (latest != null) {
+                int[] now = small(latest, THUMB_WIDTH, THUMB_HEIGHT);
+                if (thumb != null) moving = changed(thumb, now);
+                thumb = now;
+            }
+            if (lastEvent > on.at) out.put("ready", tell(read(MAX_ELEMENTS), new JSONObject()));
             for (; did < steps.length(); did++) {
                 AccessibilityNodeInfo root = front();
                 if (on.capture != shared()) throw new Refused("screen sharing changed");
@@ -611,42 +725,62 @@ final class Hands implements AutoCloseable {
                 JSONObject action = steps.getJSONObject(did);
                 if (on.systemPanel && (action.has("x") || "enter".equals(action.getString("do")) || "type".equals(action.getString("do"))))
                     throw new Refused("use a named control on the system panel");
-                if (action.has("x") && !"zoom".equals(action.getString("do"))) still(on, action);
+                if (action.has("x") && !"zoom".equals(action.getString("do"))) still(on, action, latest);
                 begun = SystemClock.elapsedRealtime();
                 step(on, action);
-                long finished = SystemClock.elapsedRealtime();
+                finished = SystemClock.elapsedRealtime();
                 if (!"wait".equals(action.getString("do")) && !(on.notificationPanel && "notifications".equals(action.getString("do"))))
                     frameAfterAction = finished;
             }
         } catch (Refused e) {
             out.put("refused", e.getMessage());
+        } catch (TimeoutException e) {
+            // The finger is on its way, only the word of it is late: told as a failure, it would be done a second time.
+            did++;
+            frameAfterAction = finished = SystemClock.elapsedRealtime();
+        } finally {
+            if (latest != null) {
+                // Where all is moving anyway, a change says nothing.
+                Rect box = pressed == null || moving > COVERED ? new Rect()
+                        : new Rect(pressed[0] - dp(160), pressed[1] - dp(96), pressed[0] + dp(160), pressed[1] + dp(96));
+                if (!box.isEmpty() && box.intersect(on.area)) around = new Around(box, pixels(latest, box, on.area), on.area, pressed, from, pressedAt);
+                latest.recycle();
+            }
         }
         out.put("did", did);
         spent("act", t);
         if (did == 0) return;
         long since = SystemClock.elapsedRealtime();
-        settle(begun, since + 1200);
+        settle(begun, finished, since + 1200);
         spent("settle", since);
     }
 
     /**
      * Refuses a point where something else is by now, such as another row of a list that went on. Movement elsewhere, a
-     * map that turns or a clock, is no reason. Nor is it when two looks led to the same point: what is meant stays there.
+     * map that turns or a clock, is no reason. Nor is it when two looks in a row led to the same point: what is meant stays there.
      */
-    private void still(Look on, JSONObject in) throws Exception {
+    private void still(Look on, JSONObject in, Bitmap latest) throws Exception {
         int[] at = point(on, in, "x", "y");
-        int reach = Math.round(24 * ax.getResources().getDisplayMetrics().density);
-        boolean again = refusedAt != null && Math.abs(refusedAt[0] - at[0]) < reach && Math.abs(refusedAt[1] - at[1]) < reach;
-        refusedAt = null;
-        if (again || on.motion == motionChanges) return;
-        Bitmap latest = on.capture.picture(on.area.width(), on.area.height(), 0);
-        if (latest == null) return;
-        Grey now = grey(latest);
-        latest.recycle();
-        if (now.width != on.grey.width || now.height != on.grey.height
-                || !moved(on.grey.luma, now.luma, now.width, (at[0] - on.area.left) / COARSE, (at[1] - on.area.top) / COARSE, reach / COARSE)) return;
-        refusedAt = at;
+        int reach = dp(24);
+        if (on.motion == motionChanges || again(on, at[0], at[1])) return;
+        Look now = read(Integer.MAX_VALUE);
+        if (now.window != on.window) throw new Moved();
+        spare(now, at[0], at[1]);
+        Element meant = at(on, at[0], at[1]);
+        Element there = at(now, at[0], at[1]);
+        if (meant == null || there != null && there.node.equals(meant.node) && ticked(meant.label(), there.label(), now.at - on.at)) {
+            Grey grey = latest == null ? null : grey(latest);
+            if (grey != null && grey.width == on.grey.width && grey.height == on.grey.height
+                    && !moved(on.grey.luma, grey.luma, grey.width, (at[0] - on.area.left) / COARSE, (at[1] - on.area.top) / COARSE, reach / COARSE)) return;
+        }
+        refusedAt = new int[] {at[0], at[1], on.window};
         throw new Refused("what was there has moved; nothing done");
+    }
+
+    /** Whether a press here was refused in the step just before. */
+    private boolean again(Look on, int x, int y) {
+        int[] last = refusedBefore;
+        return last != null && last[2] == on.window && Math.abs(last[0] - x) < dp(24) && Math.abs(last[1] - y) < dp(24);
     }
 
     private void step(Look on, JSONObject step) throws Exception {
@@ -690,12 +824,15 @@ final class Hands implements AutoCloseable {
         }
     }
 
-    /** Returns when the screen has been quiet for a moment, has not reacted at all, or time is up. */
-    private void settle(long acted, long until) throws InterruptedException {
+    /**
+     * Returns when the screen has been quiet for a moment, has not reacted at all, or time is up. The last step took from
+     * {@code begun} to {@code finished}, and the screen may have reacted to it before its end.
+     */
+    private void settle(long begun, long finished, long until) throws InterruptedException {
         synchronized (changed) {
             while (true) {
                 long now = SystemClock.elapsedRealtime();
-                long rest = lastMotion >= acted ? lastMotion + 120 - now : acted + (lastEvent >= acted ? 200 : 400) - now;
+                long rest = (lastMotion >= begun ? lastMotion + 120 : finished + (lastEvent >= begun ? 200 : 400)) - now;
                 if (rest <= 0 || now >= until) return;
                 changed.wait(Math.min(rest, until - now));
             }
@@ -710,7 +847,7 @@ final class Hands implements AutoCloseable {
                 Math.min(on.area.bottom - 1, on.area.top + py * on.area.height() / 1000)};
     }
 
-    private static Element element(Look on, JSONObject in) throws Refused, JSONException {
+    private Element element(Look on, JSONObject in) throws Refused, JSONException {
         int id = in.getInt("id");
         if (id < 1 || id > on.elements.size()) throw new Refused("no element " + id);
         Element e = on.elements.get(id - 1);
@@ -718,7 +855,7 @@ final class Hands implements AutoCloseable {
         if (!e.node.refresh()) throw new Moved();
         e.node.getBoundsInScreen(box);
         long until = SystemClock.elapsedRealtime() + 700;
-        String before = steady(e.label());
+        String before = e.label();
         for (int calm = 0; calm < 2; ) {
             if (SystemClock.elapsedRealtime() >= until) throw new Moved();
             Rect now = new Rect();
@@ -728,38 +865,76 @@ final class Hands implements AutoCloseable {
             box.set(now);
             if (calm < 2) SystemClock.sleep(16);
         }
-        Element again = new Element(e.node, box, e.role, e.layer);
+        Element again = new Element(e.node, box, e.role, e.layer, e.around);
         say(e.node, again);
-        if (!e.node.isVisibleToUser() || !box.intersect(on.area) || !steady(again.label()).equals(before) || !e.state.equals(again.state)) throw new Moved();
+        if (!e.node.isVisibleToUser() || !box.intersect(on.area) || !e.state.equals(again.state)) throw new Moved();
+        if (!ticked(before, again.label(), SystemClock.elapsedRealtime() - on.at)) {
+            // A compass has another name at every look, but stays where it is.
+            if (!again(on, box.centerX(), box.centerY()) || !renumbered(before, again.label())) {
+                refusedAt = new int[] {box.centerX(), box.centerY(), on.window};
+                throw new Moved();
+            }
+        }
         e.box.set(box);
         return e;
     }
 
-    /** The words without what counts up or down in them: a player's time and the seconds of an advertisement make no other button. */
-    private static String steady(String label) { return label.replaceAll("\\d+", "0"); }
+    /** 1:23, 1:02:03, 5초, 35%, 3분: what goes on by itself. */
+    private static final Pattern TICKS = Pattern.compile("(\\d+(?::\\d\\d)+)|(\\d+)(?=\\s?(?:초|%|s\\b|sec))|(\\d+)(?=\\s?(?:분|m\\b|min))");
+
+    /**
+     * Whether this is still the same label {@code ms} later. A player's time or the seconds of an advertisement go on by
+     * as much as the time that passed; any other number names something else, like another bus.
+     */
+    static boolean ticked(String before, String after, long ms) {
+        if (before.equals(after)) return true;
+        if (!TICKS.matcher(before).replaceAll("0").equals(TICKS.matcher(after).replaceAll("0"))) return false;
+        long most = Math.min(5, ms / 1000) + 2;
+        Matcher a = TICKS.matcher(before);
+        Matcher b = TICKS.matcher(after);
+        while (a.find() && b.find()) if (Math.abs(count(a.group()) - count(b.group())) > (a.group(3) != null ? 1 : most)) return false;
+        return true;
+    }
+
+    /** Whether only the figures in these words are others. */
+    static boolean renumbered(String before, String after) {
+        return before.chars().anyMatch(Character::isLetter) && before.replaceAll("\\d+", "0").equals(after.replaceAll("\\d+", "0"));
+    }
+
+    private static double count(String time) {
+        double all = 0;
+        for (String part : time.split(":")) all = all * 60 + Double.parseDouble(part);
+        return all;
+    }
 
     /** The smallest element at a point of the screen, in the window that is on top there. */
     private static Element at(Look on, int x, int y) {
         int layer = on.layerAt(x, y);
         Element found = null;
         for (Element e : on.elements)
-            if (e.layer == layer && e.box.contains(x, y) && (found == null || found.box.contains(e.box))) found = e;
+            if ((layer < 0 || e.layer == layer) && e.box.contains(x, y) && (found == null || found.box.contains(e.box))) found = e;
         return found;
+    }
+
+    /** Words for the user's own finger that belong to no element but stand at this point; null if there are none. */
+    private static String kept(Look on, int x, int y) {
+        int layer = on.layerAt(x, y);
+        // Words that cover a good part of the screen describe a page, not a button.
+        for (Loose l : on.loose)
+            if ((layer < 0 || l.layer == layer) && l.box.contains(x, y) && l.box.height() < on.area.height() / 6 && OWN_HAND.matcher(l.words).find()) return l.words;
+        return null;
     }
 
     /** Refuses a point whose words say that it is for the user's own finger, also where Android reports no button. */
     private static void spare(Look on, int x, int y) throws Refused {
         Element e = at(on, x, y);
         if (e != null && OWN_HAND.matcher(e.label()).find()) throw new Refused(LEFT + cut(e.label(), 40));
-        int layer = on.layerAt(x, y);
-        // Words that cover a good part of the screen describe a page, not a button.
-        for (Loose l : on.loose)
-            if (l.layer == layer && l.box.contains(x, y) && l.box.height() < on.area.height() / 6 && OWN_HAND.matcher(l.words).find())
-                throw new Refused(LEFT + cut(l.words, 40));
+        String words = kept(on, x, y);
+        if (words != null) throw new Refused(LEFT + cut(words, 40));
     }
 
-    /** Where a finger reaches this element and nothing above it: its middle, or else the largest part that is free. Null if there is none. */
-    private int[] exposed(Look on, Element e) {
+    /** Where a finger reaches this element and nothing else: its middle, or else the largest part that is free. Null if there is none. */
+    private int[] exposed(Look now, Element e) {
         Region free = new Region(e.box);
         Region above = new Region();
         for (AccessibilityWindowInfo w : ax.getWindows()) {
@@ -767,21 +942,45 @@ final class Hands implements AutoCloseable {
             w.getRegionInScreen(above);
             free.op(above, Region.Op.DIFFERENCE);
         }
-        // What comes later is drawn later: the buttons in a row, or one that floats over it.
-        for (Element other : on.elements.subList(on.elements.indexOf(e) + 1, on.elements.size()))
-            if (other.layer == e.layer) free.op(other.box, Region.Op.DIFFERENCE);
-        if (free.contains(e.box.centerX(), e.box.centerY())) return new int[] {e.box.centerX(), e.box.centerY()};
-        Rect best = new Rect();
-        Rect part = new Rect();
-        for (RegionIterator parts = new RegionIterator(free); parts.next(part); )
-            if ((long) part.width() * part.height() > (long) best.width() * best.height()) best.set(part);
-        int least = Math.round(8 * ax.getResources().getDisplayMetrics().density);
-        return Math.min(best.width(), best.height()) < least ? null : new int[] {best.centerX(), best.centerY()};
+        boolean first = true;
+        for (Element other : now.elements) {
+            if (other == e) first = false;
+            // What comes first and is all around it is what it stands on, like a map. In all else the order proves
+            // nothing: the bar that stays on top of a web page comes before the text that it covers.
+            else if (other.layer == e.layer && !e.inside(other) && !(first && other.box.contains(e.box))) free.op(other.box, Region.Op.DIFFERENCE);
+        }
+        int[] at = {e.box.centerX(), e.box.centerY()};
+        if (!free.contains(at[0], at[1])) {
+            Rect best = new Rect();
+            Rect part = new Rect();
+            for (RegionIterator parts = new RegionIterator(free); parts.next(part); )
+                if ((long) part.width() * part.height() > (long) best.width() * best.height()) best.set(part);
+            if (Math.min(best.width(), best.height()) < dp(8)) return null;
+            at = new int[] {best.centerX(), best.centerY()};
+        }
+        return kept(now, at[0], at[1]) == null ? at : null;
     }
+
+    /** Small and right next to another one: apps report such places larger than they are, so that the middle may be the neighbour's. */
+    private boolean crowded(Look now, Element e) {
+        int least = dp(48);
+        for (Element other : now.elements) {
+            if (other == e || other.layer != e.layer || e.inside(other) || other.inside(e)) continue;
+            boolean beside = other.box.top < e.box.bottom && e.box.top < other.box.bottom
+                    && (Math.abs(other.box.left - e.box.right) <= 1 || Math.abs(e.box.left - other.box.right) <= 1);
+            boolean stacked = other.box.left < e.box.right && e.box.left < other.box.right
+                    && (Math.abs(other.box.top - e.box.bottom) <= 1 || Math.abs(e.box.top - other.box.bottom) <= 1);
+            if (beside && e.box.width() < least || stacked && e.box.height() < least) return true;
+        }
+        return false;
+    }
+
+    private int dp(int size) { return Math.round(size * ax.getResources().getDisplayMetrics().density); }
 
     /**
      * Presses like a finger. Android also takes a click for an element, but says yes to it when the app only listens for
-     * touches, as maps do, and then nothing happens. That click is left for what no finger reaches, and never comes in addition.
+     * touches, as maps do, and then nothing happens. The click is left for what no finger reaches for sure, and for the
+     * second try ({@code again}) after a touch that did nothing. It never comes in addition.
      */
     private void tap(Look on, JSONObject in, boolean hold) throws Exception {
         Element e;
@@ -789,29 +988,47 @@ final class Hands implements AutoCloseable {
         boolean touch = !on.systemPanel;
         if (in.has("id")) {
             e = element(on, in);
-            at = touch ? exposed(on, e) : null;
+            at = null;
+            if (touch) {
+                // What is on top of it at this moment counts, also what the model was not told about.
+                Look now = read(Integer.MAX_VALUE);
+                Element there = null;
+                for (Element n : now.elements) if (n.node.equals(e.node)) there = n;
+                if (now.window != on.window || there == null) throw new Moved();
+                at = exposed(now, there);
+                if (at != null && (hold ? there.node.isLongClickable() : there.node.isClickable()) && crowded(now, there) != in.optBoolean("again")) at = null;
+            }
             touch = at != null;
             if (at == null) at = new int[] {e.box.centerX(), e.box.centerY()};
         } else {
             at = point(on, in, "x", "y");
             e = at(on, at[0], at[1]);
             spare(on, at[0], at[1]);
+            // Where Android knows of no button, it is one by what the model reads on it.
+            String called = in.optString("called");
+            if (OWN_HAND.matcher(called).find()) throw new Refused(LEFT + cut(called, 40));
         }
         if (e != null && OWN_HAND.matcher(e.label()).find()) throw new Refused(LEFT + cut(e.label(), 40));
-        if (e != null && ONCE.matcher(e.label()).find()) {
-            if (pressedOnce) throw new Refused("already pressed for this request; it is under way: " + cut(e.label(), 40));
-            pressedOnce = true;
-        }
+        boolean once = e != null && ONCE.matcher(e.label()).find();
+        if (once && pressedOnce) throw new Refused("already pressed for this request; it is under way: " + cut(e.label(), 40));
         point(at[0], at[1], true, 100);
         shared();
         if (front().getWindowId() != on.window) throw new Moved();
-        if (touch) {
-            gesture(stroke(at[0], at[1], at[0], at[1], hold ? Math.max(700, ViewConfiguration.getLongPressTimeout() + 200) : 45));
-            return;
+        pressedOnce |= once;
+        pressed = at;
+        pressedAt = SystemClock.elapsedRealtime();
+        try {
+            if (touch) {
+                gesture(stroke(at[0], at[1], at[0], at[1], hold ? Math.max(700, ViewConfiguration.getLongPressTimeout() + 200) : 45));
+                return;
+            }
+            int action = hold ? AccessibilityNodeInfo.ACTION_LONG_CLICK : AccessibilityNodeInfo.ACTION_CLICK;
+            if (!e.node.isEnabled() || !(hold ? e.node.isLongClickable() : e.node.isClickable()) || !e.node.performAction(action))
+                throw new Refused(on.systemPanel ? "the named system control did not accept the press" : "something covers it, and it did not accept the press");
+        } catch (Refused none) {
+            if (once) pressedOnce = false;
+            throw none;
         }
-        int action = hold ? AccessibilityNodeInfo.ACTION_LONG_CLICK : AccessibilityNodeInfo.ACTION_CLICK;
-        if (!e.node.isEnabled() || !(hold ? e.node.isLongClickable() : e.node.isClickable()) || !e.node.performAction(action))
-            throw new Refused(on.systemPanel ? "the named system control did not accept the press" : "something covers it, and it did not accept the press");
     }
 
     private static boolean sensitive(int type) {
@@ -840,23 +1057,30 @@ final class Hands implements AutoCloseable {
         if (!upright && !onward && !way.equals("left")) throw new Refused("unknown direction");
         Rect list = new Rect();
         AccessibilityNodeInfo root = front();
-        // A sheet on top that scrolls is what he looks at, also when it is at its end.
-        if (!on.systemPanel) for (AccessibilityNodeInfo layer : layers(root))
-            if (list(layer, on.area, upright, null, new Rect()) != null) {
-                root = layer;
-                break;
-            }
         // A list knows its end, and the frame around it may have reached its own before; a map or a game only takes the finger.
+        AccessibilityAction go = onward ? AccessibilityAction.ACTION_SCROLL_FORWARD : AccessibilityAction.ACTION_SCROLL_BACKWARD;
         if (on.systemPanel) {
             shared();
-            AccessibilityAction action = onward ? AccessibilityAction.ACTION_SCROLL_FORWARD : AccessibilityAction.ACTION_SCROLL_BACKWARD;
-            AccessibilityNodeInfo target = list(root, on.area, upright, action, list);
-            if (target == null || !target.performAction(action.getId())) throw new Refused("the system panel could not be scrolled");
+            AccessibilityNodeInfo target = list(root, on.area, upright, go, list);
+            if (target == null || !target.performAction(go.getId())) throw new Refused("the system panel could not be scrolled");
             return;
         }
-        if (list(root, on.area, upright, onward ? AccessibilityAction.ACTION_SCROLL_FORWARD : AccessibilityAction.ACTION_SCROLL_BACKWARD, list) == null) {
-            if (list(root, on.area, upright, null, list) != null)
-                throw new Refused("this is the end of the list; what is sought is further " + (upright ? onward ? "up" : "down" : onward ? "left" : "right") + " or elsewhere");
+        // From the top down: a sheet that scrolls is what he looks at, and what is behind it only where a finger gets past the sheet.
+        Region above = new Region();
+        boolean found = false;
+        boolean end = false;
+        for (AccessibilityNodeInfo layer : layers(root)) {
+            list.setEmpty();
+            found = list(layer, on.area, upright, go, list) != null && !above.contains(list.centerX(), list.centerY());
+            if (found) break;
+            end |= list(layer, on.area, upright, null, new Rect()) != null;
+            AccessibilityWindowInfo window = layer.getWindow();
+            Region covers = new Region();
+            if (window != null) window.getRegionInScreen(covers);
+            above.op(covers, Region.Op.UNION);
+        }
+        if (!found) {
+            if (end) throw new Refused("this is the end of the list; what is sought is further " + (upright ? onward ? "up" : "down" : onward ? "left" : "right") + " or elsewhere");
             list.set(on.area);
         }
         int reach = (upright ? list.height() : list.width()) * 3 / 10 * (onward ? 1 : -1);

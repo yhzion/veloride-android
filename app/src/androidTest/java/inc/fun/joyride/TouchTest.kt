@@ -84,6 +84,12 @@ class TouchTest {
         SystemClock.sleep(1500)
     }
 
+    /** Something happens in the app after it was looked at. */
+    private fun then(what: String) {
+        command("am start -W -f 0x20000000 -n ${driver.context.packageName}/inc.fun.joyride.touch.Stage --es scene $what")
+        SystemClock.sleep(500)
+    }
+
     private fun ask(op: String, vararg more: Pair<String, Any>) =
         SkydiveWindows.instance!!.hands.ask(JSONObject().put("op", op).apply { more.forEach { (k, v) -> put(k, v) } })
 
@@ -92,10 +98,10 @@ class TouchTest {
 
     private fun names(view: JSONObject) = view.list("elements").map { it.getString("head") }
 
-    private fun press(view: JSONObject, name: String): JSONObject {
+    private fun press(view: JSONObject, name: String, again: Boolean = false): JSONObject {
         val id = names(view).indexOf(name) + 1
         return if (id == 0) JSONObject().put("missing", name)
-        else ask("act", "look" to view.getInt("look"), "steps" to JSONArray().put(JSONObject().put("do", "tap").put("id", id)))
+        else ask("act", "look" to view.getInt("look"), "steps" to JSONArray().put(JSONObject().put("do", "tap").put("id", id).put("again", again)))
     }
 
     private fun looked(scene: String, name: String): JSONObject {
@@ -126,6 +132,43 @@ class TouchTest {
             view = ask("look")
         }
         assertEquals("web button=1, web touch=1", hits())
+    }
+
+    @Test fun aBarThatStaysOnTopOfAWebPageIsNotPressedForWhatItCovers() {
+        assertEquals("", press(looked("webhead", "Web article"), "Web article").optString("refused"))
+        assertEquals("web article=1", hits())
+    }
+
+    @Test fun whatChangedAfterTheLookIsNotPressedForWhatWasThere() {
+        var view = looked("late", "146 · 3분 후")
+        then("rename")
+        assertTrue("nothing done" in press(view, "146 · 3분 후").optString("refused"))
+        view = ask("look")
+        then("cover")
+        // Still there, but no finger gets to it.
+        assertEquals("", press(view, "Under").optString("refused"))
+        assertEquals("under=1", hits())
+    }
+
+    @Test fun aChoiceThatOnlyGetsAnotherColourIsSeen() {
+        val view = looked("late", "Click only")
+        val size = app.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds
+        val above = view.list("elements").first { it.getString("head") == "Click only" }.getInt("y")
+        fun at(y: Int) = ask("act", "look" to ask("look").getInt("look"), "steps" to JSONArray().put(JSONObject().put("do", "tap").put("x", 500).put("y", y)))
+        val choice = above + (64 + 80) * 1000 / size.height()
+        // Beside it nothing happens, and Joy's own cursor is no sign.
+        assertFalse(at(choice + 400).optBoolean("nearby"))
+        assertTrue(at(choice).optBoolean("nearby"))
+        assertFalse(at(choice).optBoolean("nearby"))
+        assertEquals("choice=2", hits())
+    }
+
+    @Test fun theSecondTryUsesTheOtherWayToPress() {
+        val view = looked("late", "Click only")
+        assertEquals("", press(view, "Click only").optString("refused"))
+        assertEquals("", hits())
+        assertEquals("", press(ask("look"), "Click only", again = true).optString("refused"))
+        assertEquals("click=1", hits())
     }
 
     @Test fun aSheetThatNeverTakesTheFocusIsReadAndCoversWhatIsBehindIt() {

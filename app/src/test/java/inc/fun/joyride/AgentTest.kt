@@ -25,7 +25,7 @@ class AgentTest {
     }
 
     @Test fun unknownNameStopsBeforeAnythingAfterIt() {
-        assertEquals("nothing here is called \"9\"", understand("tap \"9\"", keypad).wrong)
+        assertTrue("nothing called \"9\"" in understand("tap \"9\"", keypad).wrong!!)
         val partly = understand("tap \"1\"\ntap \"9\"\ntap \"2\"", keypad)
         assertEquals(listOf(1), partly.steps.map { it.order.getInt("id") })
     }
@@ -100,8 +100,32 @@ class AgentTest {
         assertEquals("nothing visible changed", difference(keypad, keypad))
         val zoomed = JSONObject(keypad.toString()).put("repainted", true)
         assertEquals("done, the picture changed", difference(keypad, zoomed))
+        // A choice that only gets another colour is one.
+        assertEquals("done, the picture changed a little around that place", difference(keypad, JSONObject(keypad.toString()).put("nearby", true)))
         // A map that turns by itself proves nothing.
         assertTrue(difference(keypad, zoomed.put("restless", true)).startsWith("no control changed"))
+    }
+
+    @Test fun whatGoesOnByItselfIsNotTakenForTheResult() {
+        fun map(degrees: Int, vararg more: String) = view("item|나침반. 방위 ${degrees}도|", "button|관련도순|", *more)
+        // The compass turned between the look and the press, and goes on turning.
+        fun after(now: JSONObject, ready: JSONObject = map(12)) = now.put("ready", ready)
+        assertEquals("nothing visible changed", difference(map(5), after(map(19))))
+        assertEquals("done, the picture changed", difference(map(5), after(map(19).put("repainted", true))))
+        assertEquals("done, appeared: \"확인\"", difference(map(5), after(map(19, "button|확인|"))))
+        // What was there before the press did not come from it, and what turned only afterwards may have.
+        assertEquals("nothing visible changed", difference(map(5), after(map(19, "button|확인|"), map(12, "button|확인|"))))
+        assertTrue(difference(map(5), after(map(19), map(5))).startsWith("done, appeared"))
+        // A bare number can be what was entered.
+        assertEquals("done, appeared: \"78\"; gone: \"7\"", difference(view("item||", "item|3|"), after(view("item|78|"), view("item|7|"))))
+    }
+
+    @Test fun aPointIsRememberedByWhatIsThere() {
+        val step = understand("tap 652,578 \"확인\"", keypad).steps.single()
+        assertEquals("tap 652,578 \"확인\"", step.words)
+        assertEquals("확인", step.order.getString("called"))
+        assertEquals("", understand("hold 652,578", keypad).steps.single().order.getString("called"))
+        assertEquals(1, understand("tap 652,578 \"확인\"\ntap \"1\"", keypad).steps.size)
     }
 
     @Test fun aWebPageThatReportsItsPlacesAHairApartHasNotChanged() {
@@ -126,6 +150,47 @@ class AgentTest {
         assertEquals(1, presses)
         assertTrue("tap \"시작\" -> done, but the screen could not be read" in seen.last())
         assertFalse("FAILED" in seen.last())
+    }
+
+    /** Answers every press with what [act] makes of the first screen; the model gives [replies], the last one again and again. */
+    private fun pressed(vararg replies: String, act: (Int) -> JSONObject): Triple<String?, List<JSONObject>, List<String>> {
+        val orders = mutableListOf<JSONObject>()
+        val seen = mutableListOf<String>()
+        val said = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> act(orders.size).also { orders += order.getJSONArray("steps").getJSONObject(0) }
+            else -> JSONObject(stopped.toString())
+        } }, { m, _ -> when {
+            m.routing() -> "TASK"
+            m.verifying() -> "UNKNOWN"
+            "\nPressed: " in m.getJSONObject(m.length() - 1).get("content").toString() -> "MORE"
+            else -> { seen += m.screenPrompt(); replies[minOf(seen.size, replies.size) - 1] }
+        } }).run("시작해 줘")
+        return Triple(said, orders, seen)
+    }
+
+    @Test fun theSecondPressWithoutEffectGoesTheOtherWay() {
+        val (said, orders) = pressed("tap \"시작\"") { JSONObject(stopped.toString()).put("did", 1) }
+        assertEquals(listOf(false, true), orders.map { it.optBoolean("again") })
+        assertNotNull(said)
+        // What had an effect is pressed the same way again.
+        val works = pressed("tap \"시작\"") { n -> view("button|시작|", "item|$n|").put("did", 1) }.second
+        assertTrue(works.size > 2 && works.none { it.optBoolean("again") })
+    }
+
+    @Test fun pointsPressedWhileThePictureMovesByItselfAreNoProgress() {
+        val (_, orders) = pressed(*Array(40) { "tap ${it * 25},500" }) {
+            JSONObject(stopped.toString()).put("did", 1).put("repainted", true).put("restless", true)
+        }
+        assertEquals(4, orders.size)
+    }
+
+    @Test fun aRefusalIsToldAlsoWhenTheScreenCannotBeReadAfterwards() {
+        val (_, orders, seen) = pressed("tap \"시작\"\ntap \"시작\"") {
+            JSONObject().put("did", 1).put("refused", "element moved; nothing done").put("unseen", "nothing readable in front")
+        }
+        assertTrue("tap \"시작\" -> FAILED: element moved" in seen[1])
+        assertEquals(2, orders.size)
     }
 
     private val stopped = view("button|시작|")
