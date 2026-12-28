@@ -56,7 +56,7 @@ class ListenService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val mine = intent?.getIntExtra(SESSION, 0) ?: 0
         when (intent?.action) {
-            STOP -> if (mine != 0 && mine == session && mine == Ride.number) Ride.end()
+            STOP -> if (mine != 0 && mine == session && mine == Ride.number) { Ride.end(); stopSelf(startId) }
             MUTE -> if (mine == session && mine == Ride.number) silence()
             UNMUTE -> if (mine == session && mine == Ride.number && capture != null && recorder == null && !listen())
                 Ride.end(getString(R.string.ended_microphone))
@@ -66,7 +66,7 @@ class ListenService : Service() {
                     stopSelf(startId)
                     return START_NOT_STICKY
                 }
-                if (session == mine && capture != null) return START_NOT_STICKY
+                if (session == mine && capture?.isOpen() == true) return START_NOT_STICKY
                 silence()
                 capture?.close()
                 capture = null
@@ -81,6 +81,7 @@ class ListenService : Service() {
                     if (!Ride.muted && !listen()) Ride.end(getString(R.string.ended_microphone))
                     else Ride.shared(mine, screen)
                     if (mine != Ride.number) screen.close()
+                    else if (Ride.screen !== screen) { screen.close(); stopSelf(startId) }
                 } catch (_: RuntimeException) {
                     if (mine == Ride.number) Ride.end(getString(R.string.share_failed))
                     stopSelf(startId)

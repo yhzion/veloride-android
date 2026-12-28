@@ -525,10 +525,10 @@ final class Hands implements AutoCloseable {
                     throw new Refused("use a named control on the system panel");
                 if ((action.has("x") || "scroll".equals(action.getString("do")) && !on.systemPanel) && on.motion != motionChanges)
                     throw new Refused("screen moved since it was looked at; nothing done");
-                long started = SystemClock.elapsedRealtime();
                 step(on, action);
+                long finished = SystemClock.elapsedRealtime();
                 if (!"wait".equals(action.getString("do")) && !(on.notificationPanel && "notifications".equals(action.getString("do"))))
-                    frameAfterAction = started;
+                    frameAfterAction = finished;
             }
         } catch (Refused e) {
             out.put("refused", e.getMessage());
