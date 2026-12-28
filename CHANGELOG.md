@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.4
+
+- When you ask only to open an app, Joy looks it up among installed apps instead of tapping a similar icon. He asks when the name is unclear and leaves the app as you had it.
+
 ## 0.3.3
 
 - The server address and API key no longer request password manager suggestions, including those above the keyboard. You can still type or paste both values.

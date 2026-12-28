@@ -311,11 +311,42 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
     @Volatile var heard = ""
         private set
 
+    private fun launch(name: String, words: () -> String): String? {
+        val start = hands(op("start", false).put("look", false))
+        if (start.has("error")) return blocked(start.getString("error"))
+        if (name.isEmpty()) return "어떤 앱을 열까요? 앱 이름을 알려 주세요."
+        val catalog = hands(JSONObject().put("op", "launchers")).optJSONObject("launchers")
+            ?: return "설치된 앱 목록을 읽지 못했어요."
+        val began = System.nanoTime()
+        val label = launchLabel(name, catalog.keys().asSequence().toList()) { ask(it, false) }
+        val component = label?.let { catalog.optString(it) }.orEmpty()
+        record?.add("selection", "name" to name, "label" to label, "component" to component, "ms" to ms(began))
+        if (component.isEmpty()) return "‘$name’에 맞는 앱을 하나로 정하지 못했어요. 앱 이름을 정확히 알려 주세요."
+        if (words() != heard) return null
+        val opening = System.nanoTime()
+        val opened = hands(JSONObject().put("op", "launch").put("name", label).put("component", component))
+        val error = opened.optString("error")
+        val confirmed = error.isEmpty() && opened.optString("package") == component.substringBefore('/')
+        record?.add("launch", "app" to label, "package" to opened.optString("package"), "confirmed" to confirmed, "error" to error, "ms" to ms(opening))
+        return when {
+            confirmed -> null
+            "locked" in error || "system prompt" in error -> blocked(error)
+            else -> "‘$label’ 앱이 열렸는지 확인하지 못했어요."
+        }
+    }
+
     /**
      * What to tell the owner, or null when the request was simply carried out. [words] tells the request with all he
      * has added to it, also while this is running.
      */
     fun run(request: String, words: () -> String = { request }): String? {
+        // A visible icon or a previously learned tap must never decide which application a name means.
+        heard = words()
+        val routing = System.nanoTime()
+        val name = requestedApp(heard) { ask(it, false) }
+        record?.add("route", "name" to name, "ms" to ms(routing))
+        if (words() != heard) return null
+        if (name != null) return launch(name, words)
         val until = System.nanoTime() + LIMIT_MS * 1_000_000
         val detail = looks.containsMatchIn(request)
         val steps = mutableListOf<String>()
@@ -324,7 +355,6 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         var acted = false
         var replayed = emptyList<JSONObject>()
         var misfit: String? = null
-        heard = words()
         // A way is known for the plain request only.
         val plain = heard == request
         val exact = if (plain) ways.exact(request) else null

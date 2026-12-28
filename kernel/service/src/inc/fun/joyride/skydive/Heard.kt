@@ -63,7 +63,7 @@ private val WERE_ALL = listOf(
 )
 
 /** What the model answers to [case] by [rules] and [examples] of cases with their answers. */
-private fun answer(rules: String, examples: List<Pair<String, String>>, case: String, ask: (JSONArray) -> String): String {
+internal fun answer(rules: String, examples: List<Pair<String, String>>, case: String, ask: (JSONArray) -> String): String {
     val all = JSONArray().put(JSONObject().put("role", "system").put("content", rules))
     for ((example, answer) in examples) all.put(JSONObject().put("role", "user").put("content", example))
         .put(JSONObject().put("role", "assistant").put("content", answer))

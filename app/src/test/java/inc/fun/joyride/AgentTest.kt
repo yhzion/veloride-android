@@ -92,6 +92,7 @@ class AgentTest {
 
     /** Whether the model is asked if opening an app was all, which happens beside the question for the next step. */
     private fun JSONArray.opened() = getJSONObject(length() - 1).get("content").toString().startsWith("Request: ")
+    private fun JSONArray.routing() = getJSONObject(0).optString("content").startsWith("Decide what the owner wants")
 
     /** Gives [replies] one after the other, and finds that what is not on a screen is no answer. */
     private fun model(vararg replies: String, thought: MutableList<Boolean> = mutableListOf()): (JSONArray, Boolean) -> String {
@@ -99,6 +100,7 @@ class AgentTest {
         return { messages, think ->
             val asked = messages.getJSONObject(messages.length() - 1).get("content").toString()
             when {
+                messages.routing() -> "TASK"
                 messages.opened() -> "MORE"
                 !asked.startsWith("Request to a phone assistant") -> { thought += think; left.removeAt(0) }
                 "화면에 없" in asked -> "LOST"
@@ -120,7 +122,7 @@ class AgentTest {
         }, model(*replies), ways)
     }
 
-    @Test fun learnedWayRunsAgainWithoutTheModel() {
+    @Test fun learnedWayRunsAgainWithoutAskingForSteps() {
         val file = folder.newFile()
         file.delete()
         val first = mutableListOf<String>()
@@ -181,7 +183,7 @@ class AgentTest {
             "apps" -> JSONObject().put("apps", JSONArray())
             "start" -> stopped
             else -> JSONObject(stopped.toString()).put("did", 1)
-        } }, { _, _ -> "tap 5,5" }, Ways(folder.newFile(), "a")).run("해 줘")
+        } }, { m, _ -> if (m.routing()) "TASK" else "tap 5,5" }, Ways(folder.newFile(), "a")).run("해 줘")
         assertEquals("눌러 봤지만 화면이 바뀌지 않아 멈췄어요.", said)
     }
 
@@ -228,13 +230,13 @@ class AgentTest {
     @Test fun searchEndsWhenTheThingIsNowhere() {
         val ways = Ways(folder.newFile(), "a")
         assertEquals("이 화면에 없어요.", Agent(settings(), { messages, _ ->
-            if (messages.length() == 1) "LOST" else "say 이 화면에 없어요."
+            if (messages.routing()) "TASK" else if (messages.length() == 1) "LOST" else "say 이 화면에 없어요."
         }, ways).run("버전이 뭐야?"))
         assertNull(ways.exact("버전이 뭐야?"))
         // In and out of the same section is no search either.
         assertEquals("여러 곳을 찾아봤지만 못 찾았어요. 찾아본 곳: 설정, 일반", Agent(settings(), { messages, _ ->
             val screen = messages.getJSONObject(messages.length() - 1).get("content").toString().substringAfter("Elements:").substringBefore("Steps already")
-            if ("마우스" in screen) "back" else if ("일반" in screen) "tap \"일반\"" else "open 설정"
+            if (messages.routing()) "TASK" else if ("마우스" in screen) "back" else if ("일반" in screen) "tap \"일반\"" else "open 설정"
         }, ways).run("버전이 뭐야?"))
     }
 
@@ -259,7 +261,7 @@ class AgentTest {
     @Test fun anAdvertisementInTheWayDoesNotEndTheRequest() {
         val replies = mutableListOf("open 설정", "say 광고가 떠 있어요.", "tap \"휴대전화 정보\"", "done")
         val said = Agent(settings(), { messages, _ ->
-            if (messages.opened()) "MORE" else if (messages.length() == 1) "WAIT" else replies.removeAt(0)
+            if (messages.routing()) "TASK" else if (messages.opened()) "MORE" else if (messages.length() == 1) "WAIT" else replies.removeAt(0)
         }, Ways(folder.newFile(), "a")).run("휴대전화 정보로 가 줘")
         assertNull(said)
         assertTrue(replies.isEmpty())
@@ -273,7 +275,7 @@ class AgentTest {
         val orders = mutableListOf<String>()
         val phone = settings()
         assertNull(Agent({ order -> order.optJSONArray("steps")?.let { orders += it.toString() }; phone(order) }, { messages, _ ->
-            if (messages.opened()) "MORE" else {
+            if (messages.routing()) "TASK" else if (messages.opened()) "MORE" else {
                 asked += messages.getJSONObject(messages.length() - 1).getJSONArray("content").getJSONObject(1).getString("text")
                 if (asked.size == 2) wish.add("아니 휴대전화 정보로")
                 replies.removeAt(0)
@@ -290,7 +292,7 @@ class AgentTest {
         val phone = settings()
         var acts = 0
         val agent = Agent({ order -> if (order.getString("op") == "act") acts++; phone(order) },
-            { messages, _ -> if (messages.opened()) "MORE" else "open 설정".also { wish.add("응") } }, Ways(folder.newFile(), "a"))
+            { messages, _ -> if (messages.routing()) "TASK" else if (messages.opened()) "MORE" else "open 설정".also { wish.add("응") } }, Ways(folder.newFile(), "a"))
         agent.run(wish.first) { wish.words }
         assertTrue(acts > 1)
         // What was said last is known not to have counted.
@@ -302,7 +304,10 @@ class AgentTest {
         ways.learn("버전이 뭐야?", listOf(JSONObject().put("do", "open").put("name", "설정"), JSONObject().put("do", "tap").put("label", "휴대전화 정보")), emptyList(), answer = true)
         val wish = Asked("버전이 뭐야?")
         Agent(settings(), { messages, _ ->
-            if (messages.length() == 1) "LOST" else { if (wish.words == wish.first) wish.add("아니 마우스 버전"); "say 이 화면에 없어요." }
+            if (messages.routing()) "TASK" else if (messages.length() == 1) "LOST" else {
+                if (wish.words == wish.first) wish.add("아니 마우스 버전")
+                "say 이 화면에 없어요."
+            }
         }, ways).run(wish.first) { wish.words }
         assertNotNull(ways.exact("버전이 뭐야?"))
     }
@@ -314,7 +319,8 @@ class AgentTest {
             var acts = 0
             // The name was misheard, so the model would look for it inside the app.
             assertNull(Agent({ order -> if (order.getString("op") == "act") acts++; phone(order) }, { messages, _ ->
-                if (messages.opened()) "ALL" else if ("App in front: 홈" in messages.getJSONObject(messages.length() - 1).get("content").toString()) "open 설정" else "tap \"일반\""
+                if (messages.routing()) "TASK" else if (messages.opened()) "ALL"
+                else if ("App in front: 홈" in messages.getJSONObject(messages.length() - 1).get("content").toString()) "open 설정" else "tap \"일반\""
             }, ways).run("설종 실행해 줘"))
             // The second time the way is known.
             assertEquals(if (time == 1) 1 else 0, acts)
@@ -327,7 +333,7 @@ class AgentTest {
             "apps" -> JSONObject().put("apps", JSONArray())
             "act" -> view("button|창 ${pressed++}|", "button|필터|", app = "사진").put("did", 1)
             else -> view("button|필터|", app = "사진")
-        } }, { _, _ -> "tap \"필터\"" }, Ways(folder.newFile(), "a")).run("별로 실행해 줘")
+        } }, { m, _ -> if (m.routing()) "TASK" else "tap \"필터\"" }, Ways(folder.newFile(), "a")).run("별로 실행해 줘")
         assertEquals(10, pressed)
         assertNotNull(said)
     }
@@ -353,7 +359,9 @@ class AgentTest {
         } }, { messages, _ ->
             val asked = messages.getJSONObject(messages.length() - 1).get("content").toString()
             // The model would press for ever, and is asked before it does so again.
-            if ("Pressed: " in asked) if ("Pressed: 2 times" in asked) "ALL" else "MORE" else "tap \"크게\""
+            if (messages.routing()) "TASK" else if ("Pressed: " in asked) {
+                if ("Pressed: 2 times" in asked) "ALL" else "MORE"
+            } else "tap \"크게\""
         }, Ways(folder.newFile(), "a")).run("두 칸 올려 줘")
         assertNull(said)
         assertEquals(7, level)
@@ -390,7 +398,7 @@ class AgentTest {
             "apps" -> JSONObject().put("apps", JSONArray(listOf("Veloride")))
             "act" -> JSONObject().put("did", 1).put("self", true).also { acts++ }
             else -> view("item|Veloride|", app = "홈")
-        } }, { _, _ -> "open Veloride" }, Ways(folder.newFile(), "a")).run("벨로라이드 열어 줘"))
+        } }, { m, _ -> if (m.routing()) "TASK" else "open Veloride" }, Ways(folder.newFile(), "a")).run("벨로라이드 열어 줘"))
         assertEquals(1, acts)
     }
 
@@ -431,7 +439,7 @@ class AgentTest {
             Triple("tap \"최근 통화\"", "left to the user's own hand: 최근 통화", "남은 버튼은 직접 눌러 주세요."),
             Triple("tap \"없는 버튼\"", "", "어떻게 해야 할지 찾지 못해 멈췄어요."))) {
             var asked = 0
-            assertEquals(end, Agent(calls(refused), { _, _ -> asked++; reply }, Ways(folder.newFile(), "a")).run("해 줘"))
+            assertEquals(end, Agent(calls(refused), { m, _ -> if (m.routing()) "TASK" else reply.also { asked++ } }, Ways(folder.newFile(), "a")).run("해 줘"))
             assertEquals(reply, 4, asked)
         }
     }
