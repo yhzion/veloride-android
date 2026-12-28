@@ -5,8 +5,8 @@
 - Joy presses like a finger. Buttons that only listen for touches, as in maps, now react to him.
 - Joy reads what is in a sheet, a menu or a pop-up on top of an app. He also hits buttons far more often that an app does not report to Android, because the model gets a larger picture.
 - Something that moves elsewhere on the screen, such as a map that turns, no longer keeps Joy from pressing. When the whole picture was moving already, that it moves is no longer taken for a sign that a press worked.
-- Right before he presses, Joy checks that what he means is still there and that nothing lies on top of it. When a press did nothing, he tries the other way that Android has.
-- Joy tells what a press did from what goes on by itself, such as a compass or a clock, and remembers what was at a point that he pressed. He leaves a button that says "pay" or "send" to you also when only the picture shows it.
+- Right before he presses a button by its name, Joy checks that it is still there and that nothing lies on top of it. When a press did nothing, he tries the other way that Android has.
+- Joy tells what a press did from what goes on by itself, such as a compass or a clock, and remembers what was at a point that he pressed. What he reads as "pay" or "send" he leaves to you, also when only the picture shows it.
 - If the screen can't be read right after a press, Joy looks again instead of taking it for a failure and pressing twice.
 - Joy takes up to three minutes for a request instead of one and a half, because looking at larger pictures takes longer.
 - Sums of money may have spaces in them, such as 1만 2천 3백 원 or 3 만 원. When you name two sums, such as 1만 2만 원, Joy no longer adds them up.

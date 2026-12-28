@@ -110,6 +110,9 @@ final class Hands implements AutoCloseable {
         Moved() { super("element moved; nothing done"); }
     }
 
+    /** The place of a node in its window: the one around it, and its turn when that one is drawn, or 0 if Android does not tell. */
+    private record Spot(Spot parent, int depth, int turn) {}
+
     private static final class Element {
         final AccessibilityNodeInfo node;
         final Rect box;
@@ -118,15 +121,17 @@ final class Hands implements AutoCloseable {
         final int layer;
         /** The element around it, if any. */
         final Element around;
+        final Spot spot;
         final Set<String> words = new LinkedHashSet<>();
         String state = "";
 
-        Element(AccessibilityNodeInfo node, Rect box, String role, int layer, Element around) {
+        Element(AccessibilityNodeInfo node, Rect box, String role, int layer, Element around, Spot spot) {
             this.node = node;
             this.box = box;
             this.role = role;
             this.layer = layer;
             this.around = around;
+            this.spot = spot;
         }
 
         String label() { return String.join(" · ", words); }
@@ -287,8 +292,7 @@ final class Hands implements AutoCloseable {
     private void begin() {
         pressedOnce = false;
         stopped = false;
-        thumb = null;
-        refusedAt = null;
+        forget();
         CompletableFuture<Boolean> ready = new CompletableFuture<>();
         main.post(() -> {
             if (overlays == null) overlays = new SkydiveOverlays(ax, MESSAGE_MS);
@@ -299,11 +303,19 @@ final class Hands implements AutoCloseable {
         if (ready.join()) SystemClock.sleep(50);
     }
 
+    /** What an earlier request saw and did is compared with nothing of the next one. */
+    private void forget() {
+        thumb = null;
+        moving = 0;
+        around = null;
+        refusedAt = null;
+    }
+
     /** A voice session opens: Joyride's cursor comes up with "Connecting..." and waits for a "ready" op. */
     private void greet() {
         pressedOnce = false;
         stopped = false;
-        thumb = null;
+        forget();
         CompletableFuture<Void> shown = new CompletableFuture<>();
         main.post(() -> {
             told++;
@@ -411,7 +423,7 @@ final class Hands implements AutoCloseable {
                     .put("repainted", thumb != null && changed(thumb, shot.thumb) > COVERED)
                     .put("restless", thumb != null && moving > COVERED && changed(thumb, shot.thumb) <= moving + Math.max(100, moving / 2));
             // A choice in a list may only get another colour.
-            if (around != null && around.area.equals(now.area) && changed(thumb, shot.thumb) <= COVERED) out.put("nearby", nearby(capture, around));
+            if (thumb != null && around != null && around.area.equals(now.area) && changed(thumb, shot.thumb) <= COVERED) out.put("nearby", nearby(capture, around));
             thumb = shot.thumb;
             moving = 0;
             around = null;
@@ -449,7 +461,8 @@ final class Hands implements AutoCloseable {
         int[] now = pixels(full, a.box, a.area);
         full.recycle();
         Rect here = drawn(a.at, a.area);
-        Rect there = drawn(a.from == null ? new int[] {a.area.left + a.area.width() * 38 / 100, a.area.top + a.area.height() / 3} : a.from, a.area);
+        // Before its first way the cursor stands where SkydivePointer.parking() puts it.
+        Rect there = drawn(a.from == null ? new int[] {a.area.left + a.area.width() * 38 / 100 - dp(18), a.area.top + a.area.height() / 3 - dp(13)} : a.from, a.area);
         int changed = 0;
         for (int i = 0; i < now.length; i++) {
             int x = a.box.left + i % a.box.width();
@@ -574,7 +587,7 @@ final class Hands implements AutoCloseable {
             AccessibilityWindowInfo window = layer.getWindow();
             if (window == null) covers.set(now.area); else window.getRegionInScreen(covers);
             now.layers.add(covers);
-            walk(layer, null, null, now, above, (int) Math.min(Integer.MAX_VALUE, (long) now.elements.size() + most));
+            walk(layer, null, null, null, now, above, (int) Math.min(Integer.MAX_VALUE, (long) now.elements.size() + most));
             above.op(covers, Region.Op.UNION);
         }
         return now;
@@ -595,8 +608,9 @@ final class Hands implements AutoCloseable {
         return state.trim();
     }
 
-    private void walk(AccessibilityNodeInfo n, Element owner, Element around, Look look, Region above, int most) {
+    private void walk(AccessibilityNodeInfo n, Element owner, Element around, Spot parent, Look look, Region above, int most) {
         if (!n.isVisibleToUser()) return;
+        Spot spot = new Spot(parent, parent == null ? 0 : parent.depth + 1, n.getDrawingOrder());
         Rect box = new Rect();
         n.getBoundsInScreen(box);
         Element here = owner;
@@ -606,7 +620,7 @@ final class Hands implements AutoCloseable {
             here = null;
             // A web page also reports what is scrolled away, with no height left.
             if (!covered && box.intersect(look.area) && !box.isEmpty() && look.elements.size() < most) {
-                here = new Element(n, box, role(n), look.layers.size() - 1, around);
+                here = new Element(n, box, role(n), look.layers.size() - 1, around, spot);
                 here.state = state(n);
                 look.elements.add(here);
                 around = here;
@@ -624,7 +638,7 @@ final class Hands implements AutoCloseable {
         }
         for (int i = 0; i < n.getChildCount(); i++) {
             AccessibilityNodeInfo child = n.getChild(i);
-            if (child != null) walk(child, here, around, look, above, most);
+            if (child != null) walk(child, here, around, spot, look, above, most);
         }
     }
 
@@ -725,7 +739,7 @@ final class Hands implements AutoCloseable {
                 JSONObject action = steps.getJSONObject(did);
                 if (on.systemPanel && (action.has("x") || "enter".equals(action.getString("do")) || "type".equals(action.getString("do"))))
                     throw new Refused("use a named control on the system panel");
-                if (action.has("x") && !"zoom".equals(action.getString("do"))) still(on, action, latest);
+                if (action.has("x") && !"zoom".equals(action.getString("do"))) still(on, action);
                 begun = SystemClock.elapsedRealtime();
                 step(on, action);
                 finished = SystemClock.elapsedRealtime();
@@ -740,8 +754,8 @@ final class Hands implements AutoCloseable {
             frameAfterAction = finished = SystemClock.elapsedRealtime();
         } finally {
             if (latest != null) {
-                // Where all is moving anyway, a change says nothing.
-                Rect box = pressed == null || moving > COVERED ? new Rect()
+                // Where all is moving anyway, a change says nothing; nor does it say which of several steps it came from.
+                Rect box = pressed == null || steps.length() > 1 || moving > COVERED ? new Rect()
                         : new Rect(pressed[0] - dp(160), pressed[1] - dp(96), pressed[0] + dp(160), pressed[1] + dp(96));
                 if (!box.isEmpty() && box.intersect(on.area)) around = new Around(box, pixels(latest, box, on.area), on.area, pressed, from, pressedAt);
                 latest.recycle();
@@ -759,7 +773,7 @@ final class Hands implements AutoCloseable {
      * Refuses a point where something else is by now, such as another row of a list that went on. Movement elsewhere, a
      * map that turns or a clock, is no reason. Nor is it when two looks in a row led to the same point: what is meant stays there.
      */
-    private void still(Look on, JSONObject in, Bitmap latest) throws Exception {
+    private void still(Look on, JSONObject in) throws Exception {
         int[] at = point(on, in, "x", "y");
         int reach = dp(24);
         if (on.motion == motionChanges || again(on, at[0], at[1])) return;
@@ -769,7 +783,9 @@ final class Hands implements AutoCloseable {
         Element meant = at(on, at[0], at[1]);
         Element there = at(now, at[0], at[1]);
         if (meant == null || there != null && there.node.equals(meant.node) && ticked(meant.label(), there.label(), now.at - on.at)) {
+            Bitmap latest = on.capture.picture(on.area.width(), on.area.height(), 0);
             Grey grey = latest == null ? null : grey(latest);
+            if (latest != null) latest.recycle();
             if (grey != null && grey.width == on.grey.width && grey.height == on.grey.height
                     && !moved(on.grey.luma, grey.luma, grey.width, (at[0] - on.area.left) / COARSE, (at[1] - on.area.top) / COARSE, reach / COARSE)) return;
         }
@@ -865,7 +881,7 @@ final class Hands implements AutoCloseable {
             box.set(now);
             if (calm < 2) SystemClock.sleep(16);
         }
-        Element again = new Element(e.node, box, e.role, e.layer, e.around);
+        Element again = new Element(e.node, box, e.role, e.layer, e.around, e.spot);
         say(e.node, again);
         if (!e.node.isVisibleToUser() || !box.intersect(on.area) || !e.state.equals(again.state)) throw new Moved();
         if (!ticked(before, again.label(), SystemClock.elapsedRealtime() - on.at)) {
@@ -942,30 +958,56 @@ final class Hands implements AutoCloseable {
             w.getRegionInScreen(above);
             free.op(above, Region.Op.DIFFERENCE);
         }
-        boolean first = true;
         for (Element other : now.elements) {
-            if (other == e) first = false;
-            // What comes first and is all around it is what it stands on, like a map. In all else the order proves
-            // nothing: the bar that stays on top of a web page comes before the text that it covers.
-            else if (other.layer == e.layer && !e.inside(other) && !(first && other.box.contains(e.box))) free.op(other.box, Region.Op.DIFFERENCE);
+            if (other == e || other.layer != e.layer || e.inside(other) || !other.inside(e) && over(e, other) > 0) continue;
+            // It may stand on this one, like a button on a map, or lie under it: see unsure().
+            if (behind(now, other, e) && !OWN_HAND.matcher(other.label()).find()) continue;
+            free.op(other.box, Region.Op.DIFFERENCE);
         }
         int[] at = {e.box.centerX(), e.box.centerY()};
         if (!free.contains(at[0], at[1])) {
-            Rect best = new Rect();
-            Rect part = new Rect();
-            for (RegionIterator parts = new RegionIterator(free); parts.next(part); )
-                if ((long) part.width() * part.height() > (long) best.width() * best.height()) best.set(part);
+            Rect best = largest(free);
             if (Math.min(best.width(), best.height()) < dp(8)) return null;
             at = new int[] {best.centerX(), best.centerY()};
         }
         return kept(now, at[0], at[1]) == null ? at : null;
     }
 
-    /** Small and right next to another one: apps report such places larger than they are, so that the middle may be the neighbour's. */
-    private boolean crowded(Look now, Element e) {
+    private static Rect largest(Region region) {
+        Rect best = new Rect();
+        Rect part = new Rect();
+        for (RegionIterator parts = new RegionIterator(region); parts.next(part); )
+            if ((long) part.width() * part.height() > (long) best.width() * best.height()) best.set(part);
+        return best;
+    }
+
+    /** More than 0 if {@code a} is drawn over {@code b}, less if under it, 0 if Android does not tell, as for a web page. */
+    private static int over(Element a, Element b) {
+        Spot p = a.spot;
+        Spot q = b.spot;
+        while (p.depth > q.depth) p = p.parent;
+        while (q.depth > p.depth) q = q.parent;
+        while (p.parent != q.parent) {
+            p = p.parent;
+            q = q.parent;
+        }
+        return p.turn == 0 || q.turn == 0 ? 0 : p.turn - q.turn;
+    }
+
+    /** Whether {@code other} is all around {@code e} and comes before it, which proves nothing where Android does not tell what is on top. */
+    private static boolean behind(Look now, Element other, Element e) {
+        return over(e, other) == 0 && other.box.contains(e.box) && now.elements.indexOf(other) < now.elements.indexOf(e);
+    }
+
+    /**
+     * Whether a finger might press something else there. Something lies around it that may also lie over it; or it is small
+     * and right next to another one, since apps report such places larger than they are, so that its middle may be the neighbour's.
+     */
+    private boolean unsure(Look now, Element e) {
         int least = dp(48);
         for (Element other : now.elements) {
             if (other == e || other.layer != e.layer || e.inside(other) || other.inside(e)) continue;
+            if (behind(now, other, e)) return true;
             boolean beside = other.box.top < e.box.bottom && e.box.top < other.box.bottom
                     && (Math.abs(other.box.left - e.box.right) <= 1 || Math.abs(e.box.left - other.box.right) <= 1);
             boolean stacked = other.box.left < e.box.right && e.box.left < other.box.right
@@ -996,21 +1038,22 @@ final class Hands implements AutoCloseable {
                 for (Element n : now.elements) if (n.node.equals(e.node)) there = n;
                 if (now.window != on.window || there == null) throw new Moved();
                 at = exposed(now, there);
-                if (at != null && (hold ? there.node.isLongClickable() : there.node.isClickable()) && crowded(now, there) != in.optBoolean("again")) at = null;
+                if (at != null && (hold ? there.node.isLongClickable() : there.node.isClickable()) && unsure(now, there) != in.optBoolean("again")) at = null;
             }
             touch = at != null;
             if (at == null) at = new int[] {e.box.centerX(), e.box.centerY()};
         } else {
             at = point(on, in, "x", "y");
-            e = at(on, at[0], at[1]);
             spare(on, at[0], at[1]);
+            e = at(on, at[0], at[1]);
             // Where Android knows of no button, it is one by what the model reads on it.
             String called = in.optString("called");
             if (OWN_HAND.matcher(called).find()) throw new Refused(LEFT + cut(called, 40));
         }
         if (e != null && OWN_HAND.matcher(e.label()).find()) throw new Refused(LEFT + cut(e.label(), 40));
-        boolean once = e != null && ONCE.matcher(e.label()).find();
-        if (once && pressedOnce) throw new Refused("already pressed for this request; it is under way: " + cut(e.label(), 40));
+        String name = e != null ? e.label() : in.optString("called");
+        boolean once = ONCE.matcher(name).find();
+        if (once && pressedOnce) throw new Refused("already pressed for this request; it is under way: " + cut(name, 40));
         point(at[0], at[1], true, 100);
         shared();
         if (front().getWindowId() != on.window) throw new Moved();
@@ -1023,8 +1066,11 @@ final class Hands implements AutoCloseable {
                 return;
             }
             int action = hold ? AccessibilityNodeInfo.ACTION_LONG_CLICK : AccessibilityNodeInfo.ACTION_CLICK;
-            if (!e.node.isEnabled() || !(hold ? e.node.isLongClickable() : e.node.isClickable()) || !e.node.performAction(action))
-                throw new Refused(on.systemPanel ? "the named system control did not accept the press" : "something covers it, and it did not accept the press");
+            if (!e.node.isEnabled() || !(hold ? e.node.isLongClickable() : e.node.isClickable()) || !e.node.performAction(action)) {
+                // Android stops waiting for the app after 5 s, but the app still gets the click.
+                if (SystemClock.elapsedRealtime() - pressedAt > 4000) throw new TimeoutException("no answer to the click");
+                throw new Refused(on.systemPanel ? "the named system control did not accept the press" : "it did not accept the press");
+            }
         } catch (Refused none) {
             if (once) pressedOnce = false;
             throw none;
@@ -1071,9 +1117,16 @@ final class Hands implements AutoCloseable {
         boolean end = false;
         for (AccessibilityNodeInfo layer : layers(root)) {
             list.setEmpty();
-            found = list(layer, on.area, upright, go, list) != null && !above.contains(list.centerX(), list.centerY());
-            if (found) break;
-            end |= list(layer, on.area, upright, null, new Rect()) != null;
+            boolean more = list(layer, on.area, upright, go, list) != null;
+            Region free = new Region(list);
+            free.op(above, Region.Op.DIFFERENCE);
+            Rect part = largest(free);
+            found = more && Math.min(part.width(), part.height()) >= dp(96);
+            if (found) {
+                list.set(part);
+                break;
+            }
+            end |= !more && list(layer, on.area, upright, null, new Rect()) != null;
             AccessibilityWindowInfo window = layer.getWindow();
             Region covers = new Region();
             if (window != null) window.getRegionInScreen(covers);

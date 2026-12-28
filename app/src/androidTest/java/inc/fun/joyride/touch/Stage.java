@@ -199,11 +199,34 @@ public final class Stage extends Activity {
             choice.setTextColor(Color.rgb(0, 160, 70));
         });
         rows.addView(choice, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 160));
+        // The bar begins further left, so that Android names it first, and is drawn last.
+        LinearLayout part = new LinearLayout(this);
+        part.setPadding(60, 0, 0, 0);
+        part.addView(button("One more", () -> count("more")), new LinearLayout.LayoutParams(300, 100));
+        FrameLayout.LayoutParams low = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 160, Gravity.BOTTOM);
+        low.bottomMargin = 300;
+        FrameLayout.LayoutParams lower = new FrameLayout.LayoutParams(500, 100, Gravity.BOTTOM);
+        lower.leftMargin = 40;
+        lower.bottomMargin = 330;
+        all.addView(part, lower);
+        all.addView(button("Order bar", () -> count("bar")), low);
+        // And one that does stand on a wide place, and feels a finger only.
+        FrameLayout.LayoutParams wide = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 300, Gravity.BOTTOM);
+        wide.bottomMargin = 500;
+        all.addView(button("Map", () -> count("map")), wide);
+        View onMap = label("Search here");
+        onMap.setOnTouchListener((v, e) -> {
+            if (e.getAction() == MotionEvent.ACTION_UP) count("search");
+            return true;
+        });
+        FrameLayout.LayoutParams middle = new FrameLayout.LayoutParams(400, 130, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        middle.bottomMargin = 580;
+        all.addView(onMap, middle);
         cover = button("New", () -> count("new"));
         cover.setVisibility(View.GONE);
-        FrameLayout.LayoutParams low = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 500, Gravity.TOP);
-        low.topMargin = 160;
-        all.addView(cover, low);
+        FrameLayout.LayoutParams over = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 500, Gravity.TOP);
+        over.topMargin = 160;
+        all.addView(cover, over);
     }
 
     @Override protected void onNewIntent(android.content.Intent now) {
@@ -225,6 +248,7 @@ public final class Stage extends Activity {
             <meta name=viewport content="width=device-width"><style>body{font:20px sans-serif;margin:0}</style>
             <div role=button aria-label="Web head" onclick="stage.hit('web head')" style="position:fixed;top:60px;height:120px;width:100%;background:#abc;z-index:9">Head</div>
             <div role=button aria-label="Web article" onclick="stage.hit('web article')" style="position:absolute;top:120px;height:100px;width:100%;background:#ddd">Article</div>
+            <div role=button aria-label="Web hidden" onclick="stage.hit('web hidden')" style="position:absolute;top:70px;left:20px;height:40px;width:60px">Hidden</div>
             <div style="height:3000px"></div>""" : """
             <meta name=viewport content="width=device-width"><style>body{font:20px sans-serif;margin:60px 10px}
             div,button{display:block;padding:14px;margin:10px;background:#ddd}</style>

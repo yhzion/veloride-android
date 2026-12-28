@@ -260,12 +260,26 @@ private const val RESTLESS = "no control changed; the picture changed no more th
 /** Words with the figures left out: what stays the same when a compass turns or a clock goes on. */
 private fun kind(words: String) = words.replace(Regex("\\d+"), "#")
 
-/** What went on by itself from [before] to [ready], when nothing had been pressed yet. A bare number may be a result, and is never left out. */
-private fun itself(before: JSONObject, ready: JSONObject): Set<String> {
-    fun words(view: JSONObject) = (view.list("elements").map { it.getString("label") } + view.words("texts")).toSet()
-    val old = words(before)
-    val new = words(ready)
-    return (old - new).map(::kind).toSet().intersect((new - old).map(::kind).toSet()).filter { k -> '#' in k && k.any { it.isLetter() || it == ':' } }.toSet()
+/** The figures in [words]; a time counts in its smallest unit. */
+private fun values(words: String) = Regex("\\d+(?::\\d\\d)+|\\d+").findAll(words).map { it.value.split(':').fold(0.0) { all, part -> all * 60 + part.toDouble() } }.toList()
+
+/**
+ * What went on by itself from [before] to [ready], when nothing had been pressed yet, and did not change otherwise up to
+ * [after]: a compass that went on turning, but not a clock that was set. A bare number may be a result, and is never left out.
+ */
+private fun itself(before: JSONObject, ready: JSONObject, after: JSONObject): Set<String> {
+    fun things(view: JSONObject) = (view.list("elements").map { it.getString("label") to it.getString("state") } + view.words("texts").map { it to "" }).groupBy { kind(it.first) }
+    fun most(a: List<Pair<String, String>>, b: List<Pair<String, String>>) =
+        a.zip(b).flatMap { (p, q) -> values(p.first).zip(values(q.first)) { x, y -> kotlin.math.abs(x - y) } }.maxOrNull() ?: 0.0
+    val old = things(before)
+    val mid = things(ready)
+    val new = things(after)
+    return mid.filter { (kind, now) ->
+        val was = old[kind].orEmpty()
+        val then = new[kind].orEmpty()
+        '#' in kind && kind.any { it.isLetter() || it == ':' } && was != now && was.size == now.size && then.size == now.size &&
+            now.map { it.second } == then.map { it.second } && most(now, then) <= 8 * most(was, now)
+    }.keys
 }
 
 private fun without(kinds: Set<String>, view: JSONObject, name: String) = if (kinds.isEmpty()) view else JSONObject().put("package", name)
@@ -277,7 +291,7 @@ internal fun difference(seen: JSONObject, now: JSONObject): String {
     val name = now.getString("package")
     if (seen.getString("package") != name) return "done, now in ${now.getString("app")}"
     val ready = now.optJSONObject("ready")?.put("package", name) ?: seen
-    val alone = itself(seen, ready)
+    val alone = itself(seen, ready, now)
     val before = without(alone, ready, name)
     val after = without(alone, now, name)
     if (same(before, after)) return if (!now.optBoolean("repainted")) { if (now.optBoolean("nearby")) NEARBY else NOTHING } else if (now.optBoolean("restless")) RESTLESS else REPAINTED
@@ -573,7 +587,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 val change = difference(view, after)
                 // Moving or zooming a map shows in the picture only, also when it was moving before.
                 val dead = change == NOTHING || change == RESTLESS && reply.steps.none { it.order.getString("do") in setOf("drag", "zoom") }
-                vain = if (dead) press else null
+                vain = if (dead && vain != press) press else null
                 if (change != REPAINTED && change != NEARBY || gesture) tried.merge(onScreen, 1, Int::plus)
                 for (step in did) {
                     times = if (dead || step.button == null) 0 else if (step.button == button) times + 1 else 1
@@ -594,6 +608,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             if (after.has("refused")) {
                 if (did.isEmpty() && !after.getString("refused").contains("nothing done")) tried.merge(onScreen, 1, Int::plus)
                 refusal()
+                if (did.isEmpty() && "did not accept the press" in after.getString("refused")) vain = if (vain == press) null else press
                 if (did.isEmpty() && ++idle == MOST_IDLE) return nowhere(places, ownHand)
             }
             view = after

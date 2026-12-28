@@ -136,7 +136,27 @@ class TouchTest {
 
     @Test fun aBarThatStaysOnTopOfAWebPageIsNotPressedForWhatItCovers() {
         assertEquals("", press(looked("webhead", "Web article"), "Web article").optString("refused"))
-        assertEquals("web article=1", hits())
+        assertEquals("", press(ask("look"), "Web hidden").optString("refused"))
+        assertEquals("web article=1, web hidden=1", hits())
+    }
+
+    @Test fun whatIsDrawnOnTopDecidesWhereAFingerGoes() {
+        val view = looked("late", "One more")
+        assertTrue(names(view).indexOf("Order bar") < names(view).indexOf("One more"))
+        // Under the bar only a click reaches it, and on the map only a finger does.
+        assertEquals("", press(view, "One more").optString("refused"))
+        assertEquals("", press(ask("look"), "Search here").optString("refused"))
+        assertEquals("more=1, search=1", hits())
+    }
+
+    @Test fun aRequestThatEndsWithoutALookDoesNotSpoilTheNext() {
+        val view = looked("late", "Under")
+        // He stops it while the finger is on its way.
+        val stop = Thread { SystemClock.sleep(150); SkydiveWindows.instance!!.hands.halt() }.apply { start() }
+        press(view, "Under")
+        stop.join()
+        val next = ask("start", "look" to true)
+        assertTrue(next.optString("error"), next.has("elements"))
     }
 
     @Test fun whatChangedAfterTheLookIsNotPressedForWhatWasThere() {
@@ -157,7 +177,7 @@ class TouchTest {
         fun at(y: Int) = ask("act", "look" to ask("look").getInt("look"), "steps" to JSONArray().put(JSONObject().put("do", "tap").put("x", 500).put("y", y)))
         val choice = above + (64 + 80) * 1000 / size.height()
         // Beside it nothing happens, and Joy's own cursor is no sign.
-        assertFalse(at(choice + 400).optBoolean("nearby"))
+        assertFalse(at(choice + 300 * 1000 / size.height()).optBoolean("nearby"))
         assertTrue(at(choice).optBoolean("nearby"))
         assertFalse(at(choice).optBoolean("nearby"))
         assertEquals("choice=2", hits())

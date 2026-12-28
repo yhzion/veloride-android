@@ -116,6 +116,11 @@ class AgentTest {
         // What was there before the press did not come from it, and what turned only afterwards may have.
         assertEquals("nothing visible changed", difference(map(5), after(map(19, "button|확인|"), map(12, "button|확인|"))))
         assertTrue(difference(map(5), after(map(19), map(5))).startsWith("done, appeared"))
+        // Nor is a clock that was set, or one of its kind that was chosen, left out.
+        assertEquals("done, appeared: \"남은 시간 10:00\"; gone: \"남은 시간 8:59\"",
+            difference(view("item|남은 시간 9:00|"), after(view("item|남은 시간 10:00|"), view("item|남은 시간 8:59|"))))
+        assertTrue(difference(view("item|3분 후|"), after(view("item|2분 후|selected"), view("item|2분 후|"))).startsWith("done, appeared"))
+        assertTrue(difference(view("item|입력값 3|"), after(view("item|입력값 78|"), view("item|입력값 7|"))).startsWith("done, appeared"))
         // A bare number can be what was entered.
         assertEquals("done, appeared: \"78\"; gone: \"7\"", difference(view("item||", "item|3|"), after(view("item|78|"), view("item|7|"))))
     }
