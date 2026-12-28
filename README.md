@@ -70,11 +70,32 @@ Look for **Veloride Dev** and **Veloride Controls (Dev)** when testing alongside
 ./gradlew connectedDebugAndroidTest  # Set ANDROID_SERIAL first
 ```
 
+## Before every push
+
+Check everything going public, **including the first push**. With Git and Python 3, run `./scripts/test-publication.sh` (temporary local repositories only), then `./scripts/check-publication.py` for `HEAD`, or give it a branch or tag. No Android SDK or signing files are needed. `--since OLD NEW` checks just the history added by `NEW` relative to `OLD`.
+
+Install the executable hook once, after those checks. From the repository root, inspect `git config --show-origin --get-all core.hooksPath` and `git rev-parse --git-path hooks`. Only if the setting is **unset** and the default hooks directory belongs to this checkout, link without replacing anything (GNU `ln`):
+
+```sh
+hooks=$(git rev-parse --git-path hooks) &&
+  ln -sT "$PWD/.githooks/pre-push" "$hooks/pre-push"
+```
+
+Keep the linked checkout in place. Linked worktrees can share hooks. In each sending worktree, check `git rev-parse --git-path hooks/pre-push`, verify that the effective hook is executable and make sure the checker is present there. If a hooks path or `pre-push` already exists, don’t redirect or overwrite it. Have its maintainer chain `.githooks/pre-push` with the existing checks, giving **each** the complete original Git input and stopping on any failure. Don’t bypass the hook.
+
+For worktrees that can change branches independently, a shared hook may instead run an installed, reviewed copy of `scripts/check-publication.py --pre-push` outside the checkout. Compare the installed checker with the reviewed version before use and when updating it. Do not execute an untrusted branch's copy as a shared hook.
+
+The hook checks every outgoing ref against Git’s actual object IDs. New branches and tags get their entire reachable history; deletions send no objects. It checks raw author, committer and tagger addresses, messages, names and file contents, including changes later undone. Fetch missing history or fix a moved ref and retry if the check cannot finish.
+
+The identity rule starts after the fixed upstream Joyride import. It still applies to all new commits and tag annotations, including later upstream changes. The content check includes inherited objects too.
+
+**Review the exact changes yourself**, including screenshots, recordings, archives, release notes and their context. Look for personal details, identifiers and anything not meant to be public. Pattern checks on bytes can’t interpret images, unpack apps or judge context. Repeat the review if the targets change.
+
 ## Release
 
 Bump `versionCode` and `versionName` ([semantic versioning](https://semver.org/)) in `app/build.gradle.kts`, and describe the version in `CHANGELOG.md`: phones show that text. The signing key is `release.p12` (alias `veloride`) with its one-line `password` file in `~/.local/share/veloride`; set `VELORIDE_KEY_DIR` to use another folder. Keep a copy: without this key, installed apps can’t be updated.
 
-Run `./scripts/release.sh` to test, sign, and verify. Once the version is merged into `main`, run `./scripts/release.sh --publish` there. It refuses to publish secrets, tailnet addresses and names, files that are not committed, or commits with another address than the owner’s, and creates the GitHub Release that the app’s update check reads.
+Run `./scripts/release.sh` to test, sign, and verify. Once the version is merged into `main`, run `./scripts/release.sh --publish` there. It repeats the publication check, checks the release files and additionally checks for the signing password **only in the signing environment**. It publishes the checked commit from a clean, pushed `main` and creates the GitHub Release that the app’s update check reads.
 
 ---
 

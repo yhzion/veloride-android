@@ -10,31 +10,55 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   check:
-    # The owner's workstation: its service provides ANDROID_HOME and JAVA_HOME, and Go is installed.
-    # The repository is public, so code from a fork never runs here; its pull requests also wait for approval.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, linux, x64, veloride]
-    timeout-minutes: 30
+    # Neither PR origin nor an owner merge, dispatch or rerun is approval to run
+    # this exact revision on the owner's machine. CI grants no such approval:
+    # even main and manual runs use a fresh GitHub VM, with no shared caches.
+    # A PR can edit workflows. Runner access and secret restrictions also need
+    # enforcement outside this file; CI cannot attest to those settings.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GOTOOLCHAIN: auto
     steps:
-      - uses: actions/checkout@v4
+      - name: Require GitHub hosting before checkout
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+
+      # Test the event's immutable revision (the merge commit for a PR), not a moving ref.
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Record contribution source separately from the tested commit
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf 'Testing %s at %s\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # Missing PR metadata stays null; it neither authorizes a host nor gates the build.
+            jq -c '.pull_request | {author: .user.login, repository: .head.repo.full_name,
+              head: .head.sha}' "$GITHUB_EVENT_PATH"
+          fi
+
+      # Use the image's JDK, NDK and Go bootstrap; go.mod selects the Go toolchain.
+      - name: Prepare JDK 21 and Android SDK 37
+        run: |
+          export JAVA_HOME="${JAVA_HOME_21_X64:?}"
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME/bin" >> "$GITHUB_PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;36.0.0'
 
       - name: Tailscale node
         working-directory: native/tailscale
         run: CGO_CFLAGS="-I$JAVA_HOME/include -I$JAVA_HOME/include/linux" go test ./...
 
-      # The release build is unsigned here: the key stays outside the repository and CI. scripts/release.sh signs.
-      - name: Unit tests, lint and builds
-        run: ./gradlew --no-daemon --console=plain testDebugUnitTest lintRelease assembleDebugAndroidTest assembleRelease
-
-      - name: Reports
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: reports
-          path: app/build/reports
-          retention-days: 7
+      - name: Unit tests, lint, instrumentation APK and unsigned release
+        run: |
+          env -u VELORIDE_STORE -u VELORIDE_PASSWORD -u VELORIDE_KEY_DIR \
+            ./gradlew --no-daemon --no-build-cache --console=plain \
+              testDebugUnitTest lintRelease assembleDebugAndroidTest assembleRelease
+          test -s app/build/outputs/apk/release/app-release-unsigned.apk

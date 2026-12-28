@@ -1,0 +1,3 @@
+#!/bin/sh
+# Git runs pre-push from the sending worktree; leave its update stream intact.
+exec python3 scripts/check-publication.py --pre-push

@@ -12,7 +12,15 @@ class LaunchTest {
     private val ways by lazy { Ways(folder.newFile(), "test") }
     private val catalog = JSONObject().put("Tori", "example.bird/Main").put("토리나", "example.other/Main").put("Tori Go", "example.go/Main")
     private val opened = mutableListOf<String>()
-    private val request = "토리 실행해줘"
+
+    // Requests paired with the route the model should return. Also used as offline prompt cases.
+    private val launchOnly = listOf(
+        "토리 실행해줘" to "APP 토리",
+        "토리 앱 좀 열어 줘" to "APP 토리",
+    )
+    private val missingName = "앱 좀 열어 줘" to "ASK"
+    private val withAction = "지도 열어서 집으로 안내해 줘" to "TASK"
+    private val request = launchOnly.first().first
 
     private fun phone(order: JSONObject): JSONObject = when (order.getString("op")) {
         "start" -> {
@@ -40,11 +48,19 @@ class LaunchTest {
     @Test fun correctedLaunchNeverReplaysAnOldTapOrFollowsASimilarIcon() {
         val tap = JSONObject().put("do", "tap").put("label", "토리나")
         ways.learn(request, listOf(tap), emptyList())
-        for (q in listOf(request, "토리 앱 좀 열어 줘")) {
-            val model = replies("APP 토리", "Tori Go\nTori", "Tori = 토리\nTori Go = 토리 고")
+        for ((q, route) in launchOnly) {
+            val model = replies(route, "Tori Go\nTori", "Tori = 토리\nTori Go = 토리 고")
             assertNull(Agent(::phone, model, ways).run(q))
         }
         assertEquals(listOf("example.bird/Main", "example.bird/Main"), opened)
+    }
+
+    @Test fun aMissingNameNeedsNeitherTheScreenNorTheCatalog() {
+        val agent = Agent({ order ->
+            assertEquals("start", order.getString("op"))
+            phone(order)
+        }, replies(missingName.second), ways)
+        assertNotNull(agent.run(missingName.first))
     }
 
     @Test fun fullSpellingWinsInEitherOrderAndPreservesSignificantCharacters() {
@@ -96,15 +112,27 @@ class LaunchTest {
     }
 
     @Test fun openingAnAppAsPartOfATaskStillDoesTheTask() {
+        var atStart = false
         var done = false
         fun view(app: String) = JSONObject().put("app", app).put("package", "example.$app").put("look", 1).put("image", "x")
             .put("elements", JSONArray()).put("texts", JSONArray()).put("did", 1)
         val agent = Agent({ order -> when (order.getString("op")) {
             "apps" -> JSONObject().put("apps", JSONArray(listOf("지도")))
-            "start" -> view("홈")
+            "start" -> {
+                assertTrue(order.getBoolean("look"))
+                view("홈")
+            }
             "act" -> {
-                val action = order.getJSONArray("steps").getJSONObject(0)
-                if (action.optString("do") == "tap") done = action.getInt("x") == 200
+                val action = order.list("steps").single()
+                if (!atStart) {
+                    assertEquals("open", action.getString("do"))
+                    assertEquals("지도", action.getString("name"))
+                    atStart = true
+                } else {
+                    assertEquals("tap", action.getString("do"))
+                    assertEquals(200, action.getInt("x"))
+                    done = true
+                }
                 view("지도")
             }
             else -> error("Unexpected launch-only route")
@@ -112,13 +140,13 @@ class LaunchTest {
             val prompt = m.getJSONObject(m.length() - 1).get("content")
             when {
                 prompt is String && prompt.startsWith("Request:") -> "MORE"
-                prompt is String -> "TASK"
+                prompt is String -> withAction.second
                 "App in front: 홈" in prompt.toString() -> "open 지도"
                 done -> "done"
                 else -> "tap 200,300"
             }
         }, ways)
-        assertNull(agent.run("지도 열어서 집으로 안내해 줘"))
+        assertNull(agent.run(withAction.first))
         assertTrue(done)
     }
 }
