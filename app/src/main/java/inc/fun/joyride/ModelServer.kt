@@ -47,15 +47,13 @@ internal fun modelRequest(model: String, supportsDirect: Boolean, messages: JSON
         .put("reasoning_content", "Answer now.").put("reasoning", "Answer now."))
     // Keep the full cap on direct requests in case the model reasons past the prefill.
     val body = JSONObject().put("model", model).put("max_tokens", 3000).put("messages", all)
-    val local = model.removePrefix("local/")
-    when (local) {
-        // Sampling at temperature 1.0 lets dmvm-flash wander past the direct prefill into long reasoning; temperature 0 stays direct.
-        "dmvm-flash" -> if (direct) body.put("temperature", 0) else body.put("temperature", 1.0).put("top_p", .95).put("top_k", 64)
-        "dmvm-nano" -> body.put("temperature", 1.0).put("top_p", 1.0).put("min_p", .005)
+    when (model.removePrefix("local/")) {
+        // Both names are served from the same model; direct answers varied at temperature 1.0
+        // and, on an earlier server, sometimes reasoned past the prefill for half a minute.
+        "dmvm-flash", "dmvm-nano" -> if (direct) body.put("temperature", 0) else body.put("temperature", 1.0).put("top_p", .95).put("top_k", 64)
         else -> body.put("temperature", 0)
     }
-    if (local == "dmvm-nano") body.put("reasoning_effort", if (think) "high" else "low")
-    else if (!direct) body.put("reasoning_effort", if (think) "medium" else "low")
+    if (!direct) body.put("reasoning_effort", if (think) "medium" else "low")
     return body
 }
 

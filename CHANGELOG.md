@@ -11,7 +11,7 @@
 
 - Requests should no longer end with "The model didn't finish its answer." when the model thinks before a short answer.
 - The options button on Home is now in the top right corner of the screen, whether the phone is folded, unfolded, upright or sideways.
-- With the dmvm-flash model, short decisions should be steadier and rarely wait on long reasoning.
+- With the dmvm-flash and dmvm-nano models, short decisions should be steadier and rarely wait on long reasoning.
 
 ## 0.5.2
 
