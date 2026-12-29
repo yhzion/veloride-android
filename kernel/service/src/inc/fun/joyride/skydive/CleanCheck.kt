@@ -24,7 +24,9 @@ internal interface Nodes<N> {
 
 /**
  * The picture shows the whole display, so every app window has to be readable, and so has whatever holds the
- * focus, which a system prompt for a password takes. Of the other windows, what can be read is read.
+ * focus, which a system prompt for a password takes. Of the other windows, what can be read is read. A window
+ * whose root has no child is not readable: Android gives no more than that of one that it keeps from this
+ * service, password fields and all, and one drawn by hand looks the same.
  */
 internal fun <N> sight(windows: List<Shown<N>>, nodes: Nodes<N>): Sight {
     var worst = if (windows.isEmpty()) Sight.UNREADABLE else Sight.CLEAN
@@ -34,7 +36,8 @@ internal fun <N> sight(windows: List<Shown<N>>, nodes: Nodes<N>): Sight {
         if (!must && (window.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
                     || window.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY)) continue
         val root = window.root()
-        val found = if (root == null) Sight.UNREADABLE else nodes.under(root)
+        var found = if (root == null) Sight.UNREADABLE else nodes.under(root)
+        if (root != null && found == Sight.CLEAN && nodes.count(root) == 0) found = Sight.UNREADABLE
         if (found == Sight.PASSWORD) return found
         if (must) worst = maxOf(worst, found)
     }

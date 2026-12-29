@@ -70,7 +70,7 @@ adb shell "am broadcast -n $V --es record clear"                   # deletes it
 
 Off until you turn it on under **••• → Recordings for replay**. It keeps each request as it went out: what was sent to the model, the speech service and the decision bridge, with the pictures and sounds in it, their answers, and what Joy did. So a request can be sent again, to compare models or settings. Recordings stay on the phone for 7 days, at most 2 GB, outside Android’s backup.
 
-A request is kept only if no password field was on the screen at any time while it was carried out and every check for one succeeded. The same goes for the requests it is linked to by what you said about them. This cannot see everything: a PIN pad or a field that its app does not mark as a password, a field that comes and goes between two checks, or a password made visible before the request. **Delete all** removes the recordings and the record of what was heard.
+A request is kept only if no password field was found on the screen at any time while it was carried out and every check for one succeeded. A window that shows accessibility services nothing, such as one an app protects as a whole or draws by hand, as many games do, cannot be checked. The same goes for the requests it is linked to by what you said about them. This cannot see everything: a PIN pad or a field that its app does not mark as a password, a field in a part of a window that its app hides from accessibility services, a field that comes and goes between two checks, or a password made visible before the request. **Delete all** removes the recordings and the record of what was heard.
 
 With Python 3 on a computer connected over adb (`ANDROID_SERIAL` picks the phone):
 

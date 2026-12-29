@@ -55,6 +55,15 @@ class CleanCheckTest {
         assertEquals(Sight.UNREADABLE, sees(app, window(TYPE_APPLICATION, Node(children = listOf(Node(children = listOf(null)), Node())))))
     }
 
+    /** A window that Android keeps from the service, password fields and all, and one drawn by hand: a bare root. */
+    @Test fun aWindowWithNothingUnderItsRootIsNotRead() {
+        assertEquals(Sight.UNREADABLE, sees(window(TYPE_APPLICATION, Node())))
+        assertEquals(Sight.UNREADABLE, sees(app, window(TYPE_APPLICATION, Node()))) // the other half of a split screen
+        assertEquals(Sight.UNREADABLE, sees(app, window(TYPE_SYSTEM, Node(), front = true)))
+        assertEquals(Sight.PASSWORD, sees(window(TYPE_APPLICATION, Node(password = true))))
+        assertEquals(Sight.CLEAN, sees(app, window(TYPE_SYSTEM, Node()), window(TYPE_ACCESSIBILITY_OVERLAY, Node())))
+    }
+
     @Test fun passwordFields() {
         assertEquals(Sight.PASSWORD, sees(app, window(TYPE_APPLICATION, form))) // the other half of a split screen
         assertEquals(Sight.PASSWORD, sees(window(TYPE_APPLICATION, null), window(TYPE_APPLICATION, form)))
