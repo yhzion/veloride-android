@@ -1289,11 +1289,13 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                     return if (evidence == "VERIFIED") null else unconfirmedButton()
                 }
                 if (silentWindow != null) {
-                    // Only a tap or a hold tries whether the window takes presses. A picture that moves by itself can hide what one did.
-                    val pressed = did.singleOrNull()?.order?.takeIf { it.getString("do") in setOf("tap", "double", "hold") }
+                    // A window that takes no touches ignores drags, scrolls and zooms too, but only a tap or a hold counts as a press.
+                    val touch = did.singleOrNull()?.order?.takeIf { it.getString("do") in setOf("tap", "double", "hold", "drag", "scroll", "zoom") }
+                    val pressed = touch?.takeIf { it.getString("do") in setOf("tap", "double", "hold") }
                     if (!dead) {
-                        // A press that did something shows that presses work here. Any other change is another page.
-                        if (pressed != null) answered = true
+                        // A touch that changed something shows that this window takes them. A picture that moves by itself can hide what one did.
+                        if (touch != null && change != RESTLESS) answered = true
+                        // Any change starts the count again, as on another page.
                         unanswered = 0
                     } else if (pressed != null && change == NOTHING && !answered) {
                         unansweredName = pressed.optString("called")

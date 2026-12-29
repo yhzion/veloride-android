@@ -1716,18 +1716,47 @@ class AgentTest {
     @Test fun aCorrectionKeepsTheCountOfUnansweredPresses() {
         val wish = Asked("관리 열어 줘")
         val presses = mutableListOf<String>()
+        var seen = ""
         val said = Agent(sheet(presses) { if (wish.words == wish.first) wish.change("관리 눌러", "관리 눌러 줘") },
-            { m, _ -> when { m.routing() -> "TASK"; m.counting() -> "KEEP"; else -> "tap 500,485 \"관리\"" } }).run(wish)
+            { m, _ -> when { m.routing() -> "TASK"; m.counting() -> "KEEP"; else -> "tap 500,485 \"관리\"".also { seen = m.getJSONObject(m.length() - 1).get("content").toString() } } }).run(wish)
+        assertTrue(seen, "Request: 관리 눌러 줘" in seen)
         assertEquals(pressHimself("관리"), said)
         assertEquals(2, presses.size)
     }
 
-    @Test fun aWindowThatBecomesReadableStartsAfresh() {
+    @Test fun aWindowThatBecomesReadableForgetsThatItAnswered() {
         val presses = mutableListOf<String>()
         // Its second press brings up words, so presses work there. Back with nothing to read, that is forgotten.
         val said = Agent(sheet(presses, blank(), view("button|버튼|", app = "스토어").put("window", 0)), tapping()).run("해 줘")
         assertEquals(pressHimself("칸4"), said)
         assertEquals(5, presses.size)
+    }
+
+    @Test fun aWindowThatBecomesReadableStartsTheCountAgain() {
+        val presses = mutableListOf<String>()
+        // After one dead press, words come and go with no press read back: only the screen itself tells of it.
+        val readable = view("button|버튼|", app = "스토어").put("window", 0).put("unseen", "no picture")
+        val said = Agent(sheet(presses, blank(), readable, blank().put("unseen", "no picture")), tapping()).run("해 줘")
+        assertEquals(pressHimself("칸4"), said)
+        assertEquals(5, presses.size)
+    }
+
+    @Test fun aDragScrollOrZoomThatChangedThePictureShowsThatTheWindowTakesTouches() {
+        for (touch in listOf("drag 500,700 500,300", "scroll down 200,500", "zoom in 500,500")) {
+            val presses = mutableListOf<String>()
+            var point = 0
+            val said = Agent(sheet(presses, blank(repainted = true)), { m, _ -> if (m.routing()) "TASK" else if (presses.isEmpty()) touch
+                else "tap ${++point * 100},500 \"칸$point\"" }).run("해 줘")
+            assertEquals(touch, "눌러 봤지만 화면이 바뀌지 않아 멈췄어요.", said)
+            assertEquals(touch, 5, presses.size)
+        }
+        // Back is no touch: it only starts the count again.
+        val presses = mutableListOf<String>()
+        var point = 0
+        val said = Agent(sheet(presses, blank(repainted = true)), { m, _ -> if (m.routing()) "TASK" else if (presses.isEmpty()) "back"
+            else "tap ${++point * 100},500 \"칸$point\"" }).run("해 줘")
+        assertEquals(pressHimself("칸2"), said)
+        assertEquals(3, presses.size)
     }
 
     @Test fun aDragBetweenThePressesIsNotCounted() {
