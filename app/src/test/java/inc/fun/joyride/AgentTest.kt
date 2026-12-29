@@ -931,6 +931,93 @@ class AgentTest {
         }
     }
 
+    @Test fun anEarlierScreenDoesNotUseUpThePressOnTheNextOne() {
+        val screens = listOf(view("button|다음|", "item|안내|"), view("button|시작하기|"),
+            view("button|다음|", "item|첫 사진|"), view("button|다음|", "item|두 번째 사진|"))
+        var at = 0
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> screens[++at].put("did", 1)
+            else -> screens[at]
+        } }, { m, _ -> when {
+            m.routing() -> "TASK"
+            m.verifying() -> if (at == 3) "VERIFIED" else "MORE"
+            m.getJSONObject(m.length() - 1).optString("content").contains("Pressed:") -> "ALL"
+            at == 1 -> "tap \"시작하기\""
+            at == 3 -> "done"
+            else -> "tap \"다음\""
+        } })
+        assertNull(agent.run("다음 사진 보여 줘"))
+        assertEquals(3, at)
+    }
+
+    @Test fun pressesBeforeAnOppositeChangeCannotProveTheNetResult() {
+        val wish = Asked("음량 두 칸 올려 줘")
+        var level = 0
+        var deliveries = 0
+        var checks = 0
+        fun screen() = view("button|크게|", "button|작게|", "item|음량 $level|")
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                level += if (order.list("steps").single().getInt("id") == 1) 1 else -1
+                when (++deliveries) {
+                    2 -> wish.change("아니 한 칸만", "음량 한 칸만 올려 줘")
+                    3 -> wish.change("아니 두 칸", "음량 두 칸 올려 줘")
+                    4 -> fail("Do not try another press while the count and outcome disagree")
+                }
+                screen().put("did", 1)
+            }
+            else -> screen()
+        } }, { m, _ -> when {
+            m.routing() -> "TASK"
+            m.counting() -> "TOTAL"
+            m.verifying() -> {
+                checks++
+                assertFalse("successful changes from pressing" in m.screenPrompt())
+                "MORE"
+            }
+            m.getJSONObject(m.length() - 1).optString("content").startsWith("Old request:") -> "NONE"
+            m.getJSONObject(m.length() - 1).optString("content").contains("Pressed:") -> if (deliveries >= 2) "ALL" else "MORE"
+            deliveries == 2 -> "tap \"작게\""
+            else -> "tap \"크게\""
+        } })
+        val said = agent.run(wish)
+        assertTrue(agent.finish(wish.revision, said)!!.restate)
+        assertEquals(1, checks)
+        assertEquals(1, level)
+        assertEquals(3, deliveries)
+    }
+
+    @Test fun aCorrectedNumberIsEnteredAsAWholeEvenWhenItSharesKeysWithTheOldOne() {
+        val wish = Asked("300 눌러 줘")
+        val events = mutableListOf<List<Int>>()
+        var displayed = ""
+        fun screen() = view("button|0|", "button|3|", "button|5|", "button|지움|", "item|$displayed|")
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                val ids = order.list("steps").map { it.getInt("id") }
+                events += ids
+                for (key in ids) displayed = if (key == 4) "" else displayed + "035"[key - 1]
+                if (events.size == 1) wish.change("아니 500", "500 눌러 줘")
+                screen().put("did", ids.size)
+            }
+            else -> screen()
+        } }, { m, _ -> when {
+            m.routing() -> "TASK"
+            m.verifying() -> if (displayed == "500") "VERIFIED" else "MORE"
+            m.counting() -> error("Keys in dial are digits, not adjustments")
+            m.getJSONObject(m.length() - 1).optString("content").startsWith("Old request:") -> "NONE"
+            events.isEmpty() -> "dial 300"
+            events.size == 1 -> "tap \"지움\"\ndial 500"
+            else -> "done"
+        } })
+        assertNull(agent.run(wish))
+        assertEquals(listOf(listOf(2, 1, 1), listOf(4, 3, 1, 1)), events)
+        assertEquals("500", displayed)
+    }
+
     @Test fun aSecondLaunchCorrectionRetiresTheOldPressCount() {
         for (duringSelection in listOf(true, false)) {
             val wish = Asked("내 일정 보여 줘")

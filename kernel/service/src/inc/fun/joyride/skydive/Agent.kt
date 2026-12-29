@@ -145,9 +145,9 @@ private fun beside(e: JSONObject) = e.optString("beside").replace('"', '\'').let
 private fun placement(e: JSONObject) = if (e.getString("head").isBlank()) "" else beside(e)
 
 /** One step for the phone and the words that will remember it. */
-internal class Step(val order: JSONObject, val words: String, place: String = "") {
+internal class Step(val order: JSONObject, val words: String, place: String = "", keypad: Boolean = false) {
     /** What is pressed, as the model names it: quoted, with its #number and what it is next to. A figure there may be what the press changes. */
-    val button = if (order.getString("do") == "tap") named.find(words)?.let { it.value + kind(place) } else null
+    val button = if (!keypad && order.getString("do") == "tap") named.find(words)?.let { it.value + kind(place) } else null
 }
 
 /** What a reply means. Steps, or an end, or [wrong]: why it is neither. */
@@ -283,7 +283,7 @@ internal fun understand(reply: String, view: JSONObject): Reply {
             val keys = keys(value, view) ?: return if (steps.isNotEmpty()) Reply(steps)
                 else if (view.optBoolean("truncated")) Reply(wrong = incomplete)
                 else Reply(wrong = "this screen has no keypad with all the keys for $value: open it first, or tap its keys by the names they have here")
-            keys.forEach { steps += Step(order("tap", "id" to it), "tap ${called[it - 1]}") }
+            keys.forEach { steps += Step(order("tap", "id" to it), "tap ${called[it - 1]}", keypad = true) }
             continue
         }
         val names = press.matchEntire(line)?.let { m -> placed.findAll(m.groupValues[2]).map { it.value }.toList() }
@@ -524,6 +524,8 @@ private class PressCount(val name: String, var revision: Asked.Revision) {
         set(value) { field = value; if (value) uncertain = true }
     private var beforeExtra = 0
     val times get() = successful - beforeExtra
+    var corrected = false
+        private set
 
     fun revise(turn: Asked.Revision, scope: PressScope): Boolean {
         when (scope) {
@@ -538,6 +540,7 @@ private class PressCount(val name: String, var revision: Asked.Revision) {
             PressScope.KEEP -> Unit
             PressScope.UNCLEAR -> return false
         }
+        if (scope != PressScope.KEEP) corrected = true
         revision = turn
         return true
     }
@@ -702,6 +705,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         val rejectedReplies = mutableSetOf<Pair<String, String>>()
         val presses = mutableMapOf<Pair<String, String>, PressCount>()
         var lastPress: PressCount? = null
+        var consecutive = 0
         fun scope(count: PressCount, turn: Asked.Revision): PressScope {
             val prior = count.revision
             val updates = turn.said.subList(prior.said.size, turn.said.size)
@@ -857,16 +861,25 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 if (!next.revise(turn, scope)) return restatePresses()
             }
             if (next != null && next.unseen && turn.said.size > 1) return restatePresses()
-            val times = next?.times ?: 0
+            val times = when {
+                next == null -> 0
+                next.corrected -> next.times
+                next === lastPress -> consecutive
+                else -> 0
+            }
             val same = next?.takeIf { times > 0 }?.name?.substringAfter('"')?.substringBefore('"')
             val enough = same != null && pressedEnough(wish, same, times) { ask(it, false) }
             if (enough) record?.add("enough", "button" to same, "times" to times)
             if (reply.done || enough) {
                 val screen = screenKey(view)
-                val evidence = if (screen in rejectedScreens) "UNCHANGED" else verify(goal, view, earlier() + steps, same?.takeIf { enough }, times)
+                // After another action, the number of presses is a limit, not proof of the net change.
+                val interrupted = enough && (next !== lastPress || times > consecutive)
+                val screenEvidence = if (interrupted) goal + "\nOther actions intervened. Check the net effect on the target, not the number of earlier presses." else goal
+                val evidence = if (screen in rejectedScreens) "UNCHANGED" else verify(screenEvidence, view, earlier() + steps, same?.takeIf { enough && !interrupted }, times)
                 if (current() !== turn) return@repeat
                 record?.add("verification", "is" to evidence)
                 if (evidence == "VERIFIED") return null
+                if (enough && interrupted) return restatePresses()
                 rejectedScreens += screen
                 rejectedCompletion = true
                 if (++idle >= MOST_IDLE) return unconfirmed()
@@ -961,6 +974,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 think = maxOf(think, 1)
             }
             if (after.has("unseen")) {
+                consecutive = 0
                 for (step in did) {
                     val name = step.button ?: continue
                     val count = presses.getOrPut(pkg to name) { PressCount(name, turn) }
@@ -990,8 +1004,13 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                     tried.merge(press, -1, Int::plus)
                 } else if (scrolling || gesture || change != REPAINTED && change != NEARBY) tried.merge(onScreen, 1, Int::plus)
                 for (step in did) {
-                    val name = step.button ?: continue
+                    val name = step.button
+                    if (name == null) {
+                        consecutive = 0
+                        continue
+                    }
                     val count = presses.getOrPut(pkg to name) { PressCount(name, turn) }
+                    consecutive = if (dead) 0 else if (count === lastPress) consecutive + 1 else 1
                     if (!dead) count.successful++
                     lastPress = count
                 }
