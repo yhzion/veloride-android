@@ -88,6 +88,7 @@ public final class Stage extends Activity {
             case "contacts", "afterTap", "afterHold", "acrossPrice" -> contacts(all, getIntent().getStringExtra("scene"));
             case "adjust" -> controls(all);
             case "waiting" -> waiting(all);
+            case "guide" -> guide(all);
             case "unnamed" -> unnamed(all);
             case "twins", "clock", "draft", "mapIcons", "hiddenSend" -> icons(all, getIntent().getStringExtra("scene"));
             case "limit" -> limit(all);
@@ -109,6 +110,24 @@ public final class Stage extends Activity {
         Button b = button(name, null);
         b.setClickable(true);
         return b;
+    }
+
+    private void guide(FrameLayout all) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(40, 220, 40, 0);
+        all.addView(rows);
+        status = button("사진첩 사용 안내", null);
+        status.setClickable(false);
+        rows.addView(status);
+        rows.addView(button("다음", () -> {
+            count("next");
+            status.setText(switch (status.getText().toString()) {
+                case "사진첩 사용 안내" -> "첫 사진";
+                case "첫 사진" -> "두 번째 사진";
+                default -> "지나침";
+            });
+        }));
     }
 
     private void buttons(FrameLayout all, boolean moving) {

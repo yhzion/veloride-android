@@ -238,6 +238,46 @@ class TouchTest {
         return all
     }
 
+    @Test fun advancingPastTheGuideIsNotAdvancingPastTheFirstPhoto() {
+        for (unread in listOf(false, true)) {
+            stage("guide")
+            var taps = 0
+            var waited = false
+            var checked = false
+            val agent = Agent({ request ->
+                val view = SkydiveWindows.instance!!.hands.ask(request)
+                if (request.getString("op") == "act") {
+                    assertEquals(view.optString("refused"), 1, view.getInt("did"))
+                    if (request.list("steps").single().getString("do") == "wait") waited = true else {
+                        assertTrue("Passed the requested photo", ++taps <= 2)
+                        // Drop just the first readback, not the delivery or the next look.
+                        if (unread && taps == 1) view.put("unseen", "no picture")
+                    }
+                }
+                view
+            }, { messages, _ ->
+                val rules = messages.getJSONObject(0).getString("content")
+                val data = messages.getJSONObject(messages.length() - 1).optString("content")
+                when {
+                    rules.startsWith("Decide what the owner wants") -> "TASK"
+                    rules.startsWith("Independently check") -> {
+                        assertEquals("두 번째 사진", displayed("STATUS"))
+                        checked = true
+                        "VERIFIED"
+                    }
+                    "Before the earlier press:" in data -> if ("사용 안내" in data && "첫 사진" in data) "DISTINCT" else "SAME"
+                    "Pressed:" in data -> "ALL"
+                    taps == 1 && !waited -> "wait"
+                    else -> "tap \"다음\""
+                }
+            })
+            assertNull(agent.run("다음 사진 보여 줘"))
+            assertTrue(waited && checked)
+            assertEquals("next=2", hits())
+            assertEquals("두 번째 사진", displayed("STATUS"))
+        }
+    }
+
     @Test fun everyRowIsReadWithoutSkippingFlingingOrMovingTheOtherList() {
         stage("rows")
         var list = positions().getJSONObject("Row")

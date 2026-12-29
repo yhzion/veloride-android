@@ -175,6 +175,7 @@ class AgentTest {
         } }, { m, _ -> when {
             m.routing() -> "TASK"
             m.verifying() -> "UNKNOWN"
+            "Before the earlier press:" in m.getJSONObject(m.length() - 1).optString("content") -> "SAME"
             "\nPressed: " in m.getJSONObject(m.length() - 1).get("content").toString() -> "MORE"
             else -> { seen += m.screenPrompt(); replies[minOf(seen.size, replies.size) - 1] }
         } }).run("시작해 줘")
@@ -1009,6 +1010,93 @@ class AgentTest {
         } })
         assertNull(agent.run("다음 사진 보여 줘"))
         assertEquals(3, at)
+    }
+
+    @Test fun waitingOrScrollingBetweenScreensDoesNotSpendTheRequestedPress() {
+        for (pause in listOf("wait", "scroll down")) nextPhoto(pause, unread = false)
+    }
+
+    @Test fun afterAnUnreadPressASeparateStepStillGetsItsOwnTurn() {
+        for (pause in listOf(null, "wait", "scroll down")) nextPhoto(pause, unread = true)
+    }
+
+    private fun nextPhoto(pause: String?, unread: Boolean) {
+        var taps = 0
+        var waiting = false
+        var checks = 0
+        fun screen() = when {
+            waiting -> view("item|불러오는 중|")
+            taps == 0 -> view("button|다음|", "item|안내|")
+            else -> view("button|다음|", if (taps == 1) "item|첫 사진|" else "item|두 번째 사진|")
+        }
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                val step = order.list("steps").single()
+                if (waiting) {
+                    assertEquals(pause!!.substringBefore(' '), step.getString("do"))
+                    waiting = false
+                    screen().put("did", 1)
+                } else {
+                    assertEquals(1, step.getInt("id"))
+                    assertTrue("Passed the requested photo", ++taps <= 2)
+                    waiting = taps == 1 && pause != null
+                    if (taps == 1 && unread) JSONObject().put("did", 1).put("unseen", "no picture") else screen().put("did", 1)
+                }
+            }
+            else -> screen()
+        } }, { m, _ ->
+            val data = m.getJSONObject(m.length() - 1).optString("content")
+            when {
+                m.routing() -> "TASK"
+                m.verifying() -> {
+                    assertEquals("The introduction is not a photo", 2, taps)
+                    assertTrue("successful changes from pressing 다음: 1" in m.screenPrompt())
+                    checks++
+                    "VERIFIED"
+                }
+                "Before the earlier press:" in data -> if ("안내" in data && "첫 사진" in data) "DISTINCT" else "SAME"
+                "Pressed:" in data -> "ALL"
+                waiting -> pause!!
+                taps == 1 -> "tap \"다음\" \"다음\""
+                else -> "tap \"다음\""
+            }
+        })
+        assertNull("$pause, unread=$unread", agent.run("다음 사진 보여 줘"))
+        assertEquals(2, taps)
+        assertEquals(1, checks)
+    }
+
+    @Test fun changedWordsAloneNeverMakeAnUnreadAdjustmentSafeToRepeat() {
+        for (decision in listOf("SAME", "DISTINCT or SAME", "", "offline", "correction", "truncated")) {
+            var taps = 0
+            val wish = Asked("바람을 한 단계 올려 줘")
+            val agent = Agent({ order -> when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "act" -> {
+                    assertEquals(1, ++taps)
+                    JSONObject().put("did", 1).put("unseen", "no picture")
+                }
+                else -> view("button|올리기|", if (taps == 0) "item|약풍|" else "item|중풍|").put("truncated", decision == "truncated")
+            } }, { m, _ -> when {
+                m.routing() -> "TASK"
+                m.counting() -> "KEEP"
+                "Before the earlier press:" in m.getJSONObject(m.length() - 1).optString("content") -> when (decision) {
+                    "truncated" -> error("Cannot distinguish incomplete screens")
+                    "offline" -> throw ServerFailure("offline")
+                    "correction" -> if (wish.said.size == 1) {
+                        wish.change("천천히", "바람을 한 단계 천천히 올려 줘")
+                        "DISTINCT"
+                    } else "SAME"
+                    else -> decision
+                }
+                m.getJSONObject(m.length() - 1).optString("content").startsWith("Old request:") -> "NONE"
+                else -> "tap \"올리기\""
+            } })
+            val said = agent.run(wish)
+            if (decision == "offline") assertEquals("offline", said) else assertTrue(agent.finish(wish.revision, said)!!.restate)
+            assertEquals(1, taps)
+        }
     }
 
     @Test fun pressesBeforeAnOppositeChangeCannotProveTheNetResult() {
