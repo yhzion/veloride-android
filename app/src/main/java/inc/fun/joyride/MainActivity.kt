@@ -54,6 +54,7 @@ open class MainActivity internal constructor(
     private val back = OnBackInvokedCallback { goBack() }
     private lateinit var container: ScrollView
     private lateinit var pages: FrameLayout
+    private var columnPad = 0
     private val current get() = pages.getChildAt(pages.childCount - 1)
     private lateinit var page: Page
     private var unwrapped = false
@@ -80,8 +81,9 @@ open class MainActivity internal constructor(
             setOnApplyWindowInsetsListener { v, insets ->
                 val safe = insets.getInsets(WindowInsets.Type.systemBars() or
                     WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
-                val pad = ((windowManager.currentWindowMetrics.bounds.width() - safe.left - safe.right - dp(520)) / 2).coerceAtLeast(0)
-                v.setPadding(safe.left + pad, safe.top, safe.right + pad, safe.bottom)
+                v.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+                columnPad = ((windowManager.currentWindowMetrics.bounds.width() - safe.left - safe.right - dp(COLUMN_WIDTH_DP)) / 2).coerceAtLeast(0)
+                applyColumnPadding()
                 insets
             }
         }
@@ -154,6 +156,7 @@ open class MainActivity internal constructor(
         // A key must not end up in a screenshot, also not in one this app takes itself.
         if (next == Page.MODEL || next == Page.DECISIONS) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        applyColumnPadding()
         pages.addView(screen, MATCH_PARENT, MATCH_PARENT)
         if (intro != null) {
             // Cover the greeting in place. Joy stays at his final pose until the new page passes.
@@ -168,6 +171,11 @@ open class MainActivity internal constructor(
         if (next != Page.WELCOME && next != Page.HOME)
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back)
         refresh()
+    }
+
+    private fun applyColumnPadding() {
+        val pad = if (::page.isInitialized && page == Page.HOME) 0 else columnPad
+        pages.setPadding(pad, 0, pad, 0)
     }
 
     private fun goBack() {
