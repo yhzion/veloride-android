@@ -837,7 +837,7 @@ class AgentTest {
             val said = agent.run(wish)
             assertEquals(failure, 1, presses)
             assertTrue(agent.done().single().second.single().startsWith("tap \"크게\" -> done"))
-            val expected = if (failure.endsWith("unavailable")) "모델 서버 오류로 멈췄어요. 현재 상태에서 할 일을 다시 말씀해 주세요."
+            val expected = if (failure.endsWith("unavailable")) "${if (failure == "scope unavailable") "timeout" else "offline"} 현재 상태에서 할 일을 다시 말씀해 주세요."
                 else "어느 횟수인지 확인하지 못해 멈췄어요. 현재 상태에서 더 할 횟수와 대상을 다시 말씀해 주세요."
             assertEquals(Agent.Finish(expected, restate = true), agent.finish(wish.revision, said))
         }
@@ -864,6 +864,135 @@ class AgentTest {
             if (alreadyPressed) assertEquals(Agent.Finish("바뀐 요청을 이어서 처리하지 못했어요. 현재 상태에서 할 일을 다시 말씀해 주세요.", restate = true), end)
             else assertNull(end)
             assertEquals(if (alreadyPressed) 1 else 0, presses)
+        }
+    }
+
+    @Test fun anUnreadPressIsNeitherCountedAsSuccessNorRepeatedAfterACorrection() {
+        for (decision in listOf("TOTAL", "UNCLEAR", "KEEP", "offline")) {
+            val wish = Asked("글자 두 단계 더 크게 해 줘")
+            var taps = 0
+            fun revise() = wish.change("아니 세 단계", "글자 세 단계 더 크게 해 줘")
+            val agent = Agent({ order -> when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "act" -> {
+                    assertEquals(1, ++taps)
+                    if (decision != "offline") revise()
+                    JSONObject().put("did", 1).put("unseen", "no picture")
+                }
+                else -> view("button|크게|")
+            } }, { m, _ -> when {
+                m.routing() -> "TASK"
+                m.counting() -> decision
+                taps == 1 && decision == "offline" -> { revise(); throw ServerFailure("offline") }
+                m.getJSONObject(m.length() - 1).optString("content").startsWith("Old request:") -> "NONE"
+                else -> "tap \"크게\""
+            } })
+            val said = agent.run(wish)
+            assertEquals(1, taps)
+            assertTrue(agent.finish(wish.revision, said)!!.restate)
+            assertTrue("could not be read" in agent.done().single().second.single())
+        }
+    }
+
+    @Test fun interveningActionsDoNotResetACorrectedTotal() {
+        for (between in listOf("wait", "scroll down", "tap \"메뉴\"", "tap \"크게\"")) {
+            val wish = Asked("글자 두 단계 더 크게 해 줘")
+            var deliveries = 0
+            var changes = 0
+            fun screen() = view("button|크게|", "button|메뉴|", "item|$changes|")
+            val agent = Agent({ order -> when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "act" -> {
+                    val step = order.list("steps").single()
+                    if (++deliveries == 2) {
+                        assertEquals(between.substringBefore(' '), step.getString("do"))
+                        if (between.startsWith("tap")) assertEquals(if ("메뉴" in between) 2 else 1, step.getInt("id"))
+                        wish.change("아니 세 단계", "글자 세 단계 더 크게 해 줘")
+                    } else {
+                        assertEquals(1, step.getInt("id"))
+                        assertTrue(++changes <= 3)
+                    }
+                    screen().put("did", 1)
+                }
+                else -> screen()
+            } }, { m, _ -> when {
+                m.routing() -> "TASK"
+                m.counting() -> if ("메뉴" in m.getJSONObject(m.length() - 1).getString("content")) "KEEP" else "TOTAL"
+                m.verifying() -> if (changes == 3) "VERIFIED" else "MORE"
+                m.getJSONObject(m.length() - 1).optString("content").startsWith("Old request:") -> "NONE"
+                m.getJSONObject(m.length() - 1).optString("content").contains("Pressed:") ->
+                    if ("Pressed: 3 times" in m.getJSONObject(m.length() - 1).getString("content")) "ALL" else "MORE"
+                deliveries == 1 -> between
+                deliveries > 1 -> "tap \"크게\" \"크게\""
+                else -> "tap \"크게\""
+            } })
+            assertNull(between, agent.run(wish))
+            assertEquals(between, 3, changes)
+        }
+    }
+
+    @Test fun aSecondLaunchCorrectionRetiresTheOldPressCount() {
+        for (duringSelection in listOf(true, false)) {
+            val wish = Asked("내 일정 보여 줘")
+            val opened = mutableListOf<String>()
+            var taps = 0
+            fun change() = wish.change("아니 하늘", "하늘 열어 줘")
+            fun phone(order: JSONObject) = when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "act" -> {
+                    assertEquals(1, ++taps)
+                    wish.change("아니 누리 열어 줘", "누리 열어 줘")
+                    view("item|오늘|").put("did", 1)
+                }
+                "launchers" -> {
+                    if (duringSelection && wish.words == "누리 열어 줘") change()
+                    JSONObject().put("launchers", JSONObject().put("누리", "example.one/Main").put("하늘", "example.two/Main"))
+                }
+                "launch" -> {
+                    opened += order.getString("name")
+                    if (!duringSelection && opened.last() == "누리") change()
+                    JSONObject().put("package", order.getString("component").substringBefore('/'))
+                }
+                else -> view("button|메뉴|")
+            }
+            val answer: (JSONArray, Boolean) -> String = { m, _ -> when {
+                !m.routing() -> "tap \"메뉴\""
+                taps == 0 -> "TASK"
+                else -> "APP ${wish.words.substringBefore(' ')}"
+            } }
+            val first = Agent(::phone, answer)
+            val said = first.run(wish)
+            assertNull(first.finish(wish.revision, said))
+            val last = Agent(::phone, answer, before = first.done())
+            assertNull(last.run(wish))
+            assertEquals(if (duringSelection) listOf("하늘") else listOf("누리", "하늘"), opened)
+            assertEquals(1, taps)
+        }
+    }
+
+    @Test fun aServerFailureWithoutACorrectionKeepsTheCauseAndFollowUp() {
+        for (reason in listOf("Connect to Tailscale first.", "The server didn’t accept the API key.", "The server took too long to answer.")) {
+            val wish = Asked("내 일정 보여 줘")
+            var taps = 0
+            val agent = Agent({ order -> when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "act" -> view("item|오늘|").put("did", ++taps)
+                else -> view("button|메뉴|")
+            } }, { m, _ -> when {
+                m.routing() -> "TASK"
+                taps == 0 -> "tap \"메뉴\""
+                else -> throw ServerFailure(reason)
+            } })
+            val message = agent.run(wish)
+            val end = agent.finish(wish.revision, message)!!
+            assertFalse(end.restate)
+            wish.end(end.message)
+            assertEquals(reason, wish.reply)
+            assertEquals(1, taps)
+            assertEquals(wish.first, joined("다시 해 봐", wish) { m ->
+                assertTrue("Answer: $reason" in m.getJSONObject(m.length() - 1).getString("content"))
+                wish.first
+            })
         }
     }
 

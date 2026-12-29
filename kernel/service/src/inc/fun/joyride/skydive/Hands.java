@@ -204,6 +204,13 @@ final class Hands implements AutoCloseable {
             if ((text.length() == 1 && Character.isLetter(text.charAt(0))) || !words.contains(text)) words.add(text);
         }
 
+        void picked(AccessibilityNodeInfo child, String value, boolean partOfLabel) {
+            if (value.isEmpty() || !(child.isEditable() || String.valueOf(child.getClassName()).endsWith("EditText"))) return;
+            wheelValue = value;
+            if (!partOfLabel && words.isEmpty()) words.add(value);
+            state = (state + " value " + value).trim();
+        }
+
         String label() { return String.join(" · ", words); }
 
         String head() { return words.isEmpty() ? "" : words.get(0); }
@@ -957,12 +964,7 @@ final class Hands implements AutoCloseable {
             here = null;
         }
         String words = words(n);
-        // A native picker reports its selected value on the editable child, between the two adjacent options.
-        if (owner != null && owner.role.equals("wheel") && (n.isEditable() || String.valueOf(n.getClassName()).endsWith("EditText")) && !words.isEmpty()) {
-            owner.wheelValue = words;
-            if (owner.words.isEmpty()) owner.words.add(words);
-            owner.state = (owner.state + " value " + words).trim();
-        }
+        if (owner != null && owner.role.equals("wheel")) owner.picked(n, words, here == owner);
         if (!words.isEmpty()) {
             if (pane != null && n != pane.node && !box.isEmpty() && !pane.exposed.quickReject(box)
                     && (pane.exposed.isRect() || new Region(box).op(pane.exposed, Region.Op.INTERSECT))
@@ -990,8 +992,11 @@ final class Hands implements AutoCloseable {
         if (n == e.node) e.state = state(n);
         for (int i = 0; i < n.getChildCount(); i++) {
             AccessibilityNodeInfo child = n.getChild(i);
-            if (child != null && child.isVisibleToUser() && !child.isClickable() && !child.isLongClickable() && !child.isEditable()
-                    && child.getRangeInfo() == null && !child.isScrollable()) {
+            if (child == null || !child.isVisibleToUser()) continue;
+            boolean part = !child.isClickable() && !child.isLongClickable() && !child.isEditable()
+                    && child.getRangeInfo() == null && !child.isScrollable();
+            if (e.role.equals("wheel")) e.picked(child, words(child), part);
+            if (part) {
                 if (child.isCheckable()) e.state = child.isChecked() ? "on" : "off";
                 say(child, e);
             }
@@ -1376,7 +1381,13 @@ final class Hands implements AutoCloseable {
 
     static boolean protectedAction(String words) {
         String caption = caption(words);
-        return captionOwner(caption) != JOY || SENDS.matcher(caption).find() || CONFIRMS.matcher(caption).find() || ONCE.matcher(caption).find();
+        if (captionOwner(caption) != JOY || reserved(caption)) return true;
+        String whole = wholeCaption(caption);
+        return !whole.equals(caption) && (CONFIRMS.matcher(whole).matches() || SENDS.matcher(whole).matches() || ONCE.matcher(whole).matches());
+    }
+
+    private static boolean reserved(String caption) {
+        return SENDS.matcher(caption).find() || CONFIRMS.matcher(caption).find() || ONCE.matcher(caption).find();
     }
 
     private static void reserve(CharSequence words) throws Refused {
@@ -1791,11 +1802,15 @@ final class Hands implements AutoCloseable {
         return label.replace("\u00ad", "").replace("\u2060", "").replace("\u200d", "").replace("\ufeff", "");
     }
 
+    private static String wholeCaption(String caption) {
+        return caption.replace(" · ", "").replace("\u200b", "");
+    }
+
     private static int captionOwner(String caption) {
         if (FILTER.matcher(caption).matches()) return JOY;
         // Try a whole split command as well, without joining parts of a longer title.
         String text = caption.replace(" · ", " ");
-        String whole = caption.replace(" · ", "").replace("\u200b", "");
+        String whole = wholeCaption(caption);
         if (!whole.equals(caption) && OWN_HAND.matcher(whole).matches()) return OWNER;
         String joined = letters(caption);
         if (!joined.equals(caption)) {

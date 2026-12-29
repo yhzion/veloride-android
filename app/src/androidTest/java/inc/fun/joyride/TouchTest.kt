@@ -540,6 +540,18 @@ class TouchTest {
         assertEquals("Alloy=1", hits())
     }
 
+    @Test fun splitConfirmationStaysProtectedAndAWheelValueIsReadOnce() {
+        val view = looked("captions", "월")
+        val wheel = view.list("elements").single { it.getString("role") == "wheel" }
+        assertEquals("월", wheel.getString("label"))
+        assertEquals("value 월", wheel.getString("state"))
+        assertTrue(view.list("elements").any { it.getString("label") == "확 · 인" })
+        rejected(view, "double \"확\"", "own hand")
+        assertEquals("", hits())
+        delivered(ask("look"), "tap \"월\"")
+        assertEquals("month=1", hits())
+    }
+
     @Test fun aPriceCheckDoesNotAuthorizeAChangedTargetOrAPathToPay() {
         val clock = "상품 · 9,900원 · 5초"
         for (action in listOf("tap", "hold", "drag", "name")) {

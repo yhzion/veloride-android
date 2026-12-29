@@ -496,7 +496,7 @@ public final class Stage extends Activity {
         rows.setOrientation(LinearLayout.VERTICAL);
         rows.setPadding(40, 160, 40, 0);
         all.addView(rows);
-        for (String caption : new String[] {"Allow", "Alloy"}) {
+        for (String caption : new String[] {"Allow", "Alloy", "확인"}) {
             LinearLayout word = new LinearLayout(this);
             word.setOnClickListener(v -> count(caption));
             for (int i = 0; i < caption.length(); i++) {
@@ -507,6 +507,21 @@ public final class Stage extends Activity {
             }
             rows.addView(word);
         }
+        LinearLayout picker = new LinearLayout(this) {
+            @Override public void onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo node) {
+                super.onInitializeAccessibilityNodeInfo(node);
+                node.setClassName("android.widget.NumberPicker");
+                node.addAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
+            }
+        };
+        picker.setOnClickListener(v -> count("month"));
+        TextView value = new TextView(this) {
+            @Override public CharSequence getAccessibilityClassName() { return "android.widget.EditText"; }
+        };
+        value.setText("월");
+        value.setTextSize(26);
+        picker.addView(value);
+        rows.addView(picker);
     }
 
     /** A low row that goes on to the right, above a list that goes on downwards. */

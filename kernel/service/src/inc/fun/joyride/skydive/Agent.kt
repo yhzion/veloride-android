@@ -516,6 +516,33 @@ private fun newRows(seen: MutableMap<String, MutableSet<String>>, pkg: String, a
     return fresh
 }
 
+/** A delivery without a picture is not a successful change, nor permission to try it again. */
+private class PressCount(val name: String, var revision: Asked.Revision) {
+    var successful = 0
+    private var uncertain = false
+    var unseen = false
+        set(value) { field = value; if (value) uncertain = true }
+    private var beforeExtra = 0
+    val times get() = successful - beforeExtra
+
+    fun revise(turn: Asked.Revision, scope: PressScope): Boolean {
+        when (scope) {
+            PressScope.TOTAL -> {
+                if (uncertain) return false
+                beforeExtra = 0
+            }
+            PressScope.EXTRA -> {
+                beforeExtra = successful
+                unseen = false
+            }
+            PressScope.KEEP -> Unit
+            PressScope.UNCLEAR -> return false
+        }
+        revision = turn
+        return true
+    }
+}
+
 /**
  * Carries out one request: looks, asks the model for the next step, acts, looks again.
  * [hands] is [Hands.ask]; [ask] sends a conversation to the model, which may think first if told so. Both block.
@@ -526,7 +553,8 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
     private val before = before.toMutableList()
     private val steps = mutableListOf<String>()
 
-    private var successful = 0
+    private var deliveredPress = false
+    private var serverFailure: String? = null
     private var needsRestatement = false
 
     data class Finish(val message: String?, val restate: Boolean = false)
@@ -535,7 +563,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
     fun finish(latest: Asked.Revision, message: String?): Finish? = when {
         needsRestatement -> Finish(message, restate = true)
         latest === revision -> Finish(message)
-        successful > 0 -> Finish("바뀐 요청을 이어서 처리하지 못했어요. 현재 상태에서 할 일을 다시 말씀해 주세요.", restate = true)
+        deliveredPress -> Finish("${serverFailure ?: "바뀐 요청을 이어서 처리하지 못했어요."} 현재 상태에서 할 일을 다시 말씀해 주세요.", restate = true)
         else -> null
     }
 
@@ -601,14 +629,15 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
     fun run(request: Asked, settle: () -> Unit = {}): String? {
         needsRestatement = false
         revision = request.revision
-        successful = 0
+        deliveredPress = false
+        serverFailure = null
         return try {
             perform(request, settle)
         } catch (e: ServerFailure) {
-            if (successful == 0) throw e
-            record?.add("model failed after pressing", "status" to e.status)
-            needsRestatement = true
-            "모델 서버 오류로 멈췄어요. 현재 상태에서 할 일을 다시 말씀해 주세요."
+            if (!deliveredPress) throw e
+            record?.add("model failed after pressing", "status" to e.status, "why" to e.message)
+            serverFailure = e.message
+            e.message
         }
     }
 
@@ -671,8 +700,13 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         var rejectedCompletion = false
         val rejectedScreens = mutableSetOf<String>()
         val rejectedReplies = mutableSetOf<Pair<String, String>>()
-        var button: String? = null
-        var beforeExtra = 0
+        val presses = mutableMapOf<Pair<String, String>, PressCount>()
+        var lastPress: PressCount? = null
+        fun scope(count: PressCount, turn: Asked.Revision): PressScope {
+            val prior = count.revision
+            val updates = turn.said.subList(prior.said.size, turn.said.size)
+            return pressScope(prior.words, count.name, updates, turn.words) { ask(it, true) }
+        }
         var noted = 0
         var lastView: JSONObject? = null
         repeat(MAX_STEPS) {
@@ -688,10 +722,8 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 until = System.nanoTime() + LIMIT_MS * 1_000_000
                 val revised = requestRoute(wish) { ask(it, false) }
                 if (current() !== turn) return@repeat
-                val scope = button?.takeIf { successful > 0 && revised !is RequestRoute.App }?.let { repeated ->
-                    val updates = turn.said.subList(revision.said.size, turn.said.size)
-                    pressScope(heard, repeated, updates, wish) { ask(it, true) }
-                } ?: PressScope.KEEP
+                val repeated = lastPress?.takeUnless { revised is RequestRoute.App }
+                val scope = if (repeated != null) scope(repeated, turn) else PressScope.KEEP
                 if (current() !== turn) return@repeat
                 panelPending = revised == RequestRoute.MediaPanel
                 rejectedCompletion = false
@@ -708,13 +740,11 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 before += done
                 revision = turn
                 steps.clear()
-                if (revised is RequestRoute.App) return launch(revised.name, words)
-                when (scope) {
-                    PressScope.TOTAL -> beforeExtra = 0
-                    PressScope.EXTRA -> beforeExtra = successful
-                    PressScope.KEEP -> Unit
-                    PressScope.UNCLEAR -> return restatePresses()
+                if (revised is RequestRoute.App) {
+                    deliveredPress = false
+                    return launch(revised.name, words)
                 }
+                if (repeated != null && !repeated.revise(turn, scope)) return restatePresses()
                 cleared.clear()
                 kept.clear()
                 goal = goal(wish)
@@ -733,7 +763,14 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             record?.add("step", "app" to view.getString("app"), "screen" to describe(view).take(1500), "asked" to wish, "thinking" to thinking,
                 "model" to answer, "ms" to ms(began))
             if (current() !== turn) return@repeat
-            val reply = understand(answer, view)
+            val proposal = understand(answer, view)
+            // A batch must not pass a corrected control without checking its count first.
+            val batch = proposal.steps
+            val packageName = view.getString("package")
+            val repeatedAt = if (turn.said.size > 1 && batch.size > 1) batch.indexOfFirst { step ->
+                step.button?.let { presses[packageName to it] } != null
+            } else -1
+            val reply = if (repeatedAt < 0) proposal else Reply(batch.take(maxOf(1, repeatedAt)))
             if (think > 0) think--
             val thought = ms(began)
             val said = reply.say
@@ -813,8 +850,15 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 return@repeat
             }
             // Where every press shows another value, the model would go on pressing.
-            val times = successful - beforeExtra
-            val same = button?.takeIf { times > 0 && it == reply.steps.firstOrNull()?.button }?.substringAfter('"')?.substringBefore('"')
+            val next = reply.steps.firstOrNull()?.button?.let { presses[packageName to it] }
+            if (next != null && next.revision !== turn) {
+                val scope = scope(next, turn)
+                if (current() !== turn) return@repeat
+                if (!next.revise(turn, scope)) return restatePresses()
+            }
+            if (next != null && next.unseen && turn.said.size > 1) return restatePresses()
+            val times = next?.times ?: 0
+            val same = next?.takeIf { times > 0 }?.name?.substringAfter('"')?.substringBefore('"')
             val enough = same != null && pressedEnough(wish, same, times) { ask(it, false) }
             if (enough) record?.add("enough", "button" to same, "times" to times)
             if (reply.done || enough) {
@@ -878,6 +922,8 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             if (current() !== turn) return@repeat
             val start = System.nanoTime()
             val after = hands(op("act").put("look", view.getInt("look")).put("steps", JSONArray(reply.steps.map { it.order })).put("cleared", JSONArray(cleared)))
+            val did = reply.steps.take(after.optInt("did"))
+            if (did.any { it.order.getString("do") == "tap" }) deliveredPress = true
             val needsReadback = exact != null && exact.getString("do") !in setOf("double", "hold-drag")
             if (delivery != null && after.optInt("did") > 0 && (after.has("unseen") || after.has("self") || needsReadback && !after.has("checked"))) {
                 request.unconfirmed += delivery
@@ -908,7 +954,6 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 view = hands(op("look"))
                 return@repeat
             }
-            val did = reply.steps.take(after.getInt("did"))
             fun refusal() {
                 if (!after.has("refused")) return
                 steps += reply.steps[did.size].words + " -> FAILED: " + after.getString("refused")
@@ -916,6 +961,12 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 think = maxOf(think, 1)
             }
             if (after.has("unseen")) {
+                for (step in did) {
+                    val name = step.button ?: continue
+                    val count = presses.getOrPut(pkg to name) { PressCount(name, turn) }
+                    count.unseen = true
+                    lastPress = count
+                }
                 // Told as a failure, it would be done a second time.
                 acted = true
                 ownHand = false
@@ -939,9 +990,10 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                     tried.merge(press, -1, Int::plus)
                 } else if (scrolling || gesture || change != REPAINTED && change != NEARBY) tried.merge(onScreen, 1, Int::plus)
                 for (step in did) {
-                    if (dead || step.button == null || step.button != button) beforeExtra = 0
-                    successful = if (dead || step.button == null) 0 else if (step.button == button) successful + 1 else 1
-                    button = step.button
+                    val name = step.button ?: continue
+                    val count = presses.getOrPut(pkg to name) { PressCount(name, turn) }
+                    if (!dead) count.successful++
+                    lastPress = count
                 }
                 // A map or a video shows another result with the same controls.
                 if (change != NOTHING) rejectedScreens.clear()
@@ -971,7 +1023,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
 
     private fun verify(request: String, view: JSONObject, steps: List<String>, counted: String?, times: Int): String {
         val history = steps.joinToString("\n").ifEmpty { "(no actions)" }
-        val count = if (counted == null) "" else "\nConsecutive successful changes from pressing $counted: $times"
+        val count = if (counted == null) "" else "\nCounted successful changes from pressing $counted: $times"
         return ask(JSONArray().put(message("system", VERIFY))
             .put(turn(describe(view), history + count, actionRequest(request), view.getString("image"))), true).trim()
             .removeSuffix(".").uppercase().let { if (it == "VERIFIED" || it == "MORE") it else "UNKNOWN" }
