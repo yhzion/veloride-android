@@ -39,13 +39,20 @@ class TailnetStateTest {
         assertTrue(read("NeedsMachineAuth") is TailnetState.Blocked)
     }
 
-    @Test fun aStartThatFailedIsTriedAgain() {
+    @Test fun disabledTailnetNeverResumes() {
+        assertFalse(resumes(false, null))
         val job = Job()
+        assertFalse(resumes(false, job))
+        job.complete()
+        assertFalse(resumes(false, job))
+    }
+
+    @Test fun enabledTailnetStartsOnceAndRetriesOnlyAfterTheJobEnds() {
         assertTrue(resumes(true, null))
+        val job = Job()
         assertFalse(resumes(true, job))
         job.complete()
         assertTrue(resumes(true, job))
-        assertFalse(resumes(false, job))
     }
 
     @Test fun hostnamesAreValidDnsLabels() {
