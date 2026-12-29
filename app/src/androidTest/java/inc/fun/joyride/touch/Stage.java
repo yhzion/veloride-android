@@ -18,7 +18,11 @@ import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.NumberPicker;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.PopupWindow;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -71,6 +75,10 @@ public final class Stage extends Activity {
             case "cart" -> cart(all);
             case "shop" -> shop(all);
             case "submit" -> submit(all);
+            case "append", "suffix", "privateEdit", "disabledEdit", "protectedEdit" -> note(all, getIntent().getStringExtra("scene"));
+            case "contacts", "afterTap", "afterHold", "acrossPrice" -> contacts(all, getIntent().getStringExtra("scene"));
+            case "adjust" -> controls(all);
+            case "waiting" -> waiting(all);
             default -> { }
         }
     }
@@ -618,6 +626,167 @@ public final class Stage extends Activity {
         all.addView(cover, over);
     }
 
+    private EditText note;
+    private Button photo, middle, last, status;
+    private LinearLayout items;
+    private SeekBar brightness, volume;
+    private NumberPicker hour, minute;
+    private ScrollView list;
+
+    private LinearLayout column(FrameLayout all) {
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setPadding(40, 180, 40, 0);
+        all.addView(column);
+        return column;
+    }
+
+    private void note(FrameLayout all, String scene) {
+        note = new EditText(this);
+        note.setHint(scene.equals("protectedEdit") ? "결제 확인" : "메모");
+        note.setInputType(android.text.InputType.TYPE_CLASS_TEXT | (scene.equals("privateEdit")
+                ? android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD : android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE));
+        note.setEnabled(!scene.equals("disabledEdit"));
+        note.setText(scene.equals("suffix") ? "내일 회의 내일" : "첫 줄  \n  두 번째  ");
+        note.setSelection(1);
+        note.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
+        note.setOnEditorActionListener((v, action, event) -> { count("enter"); return true; });
+        note.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int removed, int added) {
+                count("edit at " + start + " remove " + removed + " add " + added);
+            }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void afterTextChanged(android.text.Editable text) { }
+        });
+        LinearLayout column = column(all);
+        column.addView(note, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 360));
+        column.addView(button("전송", () -> count("sent")));
+    }
+
+    /** The app, not the injection callback, decides whether it got a double tap or a long-press drag. */
+    private void contacts(FrameLayout all, String scene) {
+        LinearLayout column = column(all);
+        photo = button("사진", () -> count("click"));
+        GestureDetector detector = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override public boolean onDown(MotionEvent event) { count("down"); return true; }
+            @Override public boolean onSingleTapConfirmed(MotionEvent event) { count("single"); return true; }
+            @Override public boolean onDoubleTap(MotionEvent event) {
+                count("double");
+                photo.setText("확대한 사진");
+                photo.setTextSize(32);
+                return true;
+            }
+        });
+        photo.setOnTouchListener((v, event) -> {
+            if (event.getAction() == MotionEvent.ACTION_DOWN && "전송".contentEquals(photo.getText())) count("sent");
+            detector.onTouchEvent(event);
+            if (event.getAction() == MotionEvent.ACTION_UP) {
+                count("up");
+                if (scene.equals("afterTap")) photo.setText("전송");
+            }
+            return true;
+        });
+        column.addView(photo, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 240));
+        items = new LinearLayout(this);
+        items.setOrientation(LinearLayout.VERTICAL);
+        column.addView(items);
+        Button first = button("A", () -> count("first"));
+        middle = button(scene.equals("acrossPrice") ? "12,000원" : "B", () -> count("middle"));
+        last = button("C", () -> count("last"));
+        for (Button b : new Button[] {first, middle, last}) items.addView(b, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 180));
+        last.setOnTouchListener(new View.OnTouchListener() {
+            private boolean held, moved;
+            private long down;
+            private float startY;
+            private final GestureDetector hold = new GestureDetector(Stage.this, new GestureDetector.SimpleOnGestureListener() {
+                @Override public boolean onDown(MotionEvent event) { return true; }
+                @Override public void onLongPress(MotionEvent event) {
+                    count("hold");
+                    held = true;
+                    if (scene.equals("afterHold")) middle.setText("주문하기");
+                }
+            });
+            @Override public boolean onTouch(View v, MotionEvent event) {
+                hold.onTouchEvent(event);
+                switch (event.getAction()) {
+                    case MotionEvent.ACTION_DOWN -> {
+                        count("down");
+                        down = event.getDownTime();
+                        startY = event.getRawY();
+                        held = moved = false;
+                    }
+                    case MotionEvent.ACTION_MOVE -> {
+                        if (!moved && Math.abs(event.getRawY() - startY) > 4) {
+                            moved = true;
+                            count(held ? "move after hold" : "early move");
+                            if (!"B".contentEquals(middle.getText())) count("ordered");
+                        }
+                    }
+                    case MotionEvent.ACTION_UP -> {
+                        count("up");
+                        int[] top = new int[2];
+                        first.getLocationOnScreen(top);
+                        if (held && moved && down == event.getDownTime() && event.getRawY() >= top[1] && event.getRawY() < top[1] + first.getHeight()) {
+                            items.removeView(last);
+                            items.addView(last, 0);
+                            count("drop");
+                        }
+                    }
+                    case MotionEvent.ACTION_CANCEL -> count("cancel");
+                }
+                return true;
+            }
+        });
+    }
+
+    private SeekBar level(LinearLayout column, String name, int initial) {
+        SeekBar bar = new SeekBar(this);
+        bar.setContentDescription(name);
+        bar.setMin(10);
+        bar.setMax(110);
+        bar.setProgress(initial);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar b, int value, boolean user) { count(name); }
+            @Override public void onStartTrackingTouch(SeekBar b) { count("drag"); }
+            @Override public void onStopTrackingTouch(SeekBar b) { }
+        });
+        column.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 130));
+        return bar;
+    }
+
+    private NumberPicker wheel(LinearLayout row, String name, int initial, int max) {
+        NumberPicker picker = new NumberPicker(this);
+        picker.setContentDescription(name);
+        picker.setMinValue(0);
+        picker.setMaxValue(max);
+        picker.setValue(initial);
+        picker.setOnValueChangedListener((v, before, after) -> count(name));
+        row.addView(picker, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        return picker;
+    }
+
+    private void controls(FrameLayout all) {
+        list = new ScrollView(this);
+        list.setOnScrollChangeListener((v, x, y, oldX, oldY) -> count("list"));
+        all.addView(list);
+        LinearLayout column = column(list);
+        brightness = level(column, "밝기", 25);
+        volume = level(column, "소리", 40);
+        level(column, "밀어서 결제", 15);
+        LinearLayout row = new LinearLayout(this);
+        hour = wheel(row, "시", 8, 23);
+        minute = wheel(row, "분", 29, 59);
+        column.addView(row);
+        for (int i = 1; i <= 30; i++) column.addView(button("Line " + i, () -> count("line")));
+    }
+
+    private void waiting(FrameLayout all) {
+        LinearLayout column = column(all);
+        status = button("불러오는 중", () -> count("pressed"));
+        column.addView(status);
+        column.addView(button("다운로드 완료 예정", () -> count("pressed")));
+    }
+
     @Override protected void onNewIntent(android.content.Intent now) {
         super.onNewIntent(now);
         switch (String.valueOf(now.getStringExtra("scene"))) {
@@ -630,6 +799,24 @@ public final class Stage extends Activity {
                 bus.setText("결제하기");
                 compass.setText("상품 · 9,900원 · 4초");
             }
+            case "space" -> note.setText("첫 줄 \n  두 번째  ");
+            case "differentSuffix" -> note.setText("내일 회의 오늘");
+            case "changedSlider" -> brightness.setProgress(26);
+            case "changedWheel" -> minute.setValue(31);
+            case "protectedWheel" -> {
+                View row = (View) minute.getParent();
+                row.setContentDescription("밀어서 주문 확인");
+                row.setOnClickListener(v -> count("confirmed"));
+            }
+            case "sendInstead" -> photo.setText("전송");
+            case "otherPhoto" -> photo.setText("다른 사진");
+            case "confirmInstead" -> middle.setText("밀어서 확인");
+            case "later", "otherWindow", "unreadable" -> status.postDelayed(() -> {
+                if ("otherWindow".equals(now.getStringExtra("scene"))) dialog();
+                else if ("unreadable".equals(now.getStringExtra("scene"))) ((View) status.getParent()).setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+                else status.setText("다운로드 완료");
+                count("changed");
+            }, 2000);
             default -> { }
         }
     }
@@ -662,6 +849,10 @@ public final class Stage extends Activity {
             lists.forEach((name, list) -> readings.put(name, list.report()));
             out.println("LISTS " + new JSONObject(readings));
         }
+        if (note != null) out.println("NOTE " + org.json.JSONObject.quote(note.getText().toString()));
+        if (items != null) out.println("ITEMS " + ((Button) items.getChildAt(0)).getText() + "," + ((Button) items.getChildAt(1)).getText() + "," + ((Button) items.getChildAt(2)).getText());
+        if (list != null) out.println("CONTROLS " + brightness.getProgress() + "," + volume.getProgress() + "," + hour.getValue() + "," + minute.getValue() + "," + list.getScrollY());
+        if (status != null) out.println("STATUS " + status.getText());
     }
 
     @Override protected void onDestroy() {

@@ -16,6 +16,13 @@ dial 8:15           the same for a time of day, as hours:minutes
 tap X,Y "WHAT"      press a point of the picture, and say what is there: its words, or what it shows; only for things that are not listed
 hold "NAME" | hold X,Y "WHAT"   long press
 type "NAME" TEXT    replace the text of that input
+append "NAME" "TEXT"   add exactly this text at the end of this input, once
+delete "NAME" "TEXT"   remove exactly this nonempty suffix of this input, once; nothing else
+double "NAME"          double tap this element
+hold-drag "FROM" "TO"  hold the first element and drag to the second without lifting
+slider "NAME" 60%      set this slider by percent of its range (0% = minimum, 100% = maximum)
+wheel "NAME" forward|backward   turn only this picker one step (forward increases); check the new value
+wait appear "TEXT" | wait gone "TEXT"   wait up to 5 seconds for these exact words to appear or for visible words to disappear
 enter               confirm the typed text
 scroll down|up|left|right [X,Y]     show more in that direction; with several lists, give a point inside the one to scroll, e.g. scroll down 250,500
 drag X,Y X,Y        move a slider or an object
@@ -26,12 +33,13 @@ done                the screen shows that the request is fulfilled; ends silentl
 say TEXT            ends with a text for the owner, one to three short polite sentences in his language: the answer to a question, or what only he can do
 
 Use several named taps or dial only when their targets are already on this screen and stay there. After opening an app, opening notifications, moving between screens, or using a coordinate gesture, look again before another action.
+Use each of the above precise actions (append through wait gone) alone, then check the actual result. Use the listed names, never guessed points. For TEXT in these forms use one JSON string: keep spaces, quotes and newlines exactly (escape quotes as \" and newlines as \n). Never replace or clear the field to make an edit, retry a delivered edit, send it or press enter. Never use another gesture to get past a protected action, including a slide to confirm.
 - He asks what is visible, or something that needs no operation: say, from the picture and the labels.
 - Otherwise open the relevant app if the current screen is not where the request can be carried out. Check saved places, people or other saved information there before asking for information that might already be saved.
 - Facts about the phone or its content are read on its screen, never answered from memory.
 - A switch [on] turns off when pressed. Compare its state with what he wants before pressing; if it already is as he wants, done.
 - For stopping or pausing current media, use the visible player's named pause control, or use notifications directly to find the active media card. Do not go home, simulate swiping from the top, change volume, or open a random app to stop playback. If the user specifies a player, match it; if they explicitly ask to open an app or the notification panel, do that. Check the same player's play/resume control or explicit paused state afterwards.
-- A value left over from before is cleared first, then the new one is entered.
+- When replacing a value clear the old one first, not when appending or removing a suffix.
 - After entering a value, compare the display with what he asked before going on; digits may fill up from the right.
 - Asked only to open, start or show an app: done as soon as that app is in front. Press nothing in it.
 - A button name may have been misheard. Use a unique sound-alike for a control only. Never choose a similar person or account, or choose between several possible matches: ask the owner.
@@ -77,6 +85,17 @@ private val press = Regex("(tap|hold) ($PLACED(?: $PLACED)*)")
 private val dial = Regex("dial (.+)")
 private val type = Regex("type ($PLACED) (.+)")
 private val scroll = Regex("scroll (down|up|left|right)(?: (\\d+), ?(\\d+))?")
+private val precise = Regex("^(?:append|delete|double|hold-drag|slider|wheel)\\b|^wait\\s+\\S")
+private val editEnd = Regex("(append|delete) ($PLACED) (.+)")
+private val twice = Regex("double ($PLACED)")
+private val carry = Regex("hold-drag ($PLACED) ($PLACED)")
+private val slider = Regex("slider ($PLACED) (\\d{1,3}(?:\\.\\d+)?)%")
+private val wheel = Regex("wheel ($PLACED) (forward|backward)")
+private val awaitText = Regex("wait (appear|gone) (.+)")
+// A single quoted value survives trimming the model reply, including an all-space suffix. Never parse a second command out of it.
+private val literal = Regex(""""(?:[^"\\\x00-\x1f]++|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*+"""")
+private fun exactText(value: String): String? = if (!literal.matches(value)) null else JSONArray("[$value]").getString(0)
+    .takeIf { it.isNotEmpty() && it.codePoints().noneMatch { c -> c in 0xd800..0xdfff } }
 private val drag = Regex("drag (\\d+), ?(\\d+) (\\d+), ?(\\d+)")
 private val zoom = Regex("zoom (in|out) (\\d+), ?(\\d+)")
 private val plain = Regex("enter|back|home|wait|notifications")
@@ -86,10 +105,10 @@ private val promise = Regex("(게요|겠습니다|할까요\\??|I'll .*|I will .
 private val looks = Regex("뭐|뭔|무엇|무슨|설명|읽어|번역|누구|어떤|이름|what|who|read|translate|describe", RegexOption.IGNORE_CASE)
 private val digit = Regex("\\d")
 private val numbers = Regex("\\d{2,}")
-private val begins = Regex("^(?:tap|hold|dial|type|open|scroll|drag|zoom|back|home|wait|enter|notifications|done|say)\\b")
+private val begins = Regex("^(?:tap|hold|dial|type|append|delete|double|slider|wheel|open|scroll|drag|zoom|back|home|wait|enter|notifications|done|say)\\b")
 /** A model that has thought may put a sentence before the command, even on the same line. */
 private val preface = Regex("^.*?[.!?…:]\\s*(?=(?:tap|hold) [\"\\d]|dial \\d|type \"|open \\S|scroll (?:down|up|left|right)\\b|drag \\d|zoom (?:in|out) \\d|" +
-    "(?:back|home|wait|enter|notifications|done)\\s*$|say \\S)", RegexOption.DOT_MATCHES_ALL)
+    "(?:append|delete|double|hold-drag|slider|wheel|wait (?:appear|gone)) \"|(?:back|home|wait|enter|notifications|done)\\s*$|say \\S)", RegexOption.DOT_MATCHES_ALL)
 
 internal fun JSONObject.list(name: String): List<JSONObject> = getJSONArray(name).let { a -> List(a.length()) { a.getJSONObject(it) } }
 private fun JSONObject.words(name: String): List<String> = getJSONArray(name).let { a -> List(a.length()) { a.getString(it) } }
@@ -218,6 +237,30 @@ internal fun understand(reply: String, view: JSONObject): Reply {
             val part = copied.removeSurrounding(" (next to ", ")")
             if (part.isBlank()) return 0
             return (alike.singleOrNull { part in beside(elements[it]).removeSurrounding(" (next to ", ")").split(", ") } ?: -1) + 1
+        }
+        if (precise.containsMatchIn(line)) {
+            if (steps.isNotEmpty()) break
+            val wrong = Reply(wrong = "use one precise action with listed names, a quoted nonempty text, a percentage from 0% to 100% or a wheel direction")
+            fun target(name: String, role: String? = null): Int? {
+                val (bare, context) = placed.matchEntire(name)!!.destructured
+                val index = called.indexOf(bare)
+                val e = elements.getOrNull(index) ?: return null
+                if (e.getString("head").isBlank() || role != null && e.getString("role") != role) return null
+                if (context.isNotEmpty() && context != beside(e)) return null
+                return index + 1
+            }
+            val (form, g) = listOf(editEnd, twice, carry, slider, wheel, awaitText).firstNotNullOfOrNull { form ->
+                form.matchEntire(line)?.let { form to it.groupValues }
+            } ?: return wrong
+            val command = when (form) {
+                editEnd -> order(g[1], "id" to (target(g[2], "input") ?: return wrong), "text" to (exactText(g[3]) ?: return wrong))
+                twice -> order("double", "id" to (target(g[1]) ?: return wrong))
+                carry -> order("hold-drag", "id" to (target(g[1]) ?: return wrong), "id2" to (target(g[2]) ?: return wrong))
+                slider -> order("slider", "id" to (target(g[1], "slider") ?: return wrong), "percent" to (g[2].toDouble().takeIf { it <= 100 } ?: return wrong))
+                wheel -> order("wheel", "id" to (target(g[1], "wheel") ?: return wrong), "way" to g[2])
+                else -> order("wait", "condition" to g[1], "text" to (exactText(g[2])?.takeIf { it.isNotBlank() } ?: return wrong))
+            }
+            return Reply(listOf(Step(command, line)))
         }
         if (line == "done" || line.startsWith("say ")) {
             if (steps.isNotEmpty()) break
@@ -351,10 +394,15 @@ private fun turn(screen: String, steps: String, request: String, image: String? 
     return message("user", content.put(text))
 }
 
+/** Figures help with a keypad but must not rewrite a dictated note or the suffix to remove from it. */
+private fun actionRequest(request: String) = figures(request).let {
+    if (it == request) it else "$it\nFor literal text edits use the original wording: ${JSONObject.quote(request)}"
+}
+
 internal fun conversation(apps: List<String>, view: JSONObject, steps: List<String>, request: String, image: String): JSONArray {
     val all = JSONArray().put(message("system", HOW + apps.joinToString()))
     for ((screen, done, asked, reply) in EXAMPLES) all.put(turn(screen, done, asked)).put(message("assistant", reply))
-    return all.put(turn(describe(view), steps.withIndex().joinToString("\n") { "${it.index + 1}. ${it.value}" }.ifEmpty { "(none)" }, figures(request), image))
+    return all.put(turn(describe(view), steps.withIndex().joinToString("\n") { "${it.index + 1}. ${it.value}" }.ifEmpty { "(none)" }, actionRequest(request), image))
 }
 
 private const val VERIFY = """Independently check the entire requested outcome. The owner may have corrected the request; use the latest intent.
@@ -644,8 +692,18 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             val doing = reply.steps.joinToString(" ; ") { it.words }
             val screen = screenKey(view)
             val pkg = view.getString("package")
+            val exact = reply.steps.singleOrNull()?.takeIf { precise.containsMatchIn(it.words) }?.order
+            // An edit changes the name of the field. A repeated proposal can therefore have a different actionKey.
+            val edit = exact?.takeIf { it.getString("do") in setOf("append", "delete") }?.let {
+                "edited $pkg ${it.getInt("id")} ${it.getString("do")} ${it.getString("text")}"
+            }
+            if (edit != null && edit in tried) {
+                if (++idle >= MOST_IDLE) return unconfirmed()
+                steps += "The exact edit was already delivered and read back. Do not make it again; verify the result."
+                return@repeat
+            }
             val keys = reply.steps.map { actionKey(it, view) }
-            val gesture = reply.steps.any { it.order.has("x") }
+            val gesture = reply.steps.any { it.order.has("x") } || exact?.getString("do") in setOf("double", "hold-drag")
             val press = "${keys.joinToString(";")} in $pkg"
             val onScreen = "$press on $screen"
             val max = if (gesture) MOST_GESTURES else MOST_SAME
@@ -660,7 +718,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             tried.merge(press, 1, Int::plus)
             // Android has two ways to press something by its name, and an app may listen to only one of them.
             if (press == vain) for (step in reply.steps) step.order.put("again", true)
-            for (step in reply.steps) {
+            if (exact == null) for (step in reply.steps) {
                 val called = step.order.optString("called")
                 val words = if (step.order.has("id")) view.list("elements")[step.order.getInt("id") - 1].optString("doubt") else if (Hands.whose(called) == Hands.ASK) called else ""
                 if (words.isNotEmpty()) clear(words)
@@ -670,6 +728,24 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             val after = hands(op("act").put("look", view.getInt("look")).put("steps", JSONArray(reply.steps.map { it.order })).put("cleared", JSONArray(cleared)))
             if (after.has("self")) return blocked("own screen")
             timing("model $thought ms, phone ${ms(start)} ms, ${reply.steps.joinToString("+") { it.order.getString("do") }}" + reason(after))
+            if (exact != null) {
+                val needsReadback = exact.getString("do") !in setOf("double", "hold-drag")
+                if (after.optInt("did") == 0 || after.has("unseen") || needsReadback && !after.has("checked")) {
+                    if (current() != wish) {
+                        view = if (after.has("elements")) after else hands(op("look"))
+                        return@repeat
+                    }
+                    return when {
+                        "own hand" in after.optString("refused") -> nowhere(places, true)
+                        exact.has("condition") && "timed out" in after.optString("error") -> "5초 안에 기다리던 화면 변화를 확인하지 못했어요."
+                        after.has("error") -> blocked(after.getString("error"))
+                        after.has("unseen") || after.optInt("did") != 0 -> unconfirmed()
+                        edit != null -> "입력란과 수정할 내용을 정확히 확인할 수 없어 수정하지 않았어요."
+                        else -> "대상이나 동작을 확인할 수 없어 멈췄어요."
+                    }
+                }
+                if (edit != null) tried[edit] = 1
+            }
             if (after.has("error")) {
                 steps += "$doing -> FAILED: " + after.getString("error")
                 view = hands(op("look"))
@@ -695,7 +771,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             if (did.isNotEmpty()) {
                 acted = true
                 ownHand = false
-                val change = difference(view, after)
+                val change = after.optString("checked").ifEmpty { difference(view, after) }
                 // Moving or zooming a map shows in the picture only, also when it was moving before.
                 val dead = change == NOTHING || change == RESTLESS && reply.steps.none { it.order.getString("do") in setOf("drag", "zoom") }
                 vain = if (dead && vain != press) press else null
@@ -738,7 +814,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         val history = steps.joinToString("\n").ifEmpty { "(no actions)" }
         val count = if (counted == null) "" else "\nConsecutive successful changes from pressing $counted: $times"
         return ask(JSONArray().put(message("system", VERIFY))
-            .put(turn(describe(view), history + count, figures(request), view.getString("image"))), true).trim()
+            .put(turn(describe(view), history + count, actionRequest(request), view.getString("image"))), true).trim()
             .removeSuffix(".").uppercase().let { if (it == "VERIFIED" || it == "MORE") it else "UNKNOWN" }
     }
 
