@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.4
+
+- Joy now closes an open keyboard more directly.
+- When the model gives an unusable answer that only repeats an example form, it is refused at once, without a long extra check.
+
 ## 0.5.3
 
 - Requests should no longer end with "The model didn't finish its answer." when the model thinks before a short answer.
