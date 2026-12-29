@@ -144,7 +144,7 @@ internal fun joined(text: String, before: Asked, ask: (JSONArray) -> String) =
     answer(JOINED, WERE_JOINED.map { "$it" to it.whole }, "${Following(before.words, before.reply, text)}", ask).ifEmpty { text }
 
 private const val CHANGED = """A phone assistant is at work on a request, and its owner says something more about it. Write the one request that he means now, complete in itself, in his language and as short as he would say it.
-What he corrects is replaced: the old value, name, place or app is not mentioned any more, and all that he did not correct stays. What he adds or narrows is put in beside the rest. How to get on with it, such as what to close or where to look, is put in front. What he takes back is left out.
+What he corrects is replaced: the old value, name, place or app is not mentioned any more, and all that he did not correct stays. What he adds or narrows is put in beside the rest. How to get on with it, such as what to close or where to look, is put in front. What he takes back is left out. He may also go back to something that he said before.
 Keep his own words, names and numbers. Only the request, nothing else."""
 
 private class Change(val request: String, val said: String, val whole: String = "") {
@@ -163,11 +163,14 @@ private val WERE_CHANGED = listOf(
     Change("영수증 찾아 줘", "편지함에서 봐 봐", "편지함에서 영수증 찾아 줘"),
     Change("파란 우산 찾아 줘", "그거 말고 옆에 거", "파란 우산 찾아 줘, 그거 말고 옆에 거"),
     Change("라디오 꺼 줘", "라디오 끄라고", "라디오 꺼 줘"),
+    Change("초록 우산 찾아 줘\nHe said before: 파란 우산 찾아 줘 / 아니 초록색", "아니 처음에 말한 색", "파란 우산 찾아 줘"),
 )
 
-/** What [request] has become by [text], which was said while it is being carried out: one request with what he means now. */
-internal fun changed(text: String, request: String, ask: (JSONArray) -> String) =
-    answer(CHANGED, WERE_CHANGED.map { "$it" to it.whole }, "${Change(request, text)}", ask)
+/** What the request [of] has become by [text], which was said while it is being carried out: one request with what he means now. */
+internal fun changed(text: String, of: Asked, ask: (JSONArray) -> String): String {
+    val request = of.words + if (of.said.size < 2) "" else "\nHe said before: ${of.said.joinToString(" / ")}"
+    return answer(CHANGED, WERE_CHANGED.map { "$it" to it.whole }, "${Change(request, text)}", ask).lines().first()
+}
 
 private const val LEFT = """A phone assistant was at work on a request when its owner changed it. Look at the steps that were done for the old request. Did they make, add, enter or switch something that he does not want any more by what he asks for now?
 If so, name that thing in his language, in as few words as tell it apart. If it still fits, or the steps only opened, looked for or showed something, or did not get that far: NONE. Only that, nothing else."""
@@ -186,6 +189,7 @@ private val WERE_LEFT = listOf(
     Left("창문 열어 줘", "커튼 열어 줘", "tap \"창문\" -> done, appeared: \"창문 [on]\"; gone: \"창문 [off]\"", "열린 창문"),
     Left("파란색으로 바꿔 줘", "초록색으로 바꿔 줘", "tap \"파랑\" -> done, appeared: \"파랑 [selected]\"", "NONE"),
     Left("학교로 가자", "도서관으로 가자", "tap \"학교\" -> done, appeared: \"출발\"", "NONE"),
+    Left("우산 담아 줘", "장화하고 양말 담아 줘", "tap \"담기\" (next to 우산, 9,000원) -> done\ntap \"담기\" (next to 장화, 24,000원) -> done\ntap \"빼기\" (next to 우산, 9,000원) -> done", "NONE"),
 )
 
 /** What [steps] made for the request [old] that he does not want any more now that he asks for [now]; null if nothing. */
@@ -193,12 +197,69 @@ internal fun leftover(old: String, now: String, steps: List<String>, ask: (JSONA
     answer(LEFT, WERE_LEFT.map { "$it" to it.thing }, "${Left(old, now, steps.joinToString("\n"))}", ask).lines().first().trim()
         .takeIf { it.isNotEmpty() && !it.startsWith("NONE", ignoreCase = true) }
 
+private const val PRESS = """A phone assistant is about to press something on the screen of its owner's phone. By its words, what does the press itself do?
+OPENS: it only shows, opens, sorts, filters or chooses something: a card or a row that tells what a thing is and what it costs, a filter, a tab, a list of past orders or calls, an option.
+DOES: it pays, buys, orders, books, bids, subscribes, starts a trial, tops up, transfers, calls, sends, publishes, confirms, cancels, returns or deletes something, or agrees to something. A button that names an act together with a price does it. So does one that names nothing but a price.
+If both are possible, or it isn't clear: DOES. One word."""
+
+/** Made up as well. */
+private val WERE_PRESSED = listOf(
+    "장화 · 24,000원 · 별점 4.2" to "OPENS",
+    "장화 바로 사기 24,000원" to "DOES",
+    "24,000원" to "DOES",
+    "장화 24,000원" to "OPENS",
+    "정기배송 시작 월 8,000원" to "DOES",
+    "지난 주문" to "OPENS",
+    "지난 주문 취소" to "DOES",
+    "퀵주문" to "OPENS",
+    "퀵주문 넣기" to "DOES",
+    "한라봉 5kg · 31,000원 · 오늘 출발" to "OPENS",
+    "수강 신청 · 90,000원" to "DOES",
+    "수영 강습 · 90,000원 · 월수금" to "OPENS",
+    "요금 내기 52,000원" to "DOES",
+    "큰 컵 +700원" to "OPENS",
+    "Boots $40" to "OPENS",
+    "Rent now $3" to "DOES",
+    "Call history" to "OPENS",
+    "Clear history of calls" to "DOES",
+    "문의 남기기" to "DOES",
+    "최소 주문 9,000원 · 분식집" to "OPENS",
+)
+
+/** Whether a press on something with these [words] only shows or chooses. Asked where they tell of a price or an order; the words that are always his are refused before. */
+internal fun harmless(words: String, ask: (JSONArray) -> String) = word(PRESS, WERE_PRESSED, words, ask) == "OPENS"
+
+/** The sentences that are being understood. Until then nobody knows whether they change what is being done. */
+internal class Listening(private val longest: Long = 15_000) {
+    private val open = MutableStateFlow(emptyList<Long>())
+
+    /** Something was heard. The answer is for [release]. */
+    fun hold(): Long = System.nanoTime().also { now -> open.update { it + now } }
+
+    fun release(held: Long) = open.update { it - held }
+
+    /**
+     * Waits until all is understood that was just said, but for none of it longer than [longest] ms, as when the
+     * server doesn't answer. Where somebody never stops talking it goes on after twice that time.
+     */
+    suspend fun settled() {
+        val latest = System.nanoTime() + longest * 1_000_000
+        while (true) {
+            val held = open.value
+            val left = minOf(held.maxOrNull() ?: return, latest) + longest * 1_000_000 - System.nanoTime()
+            if (left <= 0) return
+            withTimeoutOrNull(left / 1_000_000 + 1) { open.first { it != held } }
+        }
+    }
+}
+
 /** A request and what has become of it by what its owner said since. */
 internal class Asked(val first: String) {
     @Volatile var words = first
         private set
-    /** How many sentences are being understood that may change it. */
-    private val open = MutableStateFlow(0)
+    /** All that he said about it, in his own words. */
+    @Volatile var said = listOf(first)
+        private set
     /** Nothing can be added any more: what he says about it now is another request. */
     var ended = false
         private set
@@ -206,15 +267,10 @@ internal class Asked(val first: String) {
         private set
 
     /** It means [whole] now. When nobody could tell what that is, his own words are put behind the request. */
-    fun change(text: String, whole: String = "") { words = whole.ifBlank { "$words\nWhile you were at it he added: $text" } }
-
-    /** Something was heard, and until [release] nobody knows whether it changes the request. */
-    fun hold() = open.update { it + 1 }
-
-    fun release() = open.update { it - 1 }
-
-    /** Waits until what he just said is understood, but not for ever: the server may be slow. */
-    suspend fun settled() { withTimeoutOrNull(5_000) { open.first { it == 0 } } }
+    fun change(text: String, whole: String = "") {
+        said = said + text
+        words = whole.ifBlank { "$words\nWhile you were at it he added: $text" }
+    }
 
     /** It is over, with [message] for him, or none when it was simply done. */
     fun end(message: String?) {

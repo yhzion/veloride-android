@@ -52,6 +52,7 @@ object Ride {
     /** What is being carried out, or was last. */
     private var asked: Asked? = null
     private var doneAt = 0L
+    private val listening = Listening()
     /** When Joy last showed that a sentence was not for him. */
     private var passedAt = 0L
 
@@ -160,10 +161,10 @@ object Ride {
         val mine = number
         val earlier = latest
         val ended = SystemClock.elapsedRealtime()
-        // He may be correcting it: nothing more is pressed before that is known.
-        val held = asked?.takeIf { job?.isActive == true && !it.ended }?.also { it.hold() }
+        // He may be correcting what is being done: nothing more is decided before that is known.
+        val held = listening.hold()
         latest = scope.launch {
-            try { attend(ax, sound, mine, earlier, ended) } finally { held?.release() }
+            try { attend(ax, sound, mine, earlier, ended) } finally { listening.release(held) }
         }
     }
 
@@ -191,7 +192,7 @@ object Ride {
         val meaning = try {
             withContext(Dispatchers.IO) {
                 val server = ModelServer(ax)
-                if (working && text == about?.first) Heard.NONE else sort(text, about?.words, working) { server.ask(it, false) }
+                if (working && text == about?.words) Heard.NONE else sort(text, about?.words, working) { server.ask(it, false) }
             }
         } catch (e: ServerFailure) {
             // Nobody can tell whether it was said to Joy or only a sound: it is not carried out.
@@ -206,7 +207,7 @@ object Ride {
         if (mine != number) return
         if (decision == Heard.NONE) {
             // Not a word, since it may have been the radio; and not at every sentence of others who go on talking.
-            if (text != about?.first && SystemClock.elapsedRealtime() - passedAt > PASSES_MS) {
+            if (text != about?.words && SystemClock.elapsedRealtime() - passedAt > PASSES_MS) {
                 passedAt = SystemClock.elapsedRealtime()
                 ax.hands.pass()
             }
@@ -215,7 +216,7 @@ object Ride {
         if (decision == Heard.MORE && about != null) {
             if (job?.isActive == true && !about.ended) {
                 val whole = try {
-                    withContext(Dispatchers.IO) { ModelServer(ax).let { server -> changed(text, about.words) { server.ask(it, false) } } }
+                    withContext(Dispatchers.IO) { ModelServer(ax).let { server -> changed(text, about) { server.ask(it, false) } } }
                 } catch (_: ServerFailure) { "" }
                 if (mine != number) return
                 // Unless it came to its end while the server took its time: then it is a request of its own.
@@ -254,6 +255,8 @@ object Ride {
 
     /** Does what was asked and says what there is to say, and once more if he added something too late to count. */
     private suspend fun carryOut(ax: SkydiveWindows, wish: Asked) {
+        // What was done for it before he said something else.
+        var before = emptyList<Pair<String, List<String>>>()
         while (true) {
             val began = SystemClock.elapsedRealtime()
             outcome = "working"
@@ -271,8 +274,11 @@ object Ride {
                             // Stopped just as the cursor was coming up: it goes again.
                             if (!active) ax.hands.stop()
                         }
-                    }, { messages, think -> ensureActive(); server.ask(messages, think).also { ensureActive() } }, record) { Log.i(TAG, it) }
-                    try { agent.run { runBlocking { wish.settled() }; ensureActive(); wish.words } } finally { known = agent.heard }
+                    }, { messages, think -> ensureActive(); server.ask(messages, think).also { ensureActive() } }, record, before) { Log.i(TAG, it) }
+                    try { agent.run { runBlocking { listening.settled() }; ensureActive(); wish.words } } finally {
+                        known = agent.heard
+                        before = agent.done()
+                    }
                 }
             } catch (e: CancellationException) {
                 record.add("cancelled", "ms" to SystemClock.elapsedRealtime() - began)
@@ -284,7 +290,7 @@ object Ride {
                 record.add("failed", "why" to e.toString())
                 "Something went wrong, so I stopped."
             }
-            wish.settled()
+            listening.settled()
             currentCoroutineContext().ensureActive()
             if (known != wish.words) continue
             record.add("end", "said" to (message ?: ""), "ms" to SystemClock.elapsedRealtime() - began)

@@ -100,8 +100,9 @@ internal class SharedScreen private constructor(
             display = checkNotNull(projection.createVirtualDisplay("Veloride", w, h, density,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, next.surface, null, main))
         } else {
-            live.resize(w, h, density)
+            // In this order: at the new size Android asks the surface for its own, to scale by it.
             live.surface = next.surface
+            live.resize(w, h, density)
         }
     }
 

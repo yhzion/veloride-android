@@ -2,11 +2,11 @@
 
 ## 0.4.2
 
-- When you correct yourself while Joy is at work, as with "아니, 8시", he drops what you corrected instead of reading both. What you add is put beside the rest, and what he has done already isn't done twice. What he has made and you no longer want, he takes back.
-- Joy tells buttons with the same name apart by what stands beside them, such as "담기" in each row of a list.
-- Joy doesn't press anything while he is still understanding what you just said.
+- When you correct yourself while Joy is at work, as with "아니, 8시", he drops what you corrected instead of reading both. What you add is put beside the rest, and what he has done already isn't done twice. What he has made and you no longer want, he takes back, or tells you if only you can delete it.
+- Joy tells buttons with the same name apart by what stands beside them, such as "담기" in each row of a list. Where nothing beside them is clearly theirs, he goes by their order as before.
+- Joy decides on nothing new while he is still understanding what you just said. Presses that he had already begun may still be carried out.
 - Joy shakes his head when he heard something but didn't take it for a request.
-- Joy opens cards that show a price and uses filters such as "포장주문". What pays, orders or sends is still left to you, and now so is the enter key where it sends a message.
+- Joy opens cards that show a price and uses filters such as "포장주문". Where a button tells of a price or an order, the model has to find first that it only shows or chooses something. What pays, orders or sends is still left to you, and now so is the enter key where it sends a message.
 - After the screen was turned, Joy could stop seeing it until it was turned again. He goes on now.
 - Asked to close an app, as with "벨로 꺼 줘", Joy no longer opens it.
 

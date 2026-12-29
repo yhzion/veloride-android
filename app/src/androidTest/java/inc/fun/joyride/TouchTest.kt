@@ -39,9 +39,20 @@ class TouchTest {
         fail(what)
     }
 
-    /** A session as he starts it, but without a server: nothing here asks a model. */
+    /** The accessibility settings as they were found. */
+    private lateinit var found: List<Pair<String, String>>
+
     @Before fun begin() {
         assumeTrue("neither an emulator nor lent", Build.HARDWARE == "ranchu" || InstrumentationRegistry.getArguments().getString("lent") == Build.MODEL)
+        found = listOf("enabled_accessibility_services", "accessibility_enabled").map { it to command("settings get secure $it").trim() }
+        try { session() } catch (e: Throwable) {
+            end()
+            throw e
+        }
+    }
+
+    /** A session as he starts it, but without a server: nothing here asks a model. */
+    private fun session() {
         command("input keyevent WAKEUP")
         command("wm dismiss-keyguard")
         command("appops set ${app.packageName} PROJECT_MEDIA allow")
@@ -80,11 +91,14 @@ class TouchTest {
     }
 
     @After fun end() {
-        if (!::home.isInitialized) return
-        driver.runOnMainSync { Ride.end() }
-        home.close()
-        services(others())
-        command("input keyevent HOME")
+        if (!::found.isInitialized) return
+        try {
+            driver.runOnMainSync { Ride.end() }
+            if (::home.isInitialized) home.close()
+        } finally {
+            for ((name, value) in found) command(if (value.isEmpty() || value == "null") "settings delete secure $name" else "settings put secure $name $value")
+            command("input keyevent HOME")
+        }
     }
 
     /** The accessibility services that are on, but for the one under test. */
@@ -114,10 +128,11 @@ class TouchTest {
 
     private fun names(view: JSONObject) = view.list("elements").map { it.getString("head") }
 
-    private fun press(view: JSONObject, name: String, again: Boolean = false): JSONObject {
+    private fun press(view: JSONObject, name: String, again: Boolean = false, cleared: List<String> = emptyList()): JSONObject {
         val id = names(view).indexOf(name) + 1
         return if (id == 0) JSONObject().put("missing", name)
-        else ask("act", "look" to view.getInt("look"), "steps" to JSONArray().put(JSONObject().put("do", "tap").put("id", id).put("again", again)))
+        else ask("act", "look" to view.getInt("look"), "cleared" to JSONArray(cleared),
+            "steps" to JSONArray().put(JSONObject().put("do", "tap").put("id", id).put("again", again)))
     }
 
     private fun looked(scene: String, name: String, side: Boolean = false): JSONObject {
@@ -128,7 +143,7 @@ class TouchTest {
             SystemClock.sleep(500)
             view = ask("look")
         }
-        assertTrue("$name is not in ${if (view.has("elements")) names(view) else view.optString("error")}", view.has("elements") && name in names(view))
+        assertTrue("$name is not in ${if (view.has("elements")) "${names(view)} ${view.getJSONArray("texts")} of ${view.getString("package")}" else view.optString("error")}", view.has("elements") && name in names(view))
         return view
     }
 
@@ -182,8 +197,17 @@ class TouchTest {
         ask("act", "look" to view.getInt("look"), "steps" to JSONArray().put(JSONObject().put("do", "scroll").put("way", way)))
 
     @Test fun enterSearchesButNeverSends() {
-        var view = looked("fields", "Find")
-        for (name in listOf("Find", "Says send", "Chat", "Short chat", "Plain field")) {
+        enter("fields", mapOf("Find" to false, "Says send" to true, "Chat" to true, "Short chat" to true, "Plain field" to false))
+        assertEquals("enter Find=1, enter Plain field=1", hits())
+        // A button of another name, or without one; and what an address and a suggestion have beside them.
+        enter("posts", mapOf("Post" to true, "Arrow" to true, "Address" to false, "Words" to false))
+        assertEquals("enter Address=1, enter Words=1", hits())
+    }
+
+    /** Types into each field and presses enter, which [fields] tell to be left to the owner or not. */
+    private fun enter(scene: String, fields: Map<String, Boolean>) {
+        var view = looked(scene, fields.keys.first())
+        for ((name, mine) in fields) {
             val id = names(view).indexOf(name) + 1
             assertTrue(name, id > 0)
             fun act(vararg what: Pair<String, Any>) = ask("act", "look" to view.getInt("look"), "steps" to JSONArray().put(JSONObject().apply { what.forEach { (k, v) -> put(k, v) } }))
@@ -192,18 +216,25 @@ class TouchTest {
             SystemClock.sleep(1500) // The keyboard comes up.
             view = ask("look")
             val done = act("do" to "enter")
-            assertEquals(name, name in listOf("Says send", "Chat", "Short chat"), "own hand" in done.optString("refused"))
+            assertEquals("$name ${done.optString("refused")}${done.optString("error")} ${names(view)}", mine, "own hand" in done.optString("refused"))
             view = ask("look")
         }
-        assertEquals("enter Find=1, enter Plain field=1", hits())
     }
 
     @Test fun aCardWithAPriceAndAFilterArePressedButNothingIsOrdered() {
         var view = looked("shop", "포장주문")
-        for ((name, mine) in listOf("포장주문" to false, "라온테이블" to false, "12,000원" to true, "포장 주문하기" to true)) {
-            assertEquals(name, mine, "own hand" in press(view, name).optString("refused"))
+        for ((name, mine) in listOf("포장주문" to false, "12,000원" to true, "포장 주문하기" to true)) {
+            // Also when somebody says that it is harmless.
+            assertEquals(name, mine, "own hand" in press(view, name, cleared = listOf(name)).optString("refused"))
             view = ask("look")
         }
+        // A card tells of a price: pressed only once it is found harmless.
+        val card = view.list("elements").first { it.getString("head") == "라온테이블" }.getString("doubt")
+        assertEquals("라온테이블 · 돈까스 12,000원 · 리뷰 120", card)
+        val asked = press(view, "라온테이블")
+        assertEquals(card, asked.optString("doubt"))
+        assertEquals(0, asked.getInt("did"))
+        assertEquals("", press(asked, "라온테이블", cleared = listOf(card)).optString("refused"))
         assertEquals("card=1, filter=1", hits())
     }
 
@@ -212,8 +243,13 @@ class TouchTest {
         val rows = listOf("식빵, 2,900원", "우유, 2,500원", "두유, 3,100원", "계란, 6,900원")
         assertEquals(rows, view.list("elements").map { it.getString("beside") })
         val after = ask("act", "look" to view.getInt("look"), "steps" to JSONArray().put(JSONObject().put("do", "tap").put("id", 2)))
-        assertEquals("done, appeared: \"빼기\"; gone: \"담기 (next to 우유, 2,500원)\"", difference(view, after))
+        // Also where only one of them has that name.
+        assertEquals("done, appeared: \"빼기 (next to 우유, 2,500원)\"; gone: \"담기 (next to 우유, 2,500원)\"", difference(view, after))
         assertEquals("cart 우유=1", hits())
+        // A heart on a picture is not named for the goods above it, and a stepper is by whose it is.
+        val grid = looked("grid", "더하기").list("elements").groupBy({ it.getString("head") }, { it.getString("beside") })
+        assertEquals(listOf("", "", "", ""), grid["찜"])
+        assertEquals(listOf("성인, 1", "어린이, 0"), grid["더하기"])
     }
 
     @Test fun whatIsDrawnOnTopDecidesWhereAFingerGoes() {
@@ -291,7 +327,15 @@ class TouchTest {
         // Turned while Joy is there, and back again.
         for (n in 1..8) {
             val side = n % 2 == 1
-            val view = looked("buttons", "Plain", side)
+            val view = looked("corners", "Plain", side)
+            // The picture is not only there, but fills the screen.
+            val bytes = android.util.Base64.decode(view.getString("image"), android.util.Base64.DEFAULT)
+            val picture = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            assertEquals("${picture.width} by ${picture.height}, turned ${app.getSystemService(android.hardware.display.DisplayManager::class.java).getDisplay(0).rotation}", side, picture.width > picture.height)
+            val seen = listOf(15 to 15, 85 to 15, 15 to 85, 85 to 85).map { (x, y) ->
+                picture.getPixel(picture.width * x / 100, picture.height * y / 100).let { p -> listOf(16, 8, 0).map { (p shr it and 255) > 127 } }
+            }
+            assertEquals(listOf(listOf(true, false, false), listOf(false, true, false), listOf(false, false, true), listOf(true, true, false)), seen)
             assertEquals("", press(view, "Plain").optString("refused"))
             assertEquals("plain=1", hits())
         }

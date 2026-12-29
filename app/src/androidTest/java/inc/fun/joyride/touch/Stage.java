@@ -58,6 +58,9 @@ public final class Stage extends Activity {
             case "late" -> late(all);
             case "chips", "few" -> chips(all);
             case "fields" -> fields(all);
+            case "posts" -> posts(all);
+            case "grid" -> grid(all);
+            case "corners" -> corners(all);
             case "cart" -> cart(all);
             case "shop" -> shop(all);
             default -> { }
@@ -211,6 +214,88 @@ public final class Stage extends Activity {
             at.bottomMargin = name.equals("Short chat") ? 100 : 20;
             rows.addView(row, at);
         }
+    }
+
+    /** Fields that give their words away with a button of another name, or without a name; and two that do not. */
+    private void posts(FrameLayout all) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(40, 160, 40, 0);
+        all.addView(rows);
+        int text = android.text.InputType.TYPE_CLASS_TEXT;
+        for (String name : new String[] {"Post", "Arrow", "Address", "Words"}) {
+            LinearLayout row = new LinearLayout(this);
+            boolean address = name.equals("Address");
+            field(row, name, address ? android.view.inputmethod.EditorInfo.IME_ACTION_GO : android.view.inputmethod.EditorInfo.IME_ACTION_UNSPECIFIED,
+                    address ? text | android.text.InputType.TYPE_TEXT_VARIATION_URI : text);
+            if (name.equals("Post") || address) row.addView(button("등록", () -> count("posted")));
+            if (name.equals("Arrow")) row.addView(new android.widget.ImageButton(this), new LinearLayout.LayoutParams(140, 140));
+            LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            at.bottomMargin = name.equals("Words") ? 0 : 180;
+            rows.addView(row, at);
+        }
+        rows.addView(button("hello 주문 제작", () -> count("suggestion")));
+    }
+
+    /** Goods in two columns with a heart on each picture and the words below it, and two steppers. */
+    private void grid(FrameLayout all) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(40, 160, 40, 0);
+        all.addView(rows);
+        String[][] goods = {{"식빵", "우유"}, {"두유", "계란"}};
+        for (String[] two : goods) {
+            LinearLayout row = new LinearLayout(this);
+            for (String g : two) {
+                LinearLayout cell = new LinearLayout(this);
+                cell.setOrientation(LinearLayout.VERTICAL);
+                FrameLayout picture = new FrameLayout(this);
+                View image = new View(this);
+                image.setContentDescription("사진 " + g);
+                image.setOnClickListener(v -> count("picture " + g));
+                image.setBackgroundColor(Color.LTGRAY);
+                picture.addView(image);
+                picture.addView(button("찜", () -> count("heart " + g)), new FrameLayout.LayoutParams(160, 130, Gravity.TOP | Gravity.END));
+                cell.addView(picture, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 300));
+                android.widget.TextView t = new android.widget.TextView(this);
+                t.setText(g);
+                t.setTextSize(18);
+                cell.addView(t);
+                row.addView(cell, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            }
+            rows.addView(row);
+        }
+        for (String who : new String[] {"성인", "어린이"}) {
+            LinearLayout row = new LinearLayout(this);
+            android.widget.TextView name = new android.widget.TextView(this);
+            android.widget.TextView value = new android.widget.TextView(this);
+            int[] n = {who.equals("성인") ? 1 : 0};
+            name.setText(who);
+            value.setText(String.valueOf(n[0]));
+            row.addView(name, new LinearLayout.LayoutParams(0, 130, 1));
+            for (int by : new int[] {-1, 1}) {
+                row.addView(button(by < 0 ? "빼기" : "더하기", () -> value.setText(String.valueOf(n[0] += by))));
+                if (by < 0) row.addView(value, new LinearLayout.LayoutParams(120, 130));
+            }
+            rows.addView(row);
+        }
+    }
+
+    /** Another colour in each corner. */
+    private void corners(FrameLayout all) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        all.addView(rows);
+        for (int[] two : new int[][] {{Color.RED, Color.GREEN}, {Color.BLUE, Color.YELLOW}}) {
+            LinearLayout row = new LinearLayout(this);
+            for (int colour : two) {
+                View part = new View(this);
+                part.setBackgroundColor(colour);
+                row.addView(part, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
+            }
+            rows.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        }
+        all.addView(button("Plain", () -> count("plain")), new FrameLayout.LayoutParams(400, 150, Gravity.CENTER));
     }
 
     /** Rows whose buttons all have the same name, and change it when pressed. */

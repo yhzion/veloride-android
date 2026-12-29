@@ -118,7 +118,12 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
         }
     }
 
-    fun pass() { if (rocking.isStarted) idle.pass(rocking.currentPlayTime) }
+    fun pass() {
+        if (rocking.isStarted) return idle.pass(rocking.currentPlayTime)
+        // Without animations he only holds his head askew for a moment.
+        cursor.rotation = 12f
+        postDelayed({ if (!rocking.isStarted) cursor.rotation = 0f }, 800)
+    }
 
     private fun stopIdle() {
         rocking.cancel()
