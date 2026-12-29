@@ -38,6 +38,16 @@ internal fun screenModels(answer: String): List<String> {
     }.map { it.getString("id") }.sortedWith(compareBy({ !it.startsWith("local/") }, { it }))
 }
 
+/** A retry needs time to reason even when the selected model supports the direct-answer hint. */
+internal fun modelRequest(model: String, supportsDirect: Boolean, messages: JSONArray, think: Boolean): JSONObject {
+    val direct = supportsDirect && !think
+    val all = if (!direct) messages else JSONArray(messages.toString()).put(JSONObject().put("role", "assistant").put("content", "")
+        .put("reasoning_content", "Answer now.").put("reasoning", "Answer now."))
+    val body = JSONObject().put("model", model).put("temperature", 0).put("max_tokens", if (direct) 300 else 3000).put("messages", all)
+    if (!direct) body.put("reasoning_effort", if (think) "medium" else "low")
+    return body
+}
+
 internal class ServerFailure(message: String, val status: Int = 0) : Exception(message)
 
 /**
@@ -85,7 +95,7 @@ internal class ModelServer(context: Context) {
     }
 
     /** Blocks. What the chosen model replies to [messages]. */
-    fun ask(messages: JSONArray, think: Boolean): String = ask(model, saved.optBoolean("direct") && !think, messages, 30_000)
+    fun ask(messages: JSONArray, think: Boolean): String = ask(model, saved.optBoolean("direct"), messages, 30_000, think)
 
     /** Blocks. The words in [wav]. The service gets no API key, and is asked to keep the words out of its log. */
     fun hear(wav: ByteArray): String {
@@ -96,11 +106,8 @@ internal class ModelServer(context: Context) {
         }
     }
 
-    private fun ask(model: String, direct: Boolean, messages: JSONArray, timeoutMs: Int): String {
-        val all = if (!direct) messages else JSONArray(messages.toString()).put(JSONObject().put("role", "assistant").put("content", "")
-            .put("reasoning_content", "Answer now.").put("reasoning", "Answer now."))
-        val body = JSONObject().put("model", model).put("temperature", 0).put("max_tokens", if (direct) 300 else 3000).put("messages", all)
-        if (!direct) body.put("reasoning_effort", "low")
+    private fun ask(model: String, direct: Boolean, messages: JSONArray, timeoutMs: Int, think: Boolean = false): String {
+        val body = modelRequest(model, direct, messages, think)
         val answer = request("$origin/v1/chat/completions", saved.optString("key"), body, timeoutMs)
         return try {
             JSONObject(answer).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content").trim()

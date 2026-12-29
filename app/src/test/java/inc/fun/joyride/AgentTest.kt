@@ -206,6 +206,8 @@ class AgentTest {
     private val stopped = view("button|시작|")
     private val runs = view("button|일시중지|", "item|12|", look = 2)
 
+    private fun JSONArray.reading() = getJSONObject(0).optString("content").startsWith("Read the current phone screen")
+    private fun JSONArray.observed() = "OBSERVED: " + screenPrompt().substringAfter("App in front: ")
     private fun JSONArray.verifying() = getJSONObject(0).optString("content").startsWith("Independently check")
     private fun JSONArray.routing() = getJSONObject(0).optString("content").startsWith("Decide what the owner wants")
     private fun JSONArray.screenPrompt() = getJSONObject(length() - 1).getJSONArray("content").getJSONObject(1).getString("text")
@@ -217,6 +219,7 @@ class AgentTest {
             val asked = messages.getJSONObject(messages.length() - 1).get("content").toString()
             when {
                 messages.routing() -> "TASK"
+                messages.reading() -> messages.observed()
                 messages.verifying() -> "VERIFIED"
                 asked.startsWith("Request: ") && "\nPressed: " in asked -> "MORE"
                 !asked.startsWith("Request to a phone assistant") -> { thought += think; left.removeAt(0) }
@@ -297,14 +300,17 @@ class AgentTest {
         var decisions = 0
         val agent = Agent({ order -> when (order.getString("op")) {
             "apps" -> JSONObject().put("apps", JSONArray())
-            "start" -> stopped
+            "start", "look" -> stopped
             else -> error("Unexpected action")
         } }, { m, _ -> when {
             m.routing() -> "TASK"
+            m.reading() -> m.observed()
             m.verifying() -> {
-                val prompt = m.screenPrompt()
-                if ("Proposed reply" in prompt) assertTrue("노래를 껐어요." in prompt)
-                "MORE"
+                val prompt = m.getJSONObject(m.length() - 1).get("content")
+                if (prompt is String) {
+                    assertTrue("노래를 껐어요." in prompt)
+                    "UNKNOWN"
+                } else "MORE"
             }
             m.length() == 1 -> "FACT"
             else -> if (decisions++ == 0) "say 노래를 껐어요." else "done"
@@ -421,7 +427,7 @@ class AgentTest {
         var screensVisited = 0
         val agent = Agent({ order -> when (order.getString("op")) {
             "apps" -> JSONObject().put("apps", JSONArray(listOf("지도")))
-            "start" -> view(app = "홈")
+            "start", "look" -> view(app = "홈")
             "act" -> {
                 val action = order.list("steps").single()
                 when (screensVisited++) {
@@ -433,6 +439,7 @@ class AgentTest {
             else -> error("Unexpected phone operation")
         } }, { m, _ -> when {
             m.routing() -> "TASK"
+            m.reading() -> m.observed()
             m.length() == 1 -> "LOST"
             m.verifying() -> if (screensVisited == 2 && "안내 중" in m.screenPrompt()) "VERIFIED" else "MORE"
             else -> plan.removeFirst().also {
@@ -452,7 +459,7 @@ class AgentTest {
 
     @Test fun searchEndsWhenTheThingIsNowhere() {
         assertEquals("요청하신 내용을 확인할 곳을 찾지 못했어요.", Agent(settings(), { messages, _ ->
-            if (messages.routing()) "TASK" else if (messages.length() == 1) "LOST" else "say 이 화면에 없어요."
+            if (messages.routing()) "TASK" else if (messages.reading()) messages.observed() else if (messages.length() == 1) "LOST" else "say 이 화면에 없어요."
         }).run("버전이 뭐야?"))
         // In and out of the same section is no search either.
         assertEquals("여러 곳을 찾아봤지만 못 찾았어요. 찾아본 곳: 설정, 일반", Agent(settings(), { messages, _ ->
@@ -474,7 +481,13 @@ class AgentTest {
     @Test fun anAdvertisementInTheWayDoesNotEndTheRequest() {
         val replies = mutableListOf("open 설정", "say 광고가 떠 있어요.", "tap \"휴대전화 정보\"", "done")
         val said = Agent(settings(), { messages, _ ->
-            if (messages.routing()) "TASK" else if (messages.verifying()) "VERIFIED" else if (messages.length() == 1) "WAIT" else replies.removeAt(0)
+            when {
+                messages.routing() -> "TASK"
+                messages.reading() -> messages.observed()
+                messages.verifying() -> "VERIFIED"
+                messages.length() == 1 -> "WAIT"
+                else -> replies.removeAt(0)
+            }
         }).run("휴대전화 정보로 가 줘")
         assertNull(said)
         assertTrue(replies.isEmpty())
@@ -854,10 +867,11 @@ class AgentTest {
     private fun calls(refused: String): (JSONObject) -> JSONObject {
         val first = view("button|최근 통화|", "button|연락처|", app = "전화")
         val other = view("item|엄마|", app = "연락처", look = 2)
+        var current = first
         return { order -> when (order.getString("op")) {
             "apps" -> JSONObject().put("apps", JSONArray(listOf("전화")))
-            "start", "look" -> first
-            else -> if (order.getJSONArray("steps").getJSONObject(0).optInt("id") == 2) JSONObject(other.toString()).put("did", 1)
+            "start", "look" -> current
+            else -> if (order.getJSONArray("steps").getJSONObject(0).optInt("id") == 2) JSONObject(other.toString()).put("did", 1).also { current = other }
                 else JSONObject(first.toString()).put("did", 0).put("refused", refused)
         } }
     }

@@ -26,6 +26,7 @@ import android.widget.SeekBar;
 import android.widget.PopupWindow;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
 import java.util.ArrayList;
@@ -79,6 +80,9 @@ public final class Stage extends Activity {
             case "contacts", "afterTap", "afterHold", "acrossPrice" -> contacts(all, getIntent().getStringExtra("scene"));
             case "adjust" -> controls(all);
             case "waiting" -> waiting(all);
+            case "unnamed" -> unnamed(all);
+            case "limit" -> limit(all);
+            case "toast" -> toast(all);
             default -> { }
         }
     }
@@ -329,6 +333,67 @@ public final class Stage extends Activity {
             rows.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         }
         all.addView(button("Plain", () -> count("plain")), new FrameLayout.LayoutParams(400, 150, Gravity.CENTER));
+    }
+
+    private final TextView[] cities = new TextView[2];
+
+    /** The same two empty buttons, even when a row is reused for a different city. */
+    private void unnamed(FrameLayout all) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(40, 160, 40, 0);
+        all.addView(rows);
+        for (String name : new String[] {"서울", "부산", "삭제"}) {
+            LinearLayout row = new LinearLayout(this);
+            TextView text = new TextView(this);
+            text.setText(name);
+            if (rows.getChildCount() < cities.length) cities[rows.getChildCount()] = text;
+            row.addView(text, new LinearLayout.LayoutParams(0, 160, 1));
+            row.addView(button("", () -> count(text.getText().toString())), new LinearLayout.LayoutParams(200, 160));
+            rows.addView(row);
+        }
+    }
+
+    private View extra;
+
+    /** All eleven rows fit at once, including the last cell when it is made visible. */
+    private void limit(FrameLayout all) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(0, 160, 0, 160);
+        all.addView(rows);
+        for (int i = 0; i < 11; i++) {
+            LinearLayout row = new LinearLayout(this);
+            for (int j = 1; j <= 11; j++) {
+                View cell = label(String.valueOf(i * 11 + j));
+                row.addView(cell, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
+                if (i == 10 && j == 11) extra = cell;
+            }
+            rows.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        }
+        extra.setVisibility(View.INVISIBLE);
+    }
+
+    private void toast(FrameLayout all) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(40, 160, 40, 0);
+        all.addView(rows);
+        rows.addView(button("저장", () -> {
+            count("save");
+            Toast.makeText(this, "저장됨", Toast.LENGTH_SHORT).show();
+        }));
+        Button refused = button("거절", null);
+        refused.setClickable(true);
+        refused.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public boolean performAccessibilityAction(View host, int action, Bundle args) {
+                if (action != android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) return super.performAccessibilityAction(host, action, args);
+                count("refused");
+                Toast.makeText(Stage.this, "거절됨", Toast.LENGTH_SHORT).show();
+                return false;
+            }
+        });
+        rows.addView(refused);
     }
 
     /** Rows whose buttons all have the same name, and change it when pressed. */
@@ -820,6 +885,19 @@ public final class Stage extends Activity {
                 else status.setText("다운로드 완료");
                 count("changed");
             }, 2000);
+            case "swap" -> {
+                cities[0].setText("부산");
+                cities[1].setText("서울");
+            }
+            case "duplicate" -> cities[1].setText("부산");
+            case "more" -> extra.setVisibility(View.VISIBLE);
+            case "coverRows" -> {
+                View mask = new View(this);
+                mask.setContentDescription("Cover");
+                mask.setBackgroundColor(Color.WHITE);
+                sheet = new PopupWindow(mask, ViewGroup.LayoutParams.MATCH_PARENT, getWindow().getDecorView().getHeight() / 3, false);
+                sheet.showAtLocation(extra, Gravity.TOP, 0, 0);
+            }
             default -> { }
         }
     }
