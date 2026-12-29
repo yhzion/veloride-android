@@ -344,14 +344,19 @@ internal fun unseen(text: String, view: JSONObject): String? {
 }
 
 /** A web page reports its places a hair apart from one look to the next. */
-private fun same(a: JSONObject, b: JSONObject): Boolean {
+private fun same(a: JSONObject, b: JSONObject, elapsed: Long = -1): Boolean {
+    fun matches(x: String, y: String) = x == y || elapsed >= 0 && Hands.sameContext(x, y, elapsed)
+    val texts = a.getJSONArray("texts")
+    val other = b.getJSONArray("texts")
     val old = a.list("elements")
     val new = b.list("elements")
-    return a.getString("package") == b.getString("package") && old.size == new.size && a.getJSONArray("texts").toString() == b.getJSONArray("texts").toString() &&
+    return a.getString("package") == b.getString("package") && old.size == new.size && texts.length() == other.length() &&
+        (0 until texts.length()).all { matches(texts.getString(it), other.getString(it)) } &&
         a.optBoolean("truncated") == b.optBoolean("truncated") &&
         old.zip(new).all { (p, q) ->
-            p.optString("beside") == q.optString("beside") &&
-            listOf("role", "label", "state").all { p.getString(it) == q.getString(it) } && listOf("x", "y").all { kotlin.math.abs(p.getInt(it) - q.getInt(it)) <= 4 }
+            p.getString("role") == q.getString("role") && matches(p.optString("beside"), q.optString("beside")) &&
+                matches(p.getString("label"), q.getString("label")) && p.getString("state") == q.getString("state") &&
+                listOf("x", "y").all { kotlin.math.abs(p.getInt(it) - q.getInt(it)) <= 4 }
         }
 }
 
@@ -490,7 +495,8 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
     private val steps = mutableListOf<String>()
 
     /** The same with what was done since, for whoever goes on with the request. */
-    fun done() = (before + (heard to steps.filter { " -> done" in it })).filter { it.second.isNotEmpty() }.takeLast(3)
+    fun done() = (before + (heard to steps.filter { " -> done" in it || " -> delivered, unconfirmed" in it }))
+        .filter { it.second.isNotEmpty() }.takeLast(3)
 
     private fun earlier() = before.map { (old, done) -> "(when his request was still: ${old.replace('\n', ' ')}) ${done.joinToString("; ")}" }
 
@@ -511,10 +517,11 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
     private fun op(name: String) = JSONObject().put("op", name)
 
     /** The request as the model was last asked about it. */
-    @Volatile var heard = ""
+    lateinit var revision: Asked.Revision
         private set
+    val heard get() = revision.words
 
-    private fun launch(name: String, words: () -> String): String? {
+    private fun launch(name: String, words: () -> Asked.Revision): String? {
         val start = hands(op("start").put("look", false))
         if (start.has("error")) return blocked(start.getString("error"))
         if (name.isEmpty()) return "어떤 앱을 열까요? 앱 이름을 알려 주세요."
@@ -525,7 +532,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         val component = label?.let { catalog.optString(it) }.orEmpty()
         record?.add("selection", "name" to name, "label" to label, "component" to component, "ms" to ms(began))
         if (component.isEmpty()) return "‘$name’에 맞는 앱을 하나로 정하지 못했어요. 앱 이름을 정확히 알려 주세요."
-        if (words() != heard) return null
+        if (words() !== revision) return null
         val opening = System.nanoTime()
         val opened = hands(op("launch").put("name", label).put("component", component))
         val error = opened.optString("error")
@@ -538,23 +545,22 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         }
     }
 
-    /**
-     * What to tell the owner, or null when the request was simply carried out. [words] tells the request with all he
-     * has added to it, also while this is running.
-     */
-    fun run(request: String): String? = run { request }
+    /** What to tell the owner, or null when the request was simply carried out. */
+    fun run(request: String): String? = run(Asked(request))
 
-    fun run(words: () -> String): String? {
+    fun run(request: Asked, settle: () -> Unit = {}): String? {
+        revision = request.revision
+        val words = { settle(); request.revision }
         // An icon on the current screen must never decide which application a name means.
-        heard = words()
+        revision = words()
         val routing = System.nanoTime()
         val route = requestRoute(heard) { ask(it, false) }
         record?.add("route", "route" to route.toString(), "ms" to ms(routing))
-        if (words() != heard) return null
+        if (words() !== revision) return null
         if (route is RequestRoute.App) return launch(route.name, words)
         var until = System.nanoTime() + LIMIT_MS * 1_000_000
         /** His request as it is now. Waiting for what he is saying takes no time from it. */
-        fun current(): String {
+        fun current(): Asked.Revision {
             val asked = System.nanoTime()
             return words().also { until += System.nanoTime() - asked }
         }
@@ -575,10 +581,17 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         var view = hands(op("start").put("look", true))
         val apps = hands(op("apps")).words("apps")
         /** A reading is local to one request and screen. Keep the new look for any subsequent action. */
-        fun stillHere(): Boolean {
-            val read = view
+        fun refreshed(wish: String, observation: String): String? {
+            val old = view
             view = hands(op("look"))
-            return !view.has("error") && !view.optBoolean("repainted") && read.getString("app") == view.getString("app") && same(read, view)
+            if (view.has("error") || old.getString("app") != view.getString("app") || old.optInt("window") != view.optInt("window") ||
+                old.optString("windows") != view.optString("windows") || old.optBoolean("notificationPanel") != view.optBoolean("notificationPanel")) return null
+            if (!view.optBoolean("repainted") && same(old, view)) return observation
+            // Clocks can advance and the picture itself may be moving. Never assume those changes are irrelevant:
+            // take another independent reading, without disclosing the proposal or the previous facts.
+            val elapsed = if (old.has("at") && view.has("at")) view.getLong("at") - old.getLong("at") else -1L
+            if (!same(old, view, elapsed)) return null
+            return observe(wish, view)
         }
 
         val places = linkedSetOf<String>()
@@ -604,13 +617,14 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             if (view.has("error")) return blocked(view.getString("error"))
             if (System.nanoTime() > until) return if (rejectedCompletion) unconfirmed() else nowhere(places, ownHand)
             val began = System.nanoTime()
-            val wish = current()
-            if (view === lastView || heard != wish) view.remove("toast")
+            val turn = current()
+            val wish = turn.words
+            if (view === lastView || revision !== turn) view.remove("toast")
             lastView = view
-            if (heard != wish) {
+            if (revision !== turn) {
                 until = System.nanoTime() + LIMIT_MS * 1_000_000
                 val revised = requestRoute(wish) { ask(it, false) }
-                if (current() != wish) return@repeat
+                if (current() !== turn) return@repeat
                 panelPending = revised == RequestRoute.MediaPanel
                 rejectedCompletion = false
                 rejectedScreens.clear()
@@ -624,10 +638,10 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 val done = done()
                 before.clear()
                 before += done
-                heard = wish
+                revision = turn
                 steps.clear()
                 if (revised is RequestRoute.App) return launch(revised.name, words)
-                if (additional.containsMatchIn(wish)) {
+                if (additional.containsMatchIn(turn.said.last())) {
                     button = null
                     times = 0
                 }
@@ -648,7 +662,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             panelPending = false
             record?.add("step", "app" to view.getString("app"), "screen" to describe(view).take(1500), "asked" to wish, "thinking" to thinking,
                 "model" to answer, "ms" to ms(began))
-            if (current() != wish) return@repeat
+            if (current() !== turn) return@repeat
             val reply = understand(answer, view)
             if (think > 0) think--
             val thought = ms(began)
@@ -656,11 +670,11 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             // Where he has to press himself, saying so is the end.
             if (said != null) {
                 val screen = view
-                val observed = observe(wish, screen)
-                if (current() != wish) return@repeat
-                val stable = stillHere()
-                if (current() != wish || view.has("error")) return@repeat
-                if (!stable || observed == null) {
+                val first = observe(wish, screen)
+                if (current() !== turn) return@repeat
+                val observed = first?.let { refreshed(wish, it) }
+                if (current() !== turn || view.has("error")) return@repeat
+                if (observed == null) {
                     rejectedCompletion = true
                     if (++idle >= MOST_IDLE) return unconfirmed()
                     steps += "FAILED: the screen changed or the evidence was unclear. Check the current screen before answering."
@@ -676,7 +690,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                     return@repeat
                 }
                 val verdict = verdict(goal, said, screen, earlier() + steps)
-                if (current() != wish) return@repeat
+                if (current() !== turn) return@repeat
                 record?.add("verdict", "is" to verdict)
                 if (verdict == "NAME" && !unnamed) {
                     timing("model $thought ms, no such app")
@@ -709,12 +723,13 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 }
                 val claim = screenKey(screen) to said
                 if (claim !in rejectedReplies && verifyReply(goal, said, observed, earlier() + steps)) {
-                    if (current() != wish) return@repeat
-                    val valid = stillHere()
-                    if (current() != wish || view.has("error")) return@repeat
-                    if (valid) return said
+                    if (current() !== turn) return@repeat
+                    val latest = refreshed(wish, observed)
+                    if (current() !== turn || view.has("error")) return@repeat
+                    if (latest == observed) return said
+                    if (latest != null && verifyReply(goal, said, latest, earlier() + steps) && current() === turn) return said
                 } else {
-                    if (current() != wish) return@repeat
+                    if (current() !== turn) return@repeat
                     rejectedReplies += claim
                 }
                 rejectedCompletion = true
@@ -730,7 +745,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             if (reply.done || enough) {
                 val screen = screenKey(view)
                 val evidence = if (screen in rejectedScreens) "UNCHANGED" else verify(goal, view, earlier() + steps, same?.takeIf { enough }, times)
-                if (current() != wish) return@repeat
+                if (current() !== turn) return@repeat
                 record?.add("verification", "is" to evidence)
                 if (evidence == "VERIFIED") return null
                 rejectedScreens += screen
@@ -754,6 +769,11 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             val edit = exact?.takeIf { it.getString("do") in setOf("append", "delete") }?.let {
                 "edited $pkg ${it.getInt("id")} ${it.getString("do")} ${it.getString("text")}"
             }
+            // Indices and names can change as a result of an edit. Do not replay an uncertain delivery on a correction.
+            val delivery = exact?.takeUnless { it.has("condition") }?.let {
+                if (edit != null) "$pkg ${it.getString("do")} ${it.getString("text")}" else "$pkg $doing"
+            }
+            if (delivery != null && delivery in request.unconfirmed) return unconfirmed()
             if (edit != null && edit in tried) {
                 if (++idle >= MOST_IDLE) return unconfirmed()
                 steps += "The exact edit was already delivered and read back. Do not make it again; verify the result."
@@ -771,7 +791,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 think = THOUGHTFUL
                 return@repeat
             }
-            if (current() != wish) return@repeat
+            if (current() !== turn) return@repeat
             tried.merge(press, 1, Int::plus)
             // Android has two ways to press something by its name, and an app may listen to only one of them.
             if (press == vain) for (step in reply.steps) step.order.put("again", true)
@@ -780,15 +800,19 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 val words = if (step.order.has("id")) view.list("elements")[step.order.getInt("id") - 1].optString("doubt") else if (Hands.whose(called) == Hands.ASK) called else ""
                 if (words.isNotEmpty()) clear(words)
             }
-            if (current() != wish) return@repeat
+            if (current() !== turn) return@repeat
             val start = System.nanoTime()
             val after = hands(op("act").put("look", view.getInt("look")).put("steps", JSONArray(reply.steps.map { it.order })).put("cleared", JSONArray(cleared)))
+            val needsReadback = exact != null && exact.getString("do") !in setOf("double", "hold-drag")
+            if (delivery != null && after.optInt("did") > 0 && (after.has("unseen") || after.has("self") || needsReadback && !after.has("checked"))) {
+                request.unconfirmed += delivery
+                steps += "$doing -> delivered, unconfirmed. Inspect the result; do not repeat the action."
+            }
             if (after.has("self")) return blocked("own screen")
             timing("model $thought ms, phone ${ms(start)} ms, ${reply.steps.joinToString("+") { it.order.getString("do") }}" + reason(after))
             if (exact != null) {
-                val needsReadback = exact.getString("do") !in setOf("double", "hold-drag")
                 if (after.optInt("did") == 0 || after.has("unseen") || needsReadback && !after.has("checked")) {
-                    if (current() != wish) {
+                    if (current() !== turn) {
                         view = if (after.has("elements")) after else hands(op("look"))
                         return@repeat
                     }

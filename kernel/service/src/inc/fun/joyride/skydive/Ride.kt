@@ -281,9 +281,9 @@ object Ride {
         while (true) {
             val began = SystemClock.elapsedRealtime()
             outcome = "working"
-            var known = wish.words
+            var known = wish.revision
             val record = Record(ax.noBackupFilesDir)
-            record.add("request", "words" to known)
+            record.add("request", "words" to known.words)
             val message = try {
                 connected(ax)
                 withContext(Dispatchers.IO) {
@@ -297,8 +297,8 @@ object Ride {
                         }
                     }, { messages, think -> ensureActive(); server.ask(messages, think).also { ensureActive() } }, record, before) { Log.i(TAG, it) }
                     val work = currentCoroutineContext().job
-                    try { agent.run { runBlocking(work) { pending.settled() }; ensureActive(); wish.words } } finally {
-                        known = agent.heard
+                    try { agent.run(wish) { runBlocking(work) { pending.settled() }; ensureActive() } } finally {
+                        known = agent.revision
                         before = agent.done()
                     }
                 }
@@ -314,7 +314,7 @@ object Ride {
             }
             pending.settled()
             currentCoroutineContext().ensureActive()
-            if (known != wish.words) continue
+            if (known !== wish.revision) continue
             record.add("end", "said" to (message ?: ""), "ms" to SystemClock.elapsedRealtime() - began)
             wish.end(message)
             doneAt = SystemClock.elapsedRealtime()

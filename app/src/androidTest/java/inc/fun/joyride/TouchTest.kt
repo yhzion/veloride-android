@@ -294,6 +294,47 @@ class TouchTest {
         assertNull(answer)
     }
 
+    @Test fun perpendicularChildrenLeaveTheirParentRoomToScroll() {
+        val pager = looked("pager", "Page 1")
+        assertEquals("true", displayed("SCROLLABLE"))
+        val moved = scroll(pager, "right 500,500")
+        assertEquals("${moved.optString("refused")} ${positions()}", 1, moved.optInt("did"))
+        assertTrue(displayed("ACROSS").toInt() > 0)
+        assertEquals(0, positions().getJSONObject("Page").getInt("offset"))
+        val feed = looked("feed", "Card 0:0")
+        assertEquals("true", displayed("SCROLLABLE"))
+        val down = scroll(feed, "down")
+        assertEquals(down.optString("refused"), 1, down.optInt("did"))
+        assertTrue(stopped("Feed", 1).getJSONObject("Feed").getInt("offset") > 0)
+        assertEquals("0", displayed("ACROSS"))
+        assertEquals("", hits())
+    }
+
+    @Test fun stoppingDuringAScrollLiftsTheOriginalContact() {
+        val view = looked("rows", "Row 1")
+        val worker = java.util.concurrent.FutureTask {
+            val until = SystemClock.elapsedRealtime() + 2500
+            while (SystemClock.elapsedRealtime() < until) {
+                val row = positions().getJSONObject("Row")
+                if (row.getInt("moves") > 0 && row.getInt("ups") == 0) {
+                    SkydiveWindows.instance!!.hands.halt()
+                    return@FutureTask true
+                }
+            }
+            false
+        }
+        Thread(worker).start()
+        val result = scroll(view, "down 200,500")
+        assertTrue("did not interrupt the drag", worker.get())
+        assertTrue("stopped" in result.optString("error") || "stopped" in result.optString("refused"))
+        val all = positions()
+        val row = all.getJSONObject("Row")
+        assertEquals(1, row.getInt("downs"))
+        assertEquals(1, row.getInt("ups") + row.getInt("cancels"))
+        assertEquals(0, all.getJSONObject("Other").getInt("downs"))
+        assertEquals("", hits())
+    }
+
     @Test fun atTheTopOfTheInnerListTheOuterOneDoesNotMoveInstead() {
         val start = looked("nested", "Outside")
         val moved = scroll(start, "down 500,230")
@@ -419,6 +460,37 @@ class TouchTest {
         val grid = looked("grid", "더하기").list("elements").groupBy({ it.getString("head") }, { it.getString("beside") })
         assertEquals(listOf("", "", "", ""), grid["찜"])
         assertEquals(listOf("성인, 1", "어린이, 0"), grid["더하기"])
+    }
+
+    @Test fun anUnnamedSubmissionIsNotAPressEvenByPoint() {
+        var view = looked("draft", "안녕하세요")
+        for (verb in listOf("tap", "hold")) for (byName in listOf(true, false)) {
+            val i = view.list("elements").indices.single { names(view)[it].isEmpty() }
+            val icon = view.list("elements")[i]
+            val target = if (byName) controlNames(view)[i] else "${icon.getInt("x")},${icon.getInt("y")} \"화살표\""
+            rejected(view, "$verb $target", "own hand")
+            assertEquals("", hits())
+            view = ask("look")
+        }
+    }
+
+    @Test fun aPointDistinguishesEmptyControlsAndAClockCanTick() {
+        val twins = looked("twins", "")
+        assertEquals(listOf("", ""), names(twins))
+        assertNotNull(understand("tap ${controlNames(twins).last()}", twins).wrong)
+        val right = twins.list("elements").maxBy { it.getInt("x") }
+        delivered(twins, "tap ${right.getInt("x")},${right.getInt("y")} \"닫기\"")
+        assertEquals("right=1", hits())
+        val clock = looked("clock", "")
+        val before = controlNames(clock).single()
+        assertTrue("00:12" in before)
+        then("tick")
+        val after = delivered(clock, "tap $before")
+        assertTrue("00:13" in controlNames(after).single())
+        assertEquals("right=1", hits())
+        then("jump")
+        rejected(after, "tap ${controlNames(after).single()}", "nothing done")
+        assertEquals("right=1", hits())
     }
 
     @Test fun unnamedButtonsAreBoundToTheirLiveRow() {
@@ -636,6 +708,23 @@ class TouchTest {
         assertTrue(trimmed.has("checked"))
         assertEquals(JSONObject.quote("내일 회의 "), displayed("NOTE"))
         assertEquals("edit at 6 remove 2 add 0=1", hits())
+    }
+
+    @Test fun theFocusedFieldMayMoveButItsContentsMustNotChange() {
+        for ((scene, action, expected) in listOf(
+            Triple("movingEdit", "append \"첫 줄 두 번째\" \" 끝\"", "첫 줄  \n  두 번째   끝"),
+            Triple("movingSuffix", "delete \"내일 회의 내일\" \"내일\"", "내일 회의 "))
+        ) {
+            val before = looked(scene, action.substringAfter('"').substringBefore('"'))
+            fun y(view: JSONObject) = view.list("elements").single { it.getString("role") == "input" }.getInt("y")
+            val after = delivered(before, action)
+            assertTrue("the field must actually have moved", y(after) < y(before))
+            assertTrue(after.has("checked"))
+            assertEquals(JSONObject.quote(expected), displayed("NOTE"))
+            assertFalse("sent" in hits() || "enter" in hits())
+        }
+        rejected(looked("changedOnFocus", "첫 줄 두 번째"), "append \"첫 줄 두 번째\" \" 끝\"", "nothing done")
+        assertEquals(JSONObject.quote("첫 줄 \n  두 번째  "), displayed("NOTE"))
     }
 
     @Test fun protectedOrChangedFieldsDoNotGetAnEdit() {

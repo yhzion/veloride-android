@@ -146,9 +146,44 @@ class EvidenceTest {
         assertEquals(listOf("read", "classify", "compare 09:30예요.", "read", "classify", "read", "classify", "compare 08:30예요."), order)
     }
 
+    @Test fun aChangingPictureOrClockNeedsFreshSupportForTheSameAnswer() {
+        for (change in listOf("timer", "video", "different title", "different picture", "window", "unknown")) {
+            var looks = 0
+            var reads = 0
+            fun playback(): JSONObject {
+                val tick = looks++
+                val title = if (change == "different title" && tick >= 2) "해질녘" else "새벽"
+                val clock = if (change == "timer") "1:${23 + tick}" else "1:23"
+                return view(title, clock).put("texts", JSONArray(listOf(title, clock))).put("at", 1000L * tick)
+                    .put("window", if (change == "window" && tick >= 2) 2 else 1)
+                    .put("image", "frame$tick").put("repainted", change != "timer")
+            }
+            val agent = Agent(phone { playback() }, { m, _ -> when {
+                m.firstText().startsWith("Decide what the owner wants") -> "TASK"
+                m.firstText().startsWith("Read the current phone screen") -> {
+                    reads++
+                    assertFalse("새벽이에요" in m.toString())
+                    when {
+                        change == "unknown" && reads > 1 -> "UNKNOWN"
+                        change == "different picture" && reads >= 3 || "해질녘" in m.lastText() -> "OBSERVED: 해질녘"
+                        else -> "OBSERVED: 새벽"
+                    }
+                }
+                m.lastText().startsWith("Request to a phone assistant") -> "FACT"
+                m.firstText().startsWith("Independently check") -> if ("(data): 새벽\n" in m.lastText()) "VERIFIED" else "UNKNOWN"
+                else -> if (looks > 3 || change == "window" && looks >= 3) "say 확인할 수 없어요." else "say 새벽이에요."
+            } })
+            val result = agent.run("지금 무슨 노래야?")
+            if (change == "timer" || change == "video") {
+                assertEquals(change, "새벽이에요.", result)
+                assertEquals(3, reads)
+            } else assertNotEquals(change, "새벽이에요.", result)
+        }
+    }
+
     @Test fun unclearOrSupersededReadingsCannotAuthorizeSpeech() {
         for (change in listOf("unknown", "empty", "request", "screen", "package", "during comparison")) {
-            var wish = "첫차가 언제야?"
+            val wish = Asked("첫차가 언제야?")
             var screen = view()
             var plans = 0
             var reads = 0
@@ -158,7 +193,7 @@ class EvidenceTest {
                 m.firstText().startsWith("Read the current phone screen") -> {
                     reads++
                     if (reads == 1) when (change) {
-                        "request" -> wish = "첫차 시각을 다시 읽어 줘"
+                        "request" -> wish.change("다시", "첫차 시각을 다시 읽어 줘")
                         "screen" -> screen = view(time = "10:30")
                         "package" -> screen = view().put("package", "example.other")
                     }
@@ -175,12 +210,12 @@ class EvidenceTest {
                 }
                 else -> {
                     plans++
-                    assertTrue(wish in m.lastText())
+                    assertTrue(wish.words in m.lastText())
                     if ("10:30" in m.lastText()) "say 10:30예요." else "say 08:30예요."
                 }
             } })
             val expected = if (change == "screen" || change == "during comparison") "10:30예요." else "08:30예요."
-            assertEquals(change, expected, agent.run { wish })
+            assertEquals(change, expected, agent.run(wish))
             assertEquals(change, 2, plans)
             assertEquals(change, 2, reads)
             assertEquals(change, if (change == "during comparison") 2 else 1, comparisons)
@@ -189,7 +224,7 @@ class EvidenceTest {
 
     @Test fun repeatedFailuresUseMoreReasoningUntilTheRequestChanges() {
         val screen = view("부산")
-        var wish = "부산을 켜 줘"
+        val wish = Asked("부산을 켜 줘")
         val thoughts = mutableListOf<Boolean>()
         val agent = Agent({ order -> when (order.getString("op")) {
             "start" -> screen
@@ -201,11 +236,11 @@ class EvidenceTest {
             m.firstText().startsWith("Independently check") -> "VERIFIED"
             else -> {
                 thoughts += think
-                if (thoughts.size == 3) wish = "꺼진 채로 둬"
+                if (thoughts.size == 3) wish.change("아니", "꺼진 채로 둬")
                 if (thoughts.size <= 2) "tap ${names(screen).single()}" else "done"
             }
         } })
-        assertNull(agent.run { wish })
+        assertNull(agent.run(wish))
         assertEquals(listOf(false, true, true, false), thoughts)
     }
 

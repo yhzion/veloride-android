@@ -79,6 +79,14 @@ class LaunchTest {
         assertEquals(listOf("example.moon/Main"), opened)
     }
 
+    @Test fun aSingleLetterCannotBeSubstitutedForAMixedScriptWord() {
+        catalog.put("R", "example.letter/Main").put("R로", "example.word/Main")
+        assertNotNull(Agent(::phone, replies("APP R")).run("R로 실행해줘."))
+        assertTrue(opened.isEmpty())
+        assertNull(Agent(::phone, replies("APP R로")).run("R로 실행해줘."))
+        assertEquals(listOf("example.word/Main"), opened)
+    }
+
     @Test fun neverLaunchAnInventedNameAPrefixOrAnAmbiguousReading() {
         catalog.put("Tory", "example.third/Main")
         for (answers in listOf(
@@ -99,7 +107,7 @@ class LaunchTest {
         val agent = Agent(::phone, { messages, think -> model(messages, think).also {
             if (it == "Tori = 토리") wish.change("아니 다른 거")
         } })
-        agent.run { wish.words }
+        agent.run(wish)
         assertTrue(opened.isEmpty())
         assertNotEquals(wish.words, agent.heard)
     }

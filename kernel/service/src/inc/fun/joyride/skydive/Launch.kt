@@ -5,7 +5,7 @@ import java.lang.Character.UnicodeScript
 import java.text.Normalizer
 
 private const val ROUTE = """Decide what the owner wants a phone assistant to do. One line only, in any language:
-APP name — Only open, show or switch to an app. Copy the complete name exactly as spoken, even if unfamiliar. A category or tool followed by 앱 counts as a name. Leave out articles and the word app, not syllables attached to a single Latin letter. Do not translate or correct it.
+APP name — Only open, show or switch to an app. Copy the complete name exactly as spoken, even if unfamiliar. A category or tool followed by 앱 counts as a name. Leave out articles and the word app. When a single Latin letter and Korean syllables form one word, copy the entire word, including a final 로. A single letter is not that name. Do not translate or correct it.
 MEDIA_PANEL — The whole request is to pause or stop the currently playing media, without selecting an app, a particular recording, or a different output; also use this when the owner explicitly asks to pause it through the notification shade without adding any other goal.
 TASK — Any other goal: a question, a command in an app, closing or stopping an app, opening a page or item, changing a system feature, playing content or starting an activity. This includes a request with more to do after opening an app.
 ASK — Just open an app but the name is missing or there is more than one choice."""
@@ -14,6 +14,7 @@ private val ROUTES = listOf(
     "루미 실행해 줘" to "APP 루미",
     "D온 실행해 줘" to "APP D온",
     "V로 실행해 줘." to "APP V로",
+    "K로 실행해줘." to "APP K로",
     "금융 앱 켜 줘" to "APP 금융",
     "누리 꺼줘." to "TASK",
     "누리 여러 조" to "APP 누리",
@@ -54,6 +55,11 @@ internal fun requestRoute(request: String, ask: (JSONArray) -> String): RequestR
     if (route == "MEDIA_PANEL") return RequestRoute.MediaPanel
     if (!route.startsWith("APP ") || '\n' in route) return RequestRoute.App("")
     val name = route.substring(4).trim()
+    if (name.length == 1 && name[0].lowercaseChar() in 'a'..'z') {
+        // A cropped mixed-script word is not evidence for a single-letter launcher.
+        val literal = Regex("(?<![\\p{L}\\p{N}])${Regex.escape(name)}(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
+        if (!literal.containsMatchIn(request)) return RequestRoute.App("")
+    }
     return RequestRoute.App(if (request.contains(name, ignoreCase = true)) name else "")
 }
 

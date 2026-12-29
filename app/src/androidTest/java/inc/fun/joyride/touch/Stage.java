@@ -24,7 +24,7 @@ import android.widget.NumberPicker;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.PopupWindow;
-import android.widget.ScrollView;
+import android.widget.HorizontalScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.FileDescriptor;
@@ -69,18 +69,19 @@ public final class Stage extends Activity {
             case "late" -> late(all);
             case "chips", "few" -> chips(all);
             case "fields" -> fields(all);
-            case "rows", "nested", "floating" -> all.post(() -> lists(all, getIntent().getStringExtra("scene")));
+            case "rows", "nested", "floating", "pager", "feed" -> all.post(() -> lists(all, getIntent().getStringExtra("scene")));
             case "posts" -> posts(all);
             case "grid" -> grid(all);
             case "corners" -> corners(all);
             case "cart" -> cart(all);
             case "shop" -> shop(all);
             case "submit" -> submit(all);
-            case "append", "suffix", "privateEdit", "disabledEdit", "protectedEdit" -> note(all, getIntent().getStringExtra("scene"));
+            case "append", "suffix", "movingEdit", "movingSuffix", "changedOnFocus", "privateEdit", "disabledEdit", "protectedEdit" -> note(all, getIntent().getStringExtra("scene"));
             case "contacts", "afterTap", "afterHold", "acrossPrice" -> contacts(all, getIntent().getStringExtra("scene"));
             case "adjust" -> controls(all);
             case "waiting" -> waiting(all);
             case "unnamed" -> unnamed(all);
+            case "twins", "clock", "draft" -> icons(all, getIntent().getStringExtra("scene"));
             case "limit" -> limit(all);
             case "toast" -> toast(all);
             default -> { }
@@ -338,6 +339,25 @@ public final class Stage extends Activity {
     private final TextView[] cities = new TextView[2];
 
     /** The same two empty buttons, even when a row is reused for a different city. */
+    private TextView timer;
+
+    private void icons(FrameLayout all, String scene) {
+        LinearLayout row = new LinearLayout(this);
+        column(all).addView(row);
+        if (scene.equals("draft")) {
+            field(row, "Draft", android.view.inputmethod.EditorInfo.IME_ACTION_DONE, android.text.InputType.TYPE_CLASS_TEXT).setText("안녕하세요");
+        } else if (scene.equals("clock")) {
+            timer = new TextView(this);
+            timer.setText("00:12");
+            row.addView(timer, new LinearLayout.LayoutParams(0, 150, 1));
+        } else {
+            row.addView(button("", () -> count("left")), new LinearLayout.LayoutParams(0, 150, 1));
+        }
+        Button icon = button("", () -> count("right"));
+        icon.setOnLongClickListener(v -> { count("held"); return true; });
+        row.addView(icon, new LinearLayout.LayoutParams(220, 150));
+    }
+
     private void unnamed(FrameLayout all) {
         LinearLayout rows = new LinearLayout(this);
         rows.setOrientation(LinearLayout.VERTICAL);
@@ -597,6 +617,15 @@ public final class Stage extends Activity {
         return view;
     }
 
+    private final ArrayList<HorizontalScrollView> horizontal = new ArrayList<>();
+
+    private HorizontalScrollView across() {
+        HorizontalScrollView view = new HorizontalScrollView(this);
+        view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        horizontal.add(view);
+        return view;
+    }
+
     private void lists(FrameLayout all, String scene) {
         int wide = ViewGroup.LayoutParams.MATCH_PARENT;
         int height = all.getHeight() * 4 / 5;
@@ -606,6 +635,27 @@ public final class Stage extends Activity {
             pair.addView(column("Row", 200, height / 16), new LinearLayout.LayoutParams(0, height, 2));
             pair.addView(column("Other", 40, height / 10), new LinearLayout.LayoutParams(0, height, 3));
             all.addView(pair, middle);
+        } else if (scene.equals("pager")) {
+            HorizontalScrollView pager = across();
+            LinearLayout pages = new LinearLayout(this);
+            pages.setOrientation(LinearLayout.HORIZONTAL);
+            pages.addView(column("Page", 80, height / 10), new LinearLayout.LayoutParams(all.getWidth(), height));
+            pages.addView(label("Next"), new LinearLayout.LayoutParams(all.getWidth(), height));
+            pager.addView(pages, new FrameLayout.LayoutParams(all.getWidth() * 2, height));
+            all.addView(pager, middle);
+        } else if (scene.equals("feed")) {
+            Watched outer = new Watched("Feed");
+            LinearLayout content = new LinearLayout(this);
+            content.setOrientation(LinearLayout.VERTICAL);
+            for (int i = 0; i < 12; i++) {
+                HorizontalScrollView row = across();
+                LinearLayout cards = new LinearLayout(this);
+                for (int j = 0; j < 4; j++) cards.addView(label("Card " + i + ":" + j), new LinearLayout.LayoutParams(all.getWidth() / 2, height / 4));
+                row.addView(cards, new FrameLayout.LayoutParams(all.getWidth() * 2, height / 4));
+                content.addView(row, new LinearLayout.LayoutParams(wide, height / 4));
+            }
+            outer.addView(content);
+            all.addView(outer, middle);
         } else if (scene.equals("nested")) {
             Watched outer = new Watched("Outer");
             LinearLayout content = new LinearLayout(this);
@@ -712,7 +762,7 @@ public final class Stage extends Activity {
         note.setInputType(android.text.InputType.TYPE_CLASS_TEXT | (scene.equals("privateEdit")
                 ? android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD : android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE));
         note.setEnabled(!scene.equals("disabledEdit"));
-        note.setText(scene.equals("suffix") ? "내일 회의 내일" : "첫 줄  \n  두 번째  ");
+        note.setText(scene.equals("suffix") || scene.equals("movingSuffix") ? "내일 회의 내일" : "첫 줄  \n  두 번째  ");
         note.setSelection(1);
         note.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
         note.setOnEditorActionListener((v, action, event) -> { count("enter"); return true; });
@@ -724,6 +774,18 @@ public final class Stage extends Activity {
             @Override public void afterTextChanged(android.text.Editable text) { }
         });
         LinearLayout column = column(all);
+        if (scene.startsWith("moving") || scene.equals("changedOnFocus")) {
+            column.setFocusableInTouchMode(true);
+            column.requestFocus();
+            View space = new View(this);
+            column.addView(space, new LinearLayout.LayoutParams(1, 0, 1));
+            note.setOnFocusChangeListener((v, focused) -> {
+                if (!focused) return;
+                space.setVisibility(View.GONE);
+                if (scene.equals("changedOnFocus")) note.setText("첫 줄 \n  두 번째  ");
+                v.post(() -> getSystemService(android.view.inputmethod.InputMethodManager.class).showSoftInput(v, 0));
+            });
+        }
         column.addView(note, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 360));
         column.addView(button("전송", () -> count("sent")));
     }
@@ -858,6 +920,8 @@ public final class Stage extends Activity {
     @Override protected void onNewIntent(android.content.Intent now) {
         super.onNewIntent(now);
         switch (String.valueOf(now.getStringExtra("scene"))) {
+            case "tick" -> timer.setText("00:13");
+            case "jump" -> timer.setText("03:17");
             case "rename" -> {
                 bus.setText(renamed++ == 0 ? "341 · 5분 후" : "999 · 7분 후");
                 compass.setText("North " + renamed * 20);
@@ -925,6 +989,8 @@ public final class Stage extends Activity {
 
     @Override public synchronized void dump(String prefix, FileDescriptor fd, PrintWriter out, String[] args) {
         out.println("STAGE " + counts);
+        if (!horizontal.isEmpty()) out.println("ACROSS " + horizontal.stream().mapToInt(View::getScrollX).sum());
+        if (!horizontal.isEmpty()) out.println("SCROLLABLE " + horizontal.stream().allMatch(v -> v.canScrollHorizontally(1) || v.canScrollHorizontally(-1)));
         if (!lists.isEmpty()) {
             Map<String, Object> readings = new TreeMap<>();
             lists.forEach((name, list) -> readings.put(name, list.report()));

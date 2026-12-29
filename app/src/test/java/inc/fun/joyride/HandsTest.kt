@@ -38,6 +38,24 @@ class HandsTest {
         for ((before, after) in listOf("1" to "7", "나침반. 방위 5도" to "축척 5도")) assertFalse(Hands.renumbered(before, after))
     }
 
+    @Test fun onlyPlausibleElapsedTimeCanChangeBesideAnUnnamedButton() {
+        for ((old, now) in listOf("00:12" to "00:13", "5초 후" to "4초 후", "녹음 0:59" to "녹음 1:00"))
+            assertTrue(old, Hands.sameContext(old, now, 1000))
+        for ((old, now) in listOf("50%" to "51%", "2" to "3", "서울 00:12" to "부산 00:13", "00:12" to "00:27", "2호 3초" to "3호 2초", "0" to "00:00"))
+            assertFalse(old, Hands.sameContext(old, now, 1000))
+    }
+
+    @Test fun actionsStayProtectedEvenWithoutAPriceOrWhenSplitAcrossChildren() {
+        for (name in listOf("지금 지불", "보내", "예약하기", "바로 사기", "밀어서 확인", "Slide to confirm", "예약 · 하 · 기", "지금 · 사 · 기", "선물 사기", "지금 납부"))
+            assertEquals(name, Hands.OWNER, Hands.whose(name))
+        for (name in listOf("전송", "결제", "구매", "주문하기", "지불", "삭제", "동의", "보내기", "송금", "이체")) {
+            for (separator in listOf(" · ", " ", "\u200b", "·")) {
+                val split = name.toList().joinToString(separator)
+                assertEquals(split, Hands.OWNER, Hands.whose(split))
+            }
+        }
+    }
+
     @Test fun whatPaysOrdersOrSendsIsLeftToTheOwner() {
         for (words in listOf("결제하기", "12,000원 결제하기", "바로구매", "구매", "주문하기", "포장 주문하기", "배달주문 하기", "32,000원 배달 주문하기", "주문", "주문 완료", "포장주문 접수", "포장주문 확인",
             "주문하고 결제", "바로 주문", "예약 주문", "사전주문", "보내기", "전송", "3명에게 보내기", "송금", "이체하기", "전화 걸기", "공유", "게시", "동의하고 계속", "앱 사용 중에만 허용",

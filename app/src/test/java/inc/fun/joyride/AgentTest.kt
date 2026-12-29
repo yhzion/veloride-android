@@ -517,7 +517,7 @@ class AgentTest {
                 if (asked.size == 2) wish.change("아니 휴대전화 정보로", "휴대전화 정보로 가 줘")
                 replies.removeAt(0)
             }
-        }).run { wish.words })
+        }).run(wish))
         // The press that was chosen before he said it is not carried out.
         assertEquals(2, orders.size)
         assertTrue("\nRequest: 휴대전화 정보로 가 줘\n(Made for his old request and not wanted any more: 일반 화면." in asked[2])
@@ -550,7 +550,7 @@ class AgentTest {
                 "tap \"조명\""
             }
         } })
-        assertNull(agent.run { wish.words })
+        assertNull(agent.run(wish))
         assertTrue(offeredCorrection)
         assertEquals(3, attempts)
     }
@@ -672,13 +672,38 @@ class AgentTest {
                     asked.startsWith("Old request: ") -> "NONE"
                     "\nPressed: " in asked -> {
                         // What was pressed before he corrected himself counts as well.
-                        if (corrected && adults == 3) wish.change("아니 네 명", "성인 네 명으로 해 줘")
+                        if (corrected && adults == 3 && wish.said.size == 1) wish.change("아니 네 명", "성인 네 명으로 해 줘")
                         if ("Pressed: 3 times" in asked) "ALL" else "MORE"
                     }
                     else -> "tap \"더하기\""
                 }
-            }).run { wish.words })
+            }).run(wish))
             assertEquals(4, adults)
+        }
+    }
+
+    @Test fun aCorrectedTotalCountsEarlierPressesEvenWhenTheOriginalRequestSaidMore() {
+        for (correction in listOf("아니 세 단계", "아니 세 단계로 정정할게")) {
+            var presses = 0
+            val wish = Asked("글자 두 단계 더 크게 해 줘")
+            fun screen() = view("button|크게|", "item|$presses|")
+            val agent = Agent({ order -> when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "act" -> {
+                    if (++presses == 1) wish.change(correction, "글자 세 단계 더 크게 해 줘")
+                    screen().put("did", 1)
+                }
+                else -> screen()
+            } }, { m, _ -> when {
+                m.routing() -> "TASK"
+                m.verifying() -> "VERIFIED"
+                m.getJSONObject(m.length() - 1).optString("content").startsWith("Old request:") -> "NONE"
+                m.getJSONObject(m.length() - 1).optString("content").contains("Pressed:") ->
+                    if ("Pressed: 3 times" in m.getJSONObject(m.length() - 1).getString("content")) "ALL" else "MORE"
+                else -> "tap \"크게\""
+            } })
+            assertNull(agent.run(wish))
+            assertEquals(3, presses)
         }
     }
 
@@ -699,7 +724,7 @@ class AgentTest {
             m.getJSONObject(m.length() - 1).optString("content").startsWith("Old request:") -> "NONE"
             m.getJSONObject(m.length() - 1).optString("content").contains("Pressed:") -> "ALL"
             else -> "tap \"크게\""
-        } }).run { wish.words })
+        } }).run(wish))
         assertEquals(3, size)
     }
 
@@ -723,7 +748,7 @@ class AgentTest {
             }
             touched.isNotEmpty() -> "done"
             else -> if (wish.words == wish.first) "tap \"우유\"" else "tap \"두유\""
-        } }).run { wish.words })
+        } }).run(wish))
         assertEquals(listOf(2), touched)
         for (reply in listOf("OPENS or DOES", "OPENS? No, DOES.", "OPENS\nDOES", "", "DOES"))
             assertFalse(reply, harmless("우유 2,500원") { reply })
