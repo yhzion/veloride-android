@@ -1099,6 +1099,85 @@ class AgentTest {
         }
     }
 
+    @Test fun anUnreadBatchCannotBeMistakenForOneStepOfNavigation() {
+        for (second in listOf("다음", "열기")) {
+            var deliveries = 0
+            val wish = Asked("다음 사진 보여 줘")
+            val agent = Agent({ order -> when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "act" -> {
+                    assertEquals(0, deliveries)
+                    deliveries = order.list("steps").size
+                    JSONObject().put("did", deliveries).put("unseen", "no picture")
+                }
+                "start" -> view("button|다음|", "button|열기|", "item|안내|")
+                else -> view("button|다음|", "item|두 번째 사진|")
+            } }, { m, _ -> when {
+                m.routing() -> "TASK"
+                "Before the earlier press:" in m.getJSONObject(m.length() - 1).optString("content") -> "DISTINCT"
+                deliveries == 0 -> "tap \"다음\" \"$second\""
+                else -> "tap \"다음\""
+            } })
+            val said = agent.run(wish)
+            assertTrue(agent.finish(wish.revision, said)!!.restate)
+            assertEquals(2, deliveries)
+        }
+    }
+
+    @Test fun aSelectionBetweenStagesDoesNotSpendTheNextStagesPress() {
+        val screens = listOf(view("button|다음|", "item|안내 1쪽|"),
+            view("button|다음|", "button|밝게|", "item|표시 설정|"),
+            view("button|다음|", "button|밝게|selected", "item|표시 설정|"),
+            view("button|다음|", "item|설정 미리보기|"), view("item|설정 완료|"))
+        val delivered = mutableListOf<Int>()
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                delivered += order.list("steps").single().getInt("id")
+                if (delivered.size == 3) JSONObject().put("did", 1).put("unseen", "no picture")
+                else screens[delivered.size].put("did", 1)
+            }
+            else -> screens[delivered.size]
+        } }, { m, _ -> when {
+            m.routing() -> "TASK"
+            m.verifying() -> if ("설정 완료" in m.screenPrompt()) "VERIFIED" else "MORE"
+            "Before the earlier press:" in m.getJSONObject(m.length() - 1).optString("content") -> "DISTINCT"
+            delivered.size == 1 -> "tap \"밝게\""
+            delivered.size == 4 -> "done"
+            else -> "tap \"다음\""
+        } })
+        assertNull(agent.run("밝은 화면을 선택하고 설정 마법사를 끝까지 진행해 줘"))
+        assertEquals(listOf(1, 2, 1, 1), delivered)
+    }
+
+    @Test fun aLongAdjustmentCanFinishInABatchAfterOnePress() {
+        var level = 0
+        fun screen() = view("button|크게|", "item|음량 $level|")
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                val steps = order.list("steps")
+                assertTrue(steps.all { it.getInt("id") == 1 })
+                level += steps.size
+                assertTrue(level <= 12)
+                screen().put("did", steps.size)
+            }
+            else -> screen()
+        } }, { m, _ ->
+            val data = m.getJSONObject(m.length() - 1).optString("content")
+            when {
+                m.routing() -> "TASK"
+                m.verifying() -> if (level == 12) "VERIFIED" else "MORE"
+                "Before the earlier press:" in data -> "SAME"
+                "Pressed:" in data -> if (level == 12) "ALL" else "MORE"
+                level == 0 || level == 12 -> "tap \"크게\""
+                else -> "tap" + " \"크게\"".repeat(12 - level)
+            }
+        })
+        assertNull(agent.run("음량 12칸 올려 줘"))
+        assertEquals(12, level)
+    }
+
     @Test fun pressesBeforeAnOppositeChangeCannotProveTheNetResult() {
         val wish = Asked("음량 두 칸 올려 줘")
         var level = 0

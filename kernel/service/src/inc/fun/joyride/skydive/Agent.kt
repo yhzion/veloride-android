@@ -809,12 +809,12 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             val packageName = view.getString("package")
             val repeatedAt = if (batch.size > 1 && presses.isNotEmpty()) batch.indexOfFirst { step ->
                 val prior = step.button?.let { presses[packageName to it] }
-                prior != null && (prior.unseen || turn.said.size > 1 || prior === lastPress && consecutive > 0)
+                prior != null && (prior.unseen || turn.said.size > 1)
             } else -1
-            val reply = if (repeatedAt < 0) proposal else Reply(batch.take(maxOf(1, repeatedAt)))
+            val limited = if (repeatedAt < 0) proposal else Reply(batch.take(maxOf(1, repeatedAt)))
             if (think > 0) think--
             val thought = ms(began)
-            val said = reply.say
+            val said = limited.say
             // Where he has to press himself, saying so is the end.
             if (said != null) {
                 val screen = view
@@ -891,18 +891,19 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 return@repeat
             }
             // Where every press shows another value, the model would go on pressing.
-            val prior = reply.steps.firstOrNull()?.button?.let { presses[packageName to it] }
+            val prior = limited.steps.firstOrNull()?.button?.let { presses[packageName to it] }
             if (prior != null && prior.revision !== turn) {
                 val scope = scope(prior, turn)
                 if (current() !== turn) return@repeat
                 if (!prior.revise(turn, scope)) return restatePresses()
             }
             // One name can be used for a prerequisite and then for the requested action.
-            val separate = prior?.takeIf { it.unseen || it === lastPress && consecutive > 0 }
-                ?.takeIf { it.otherStep(wish, view) { ask(it, false) } }
+            val separate = prior?.takeIf { it.otherStep(wish, view) { ask(it, false) } }
             if (current() !== turn) return@repeat
             val next = if (separate == null) prior else null
             if (next?.unseen == true) return restatePresses()
+            // Inspect the first result on a new stage. An ordinary adjustment can still use a batch.
+            val reply = if (separate != null && limited.steps.size > 1) Reply(limited.steps.take(1)) else limited
             val times = when {
                 next == null -> 0
                 next.corrected -> next.times
@@ -1017,7 +1018,8 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 if ("own hand" in after.getString("refused")) ownHand = true
                 think = maxOf(think, 1)
             }
-            val scene = if (did.any { it.button != null }) pressScene(view) else null
+            // The screen before a batch does not tell us which stage any one of its presses reached.
+            val scene = if (did.singleOrNull()?.button != null) pressScene(view) else null
             if (after.has("unseen")) {
                 consecutive = 0
                 for (step in did) {
