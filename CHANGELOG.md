@@ -7,6 +7,17 @@
 - A request is not kept when a password field was found on the screen, or when Veloride couldn’t check the screen, as with a window that shows it nothing (a protected one, or many games). A PIN pad that isn’t marked as a password can’t be recognised, nor can a password field in a part of a window that its app hides from accessibility services.
 - “Delete all” removes the recordings and the record of what was heard.
 
+## 0.5.5
+
+- When a screen Joy can't read ignores his presses, he now stops after two tries and asks you to press that item yourself, by name.
+- What Joy tells you about a request now comes in your language: your phone’s, or another one you clearly spoke in. English and Korean are built in; for other languages the model translates, with English if it can’t. Menus and settings stay English.
+- The notices at the start (“Connecting...”, a failed screen share) and the listening notification are in Korean or English by your phone’s first language: English for any other language.
+
+## 0.5.4
+
+- Joy now closes an open keyboard more directly.
+- When the model gives an unusable answer that only repeats an example form, it is refused at once, without a long extra check.
+
 ## 0.5.3
 
 - Requests should no longer end with "The model didn't finish its answer." when the model thinks before a short answer.

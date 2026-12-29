@@ -480,8 +480,9 @@ final class Hands implements AutoCloseable {
     /** Joy shakes his head: he heard something and takes it for nothing that was said to him. */
     void pass() { main.post(() -> { if (overlays != null) overlays.pass(); }); }
 
-    void checking(boolean show) {
-        if (overlays != null && (!show || !stopped)) overlays.checking(show);
+    /** Shows {@code words} while a reply is checked; null takes them away again. */
+    void checking(String words) {
+        if (overlays != null && (words == null || !stopped)) overlays.checking(words);
     }
 
     /** The end of the session: the cursor goes too. */

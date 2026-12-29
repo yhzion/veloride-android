@@ -13,6 +13,8 @@ import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import inc.`fun`.joyride.MainActivity
+import inc.`fun`.joyride.Told
+import inc.`fun`.joyride.atOnce
 import inc.`fun`.joyride.R
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -58,10 +60,12 @@ class OverlayTest {
             if (ValueAnimator.areAnimatorsEnabled()) assertTrue(frames.any { !it.sameAs(frames.first()) })
             scenario.onActivity {
                 val words = bubble.getChildAt(0) as TextView
-                val prefix = words.layout.getPrimaryHorizontal("Connecting".length).toInt() - 1
+                val connecting = words.context.atOnce(Told.CONNECTING)
+                // All but the three dots stands still.
+                val prefix = words.layout.getPrimaryHorizontal(connecting.length - 3).toInt() - 1
                 val fixed = frames.map { Bitmap.createBitmap(it, 0, 0, prefix, it.height) }
                 assertTrue(fixed.all { it.sameAs(fixed.first()) })
-                assertEquals("Connecting...", words.text.toString())
+                assertEquals(connecting, words.text.toString())
                 pointer.targetChanged(false)
                 assertTrue(bubble.isShown)
                 pointer.targetChanged(true)

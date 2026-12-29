@@ -45,6 +45,47 @@ public final class Stage extends Activity {
 
     private synchronized void count(String what) { counts.merge(what, 1, Integer::sum); }
 
+    /** Where a scene without words wants to be pressed. */
+    private View pointed;
+    /** Whether every finger that comes down on the window is counted, taken or not. */
+    private boolean downs;
+
+    @Override public boolean dispatchTouchEvent(MotionEvent e) {
+        if (downs && e.getActionMasked() == MotionEvent.ACTION_DOWN) count("down");
+        return super.dispatchTouchEvent(e);
+    }
+
+    /** As a protected screen: it tells a service nothing and takes no press that one makes. */
+    private void shielded(FrameLayout all) {
+        downs = true;
+        all.setFilterTouchesWhenObscured(true);
+        pointed = button("Made-up button", () -> count("clicked"));
+        FrameLayout.LayoutParams place = new FrameLayout.LayoutParams(-1, 200);
+        place.topMargin = 600;
+        all.addView(pointed, place);
+    }
+
+    /** Drawn by the app itself: there is nothing to read, and a press on the lower half is answered. */
+    private void painted(FrameLayout all) {
+        downs = true;
+        all.addView(new View(this) {
+            private boolean lit;
+            @Override protected void onDraw(Canvas c) {
+                Paint paint = new Paint();
+                paint.setColor(lit ? Color.BLUE : Color.LTGRAY);
+                c.drawRect(0, getHeight() / 2f, getWidth(), getHeight(), paint);
+            }
+            @Override public boolean onTouchEvent(MotionEvent e) {
+                if (e.getActionMasked() == MotionEvent.ACTION_UP && e.getY() > getHeight() / 2f) {
+                    lit = !lit;
+                    count("answered");
+                    invalidate();
+                }
+                return true;
+            }
+        });
+    }
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         // However the phone lies.
@@ -93,6 +134,8 @@ public final class Stage extends Activity {
             case "twins", "clock", "draft", "mapIcons", "hiddenSend" -> icons(all, getIntent().getStringExtra("scene"));
             case "limit" -> limit(all);
             case "toast" -> toast(all);
+            case "shielded" -> shielded(all);
+            case "painted" -> painted(all);
             default -> { }
         }
     }
@@ -1130,6 +1173,15 @@ public final class Stage extends Activity {
         if (items != null) out.println("ITEMS " + ((Button) items.getChildAt(0)).getText() + "," + ((Button) items.getChildAt(1)).getText() + "," + ((Button) items.getChildAt(2)).getText());
         if (list != null) out.println("CONTROLS " + brightness.getProgress() + "," + volume.getProgress() + "," + hour.getValue() + "," + minute.getValue() + "," + list.getScrollY());
         if (status != null) out.println("STATUS " + status.getText());
+        if (pointed != null) {
+            // In thousandths of the window, as a press on the picture is told.
+            View window = getWindow().getDecorView();
+            int[] at = new int[2], origin = new int[2];
+            pointed.getLocationOnScreen(at);
+            window.getLocationOnScreen(origin);
+            out.println("POINT " + (at[0] - origin[0] + pointed.getWidth() / 2) * 1000 / window.getWidth() + ","
+                    + (at[1] - origin[1] + pointed.getHeight() / 2) * 1000 / window.getHeight());
+        }
     }
 
     @Override protected void onDestroy() {

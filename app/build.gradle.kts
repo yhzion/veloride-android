@@ -12,7 +12,7 @@ android {
         applicationId = "io.github.yhzion.veloride"
         minSdk = 33
         targetSdk = 37
-        versionCode = 43
+        versionCode = 45
         versionName = "0.6.0"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -35,6 +35,8 @@ android {
             keyPassword = storePassword
         }
     }
+    // Only what Joy tells the owner is translated (res/*/told.xml); menus and settings stay English.
+    lint { disable += "MissingTranslation" }
     buildTypes {
         release {
             isMinifyEnabled = true

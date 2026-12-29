@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Korean of values/told.xml. -->
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="told_server_offline">먼저 Tailscale에 연결해 주세요.</string>
+    <string name="told_server_outside">이 주소는 테일넷에 없어서 아무것도 보내지 않았어요.</string>
+    <string name="told_server_timeout">서버의 응답이 너무 늦어요.</string>
+    <string name="told_server_unreachable">서버에 연결하지 못했어요. 주소와 컴퓨터가 켜져 있는지 확인해 주세요.</string>
+    <string name="told_server_key">서버가 API 키를 받아들이지 않았어요.</string>
+    <string name="told_server_error">서버가 오류로 응답했어요(HTTP %1$d).</string>
+    <string name="told_unfinished_answer">모델이 답을 끝맺지 못했어요.</string>
+    <string name="told_unreadable_answer">모델 서버의 답을 읽을 수 없어요.</string>
+    <string name="told_unreadable_speech">음성 인식 서비스의 답을 읽을 수 없어요.</string>
+    <string name="told_tailnet_down">Tailscale이 연결되어 있지 않아요.</string>
+    <string name="told_went_wrong">문제가 생겨서 멈췄어요.</string>
+    <string name="told_echo">재생음을 분리할 수 없어요. 재생을 잠시 멈춘 뒤 다시 말씀해 주세요.</string>
+    <string name="told_misheard">말씀을 확인하지 못해 멈췄어요. 다시 말씀해 주세요.</string>
+    <string name="told_change_dropped">바뀐 요청을 이어서 처리하지 못했어요.</string>
+    <string name="told_ask_again_here">%1$s 현재 상태에서 할 일을 다시 말씀해 주세요.</string>
+    <string name="told_count_unsure">어느 횟수인지 확인하지 못해 멈췄어요. 현재 상태에서 더 할 횟수와 대상을 다시 말씀해 주세요.</string>
+    <string name="told_which_app">어떤 앱을 열까요? 앱 이름을 알려 주세요.</string>
+    <string name="told_no_app_list">설치된 앱 목록을 읽지 못했어요.</string>
+    <string name="told_app_undecided">‘%1$s’에 맞는 앱을 하나로 정하지 못했어요. 앱 이름을 정확히 알려 주세요.</string>
+    <string name="told_app_unconfirmed">‘%1$s’ 앱이 열렸는지 확인하지 못했어요.</string>
+    <string name="told_nowhere_to_check">요청하신 내용을 확인할 곳을 찾지 못했어요.</string>
+    <string name="told_wait_timed_out">5초 안에 기다리던 화면 변화를 확인하지 못했어요.</string>
+    <string name="told_edit_unsure">입력란과 수정할 내용을 정확히 확인할 수 없어 수정하지 않았어요.</string>
+    <string name="told_target_unsure">대상이나 동작을 확인할 수 없어 멈췄어요.</string>
+    <string name="told_nothing_changed">눌러 봤지만 화면이 바뀌지 않아 멈췄어요.</string>
+    <string name="told_result_unconfirmed">요청하신 결과를 확인하지 못했어요.</string>
+    <string name="told_which_button">어떤 버튼을 누를까요? 이름을 다시 말씀해 주세요.</string>
+    <string name="told_press_unconfirmed">눌렀지만 결과를 확인하지 못했어요. 다시 말하기 전에 화면을 확인해 주세요.</string>
+    <string name="told_press_the_rest">남은 버튼은 직접 눌러 주세요.</string>
+    <string name="told_no_way">어떻게 해야 할지 찾지 못해 멈췄어요.</string>
+    <string name="told_not_found_in">여러 곳을 찾아봤지만 못 찾았어요. 찾아본 곳: %1$s</string>
+    <string name="told_press_item">이 화면은 제가 대신 누를 수 없어요. ‘%1$s’ 항목을 직접 눌러 주세요.</string>
+    <string name="told_press_yourself">이 화면은 제가 대신 누를 수 없어요. 원하시는 항목을 직접 눌러 주세요.</string>
+    <string name="told_sharing_ended">전체 화면 공유가 종료되어 멈췄어요.</string>
+    <string name="told_phone_locked">폰이 잠겨 있어 멈췄어요.</string>
+    <string name="told_system_prompt">시스템 확인창이 떠 있어요. 직접 눌러 주세요.</string>
+    <string name="told_own_screen">Veloride 화면이 계속 열려 있어 멈췄어요.</string>
+    <string name="told_unreadable_screen">화면을 읽을 수 없어 멈췄어요.</string>
+    <string name="checking_reply">확인 중…</string>
+    <string name="ended_locked">화면이 잠겼어요</string>
+    <string name="ended_taken">다른 앱이 마이크를 가져갔어요</string>
+    <string name="ended_microphone">마이크를 열 수 없었어요</string>
+    <string name="share_ended">화면 공유가 끝났어요</string>
+    <string name="pill_timeout">세션 최대 시간이 다 됐어요</string>
+    <!-- The animation paints each dot independently. -->
+    <string name="told_connecting" tools:ignore="TypographyEllipsis">연결 중...</string>
+    <string name="share_failed">전체 화면 공유를 시작하지 못했어요. Start를 눌러 다시 시도해 주세요.</string>
+    <string name="session_active">Veloride가 실행 중이에요</string>
+    <string name="listening_stop">누르면 듣기와 조작을 멈춰요.</string>
+    <string name="listening_channel">음성 세션</string>
+</resources>
