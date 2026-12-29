@@ -1018,9 +1018,9 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 if ("own hand" in after.getString("refused")) ownHand = true
                 think = maxOf(think, 1)
             }
-            // The screen before a batch does not tell us which stage any one of its presses reached.
-            val scene = if (did.singleOrNull()?.button != null) pressScene(view) else null
             if (after.has("unseen")) {
+                // Without a readback, only a single delivery can be attributed to the screen we saw.
+                val scene = if (did.singleOrNull()?.button != null) pressScene(view) else null
                 consecutive = 0
                 for (step in did) {
                     val name = step.button ?: continue
@@ -1051,6 +1051,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 if (scrolling && !after.has("refused") && newRows(rows, pkg, after)) {
                     tried.merge(press, -1, Int::plus)
                 } else if (scrolling || gesture || change != REPAINTED && change != NEARBY) tried.merge(onScreen, 1, Int::plus)
+                val scene = if (!dead && did.any { it.button != null }) pressScene(view) else null
                 for (step in did) {
                     val name = step.button
                     if (name == null) {

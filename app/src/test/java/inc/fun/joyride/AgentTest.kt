@@ -1124,6 +1124,33 @@ class AgentTest {
         }
     }
 
+    @Test fun anObservedSelectionAndNextBelongToTheGuideNotThePhoto() {
+        val screens = listOf(view("button|밝게|", "button|다음|", "item|안내|"),
+            view("button|다음|", "item|첫 사진|"), view("button|다음|", "item|두 번째 사진|"))
+        val deliveries = mutableListOf<List<Int>>()
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                val ids = order.list("steps").map { it.getInt("id") }
+                deliveries += ids
+                screens[deliveries.size].put("did", ids.size)
+            }
+            else -> screens[deliveries.size]
+        } }, { m, _ ->
+            val data = m.getJSONObject(m.length() - 1).optString("content")
+            when {
+                m.routing() -> "TASK"
+                m.verifying() -> if ("두 번째 사진" in m.screenPrompt()) "VERIFIED" else "MORE"
+                "Before the earlier press:" in data -> if ("안내" in data && "첫 사진" in data) "DISTINCT" else "SAME"
+                "Pressed:" in data -> "ALL"
+                deliveries.isEmpty() -> "tap \"밝게\" \"다음\""
+                else -> "tap \"다음\""
+            }
+        })
+        assertNull(agent.run("밝게 설정하고 다음 사진 보여 줘"))
+        assertEquals(listOf(listOf(1, 2), listOf(1)), deliveries)
+    }
+
     @Test fun aSelectionBetweenStagesDoesNotSpendTheNextStagesPress() {
         val screens = listOf(view("button|다음|", "item|안내 1쪽|"),
             view("button|다음|", "button|밝게|", "item|표시 설정|"),
