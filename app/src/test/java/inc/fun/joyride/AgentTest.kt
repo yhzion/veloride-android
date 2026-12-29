@@ -1207,11 +1207,16 @@ class AgentTest {
     }
 
     @Test fun separateGuidePagesCanProgressPastTheRepeatLimit() {
+        for (sameName in listOf(false, true)) finishGuide(sameName)
+    }
+
+    private fun finishGuide(sameName: Boolean) {
         var page = 1
         var chosen = false
         val choices = mutableListOf<Int>()
+        fun label() = if (sameName) "사용" else "옵션 $page"
         fun screen() = if (page == 13) view("item|설정 완료|") else
-            view("button|다음|", "button|옵션 $page|${if (chosen) "selected" else ""}", "item|설정 $page 단계|")
+            view("button|다음|", "button|${label()}|${if (chosen) "selected" else ""}", "item|설정 $page 단계|")
         val agent = Agent({ order -> when (order.getString("op")) {
             "apps" -> JSONObject().put("apps", JSONArray())
             "act" -> {
@@ -1239,12 +1244,50 @@ class AgentTest {
                 "Pressed:" in data -> "MORE"
                 page == 13 -> "done"
                 chosen -> "tap \"다음\""
-                else -> "tap \"옵션 $page\" \"다음\""
+                else -> "tap \"${label()}\" \"다음\""
             }
         })
         assertNull(agent.run("각 단계의 옵션을 선택하고 설정 마법사를 끝까지 진행해 줘"))
         assertEquals((1..12).toList(), choices)
         assertEquals(13, page)
+    }
+
+    @Test fun aCorrectionCanStartTheGuideOverWithoutInheritingItsVisitedPages() {
+        val wish = Asked("안내를 끝까지 넘겨 줘")
+        var page = 1
+        var restarted = false
+        val pages = mutableListOf<Int>()
+        fun screen() = view("button|다음|", "button|처음으로|", "item|안내 $page 쪽|")
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                if (order.list("steps").single().getInt("id") == 2) {
+                    assertFalse(restarted)
+                    restarted = true
+                    page = 1
+                } else {
+                    pages += page++
+                    if (!restarted && page == 13) wish.change("처음부터 다시 보여 줘", "안내를 처음부터 끝까지 다시 넘겨 줘")
+                }
+                screen().put("did", 1)
+            }
+            else -> screen()
+        } }, { m, _ ->
+            val data = m.getJSONObject(m.length() - 1).optString("content")
+            when {
+                m.routing() -> "TASK"
+                m.counting() -> "KEEP"
+                m.verifying() -> if (restarted && page == 13) "VERIFIED" else "MORE"
+                data.startsWith("Old request:") -> "NONE"
+                "Before the earlier press:" in data -> "DISTINCT"
+                "Pressed:" in data -> "MORE"
+                page < 13 -> "tap \"다음\""
+                !restarted -> "tap \"처음으로\""
+                else -> "done"
+            }
+        })
+        assertNull(agent.run(wish))
+        assertEquals((1..12).toList() + (1..12), pages)
     }
 
     @Test fun returningToAnEarlierPageWithATickingClockDoesNotBuyMorePresses() {

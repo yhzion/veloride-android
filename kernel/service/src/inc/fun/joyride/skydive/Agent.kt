@@ -516,6 +516,14 @@ private fun newRows(seen: MutableMap<String, MutableSet<String>>, pkg: String, a
     return fresh
 }
 
+private fun selectionChanged(before: JSONObject, after: JSONObject, step: Step): Boolean {
+    val index = step.order.getInt("id") - 1
+    val old = before.list("elements")[index]
+    val now = after.list("elements").getOrNull(index) ?: return false
+    return old.getString("label") == now.getString("label") && old.getString("role") == now.getString("role") &&
+        old.getString("state") != now.getString("state") && now.getString("state") in setOf("on", "off", "selected")
+}
+
 /** Keep the words that identify the task, not the picture, coordinates, selection state or a passing toast. */
 private fun pressScene(view: JSONObject): String? {
     if (view.optBoolean("truncated")) return null
@@ -778,6 +786,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 rejectedReplies.clear()
                 tried.clear()
                 rows.clear()
+                stages.clear()
                 vain = null
                 idle = 0
                 lost = 0
@@ -1066,8 +1075,12 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                     pressScene(after)?.let { reached ->
                         val seen = stages.getOrPut(press) { mutableSetOf() }
                         separate.scene?.let { seen.add(Hands.untimed(it)) }
-                        seen.add(Hands.untimed(scene))
-                        if (seen.add(Hands.untimed(reached))) tried.merge(press, -1, Int::plus)
+                        val from = Hands.untimed(scene)
+                        val to = Hands.untimed(reached)
+                        val fresh = seen.add(from)
+                        // A choice on a new page can change just that control's selection state.
+                        val advanced = if (from != to) seen.add(to) else fresh && selectionChanged(view, after, did.single())
+                        if (advanced) tried.merge(press, -1, Int::plus)
                     }
                 }
                 for (step in did) {
