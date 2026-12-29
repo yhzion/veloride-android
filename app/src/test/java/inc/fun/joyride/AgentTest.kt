@@ -210,6 +210,7 @@ class AgentTest {
     private fun JSONArray.observed() = "OBSERVED: " + screenPrompt().substringAfter("App in front: ")
     private fun JSONArray.verifying() = getJSONObject(0).optString("content").startsWith("Independently check")
     private fun JSONArray.routing() = getJSONObject(0).optString("content").startsWith("Decide what the owner wants")
+    private fun JSONArray.judgingReply() = getJSONObject(length() - 1).optString("content").startsWith("Request to a phone assistant:")
     private fun JSONArray.counting() = getJSONObject(0).optString("content").startsWith("Read how the owner's new turns affect")
     private fun JSONArray.countTurns() = JSONObject(getJSONObject(length() - 1).getString("content")).getJSONArray("turns")
     private fun JSONArray.screenPrompt() = getJSONObject(length() - 1).getJSONArray("content").getJSONObject(1).getString("text")
@@ -224,8 +225,8 @@ class AgentTest {
                 messages.reading() -> messages.observed()
                 messages.verifying() -> "VERIFIED"
                 asked.startsWith("Request: ") && "\nPressed: " in asked -> "MORE"
-                !asked.startsWith("Request to a phone assistant") -> { thought += think; left.removeAt(0) }
-                "화면에 없" in asked.substringAfter("\nIts reply: ").substringBefore("\nFACT:") -> "LOST"
+                !messages.judgingReply() -> { thought += think; left.removeAt(0) }
+                "화면에 없" in asked.substringAfter("\nIts reply: ") -> "LOST"
                 else -> "FACT"
             }
         }
@@ -314,7 +315,7 @@ class AgentTest {
                     "UNKNOWN"
                 } else "MORE"
             }
-            m.length() == 1 -> "FACT"
+            m.judgingReply() -> "FACT"
             else -> if (decisions++ == 0) "say 노래를 껐어요." else "done"
         } })
         assertEquals("요청하신 결과를 확인하지 못했어요.", agent.run("노래 꺼 줘"))
@@ -442,7 +443,7 @@ class AgentTest {
         } }, { m, _ -> when {
             m.routing() -> "TASK"
             m.reading() -> m.observed()
-            m.length() == 1 -> "LOST"
+            m.judgingReply() -> "LOST"
             m.verifying() -> if (screensVisited == 2 && "안내 중" in m.screenPrompt()) "VERIFIED" else "MORE"
             else -> plan.removeFirst().also {
                 if (it.startsWith("open")) assertTrue("check saved information" in m.toString())
@@ -461,7 +462,7 @@ class AgentTest {
 
     @Test fun searchEndsWhenTheThingIsNowhere() {
         assertEquals("요청하신 내용을 확인할 곳을 찾지 못했어요.", Agent(settings(), { messages, _ ->
-            if (messages.routing()) "TASK" else if (messages.reading()) messages.observed() else if (messages.length() == 1) "LOST" else "say 이 화면에 없어요."
+            if (messages.routing()) "TASK" else if (messages.reading()) messages.observed() else if (messages.judgingReply()) "LOST" else "say 이 화면에 없어요."
         }).run("버전이 뭐야?"))
         // In and out of the same section is no search either.
         assertEquals("여러 곳을 찾아봤지만 못 찾았어요. 찾아본 곳: 설정, 일반", Agent(settings(), { messages, _ ->
@@ -487,7 +488,7 @@ class AgentTest {
                 messages.routing() -> "TASK"
                 messages.reading() -> messages.observed()
                 messages.verifying() -> "VERIFIED"
-                messages.length() == 1 -> "WAIT"
+                messages.judgingReply() -> "WAIT"
                 else -> replies.removeAt(0)
             }
         }).run("휴대전화 정보로 가 줘")
@@ -936,7 +937,7 @@ class AgentTest {
         fun agent(vararg replies: String): Agent {
             val answers = model(*replies, thought = thought)
             return Agent({ order -> orders += order.getString("op"); phone(order) }, { messages, think ->
-                if (messages.length() == 1) "NAME" else answers(messages, think)
+                if (messages.judgingReply()) "NAME" else answers(messages, think)
             })
         }
         assertEquals("어느 앱을 열까요?", agent("say 헬로라는 앱이 없어요.", "say 어느 앱을 열까요?").run("헬로 실행해 줘"))

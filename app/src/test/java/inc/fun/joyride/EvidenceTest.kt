@@ -238,6 +238,28 @@ class EvidenceTest {
         assertEquals("확인했을 때 26%였어요.", agent.run("다운로드 몇 퍼센트야?"))
     }
 
+    @Test fun anEmptyCollectionCanAnswerAQuestionButAMissingReadingCannot() {
+        val question = "알람 몇 시야?"
+        val claim = "설정된 알람이 없어요."
+        for (shown in listOf(true, false)) {
+            val text = if (shown) "등록된 알람 없음" else "시계 설정"
+            val screen = view().put("texts", JSONArray(listOf(text))).put("truncated", !shown)
+            var checked = 0
+            val agent = Agent(phone { JSONObject(screen.toString()) }, { m, _ -> when {
+                m.firstText().startsWith("Decide what the owner wants") -> "TASK"
+                m.firstText().startsWith("Read the current phone screen") -> "OBSERVED: " + m.lastText().substringAfter("Other text: ")
+                m.lastText().startsWith("Request to a phone assistant") -> "FACT"
+                m.firstText().startsWith("Independently check") -> {
+                    checked++
+                    if (shown) "VERIFIED" else "UNKNOWN"
+                }
+                else -> "say $claim"
+            } })
+            assertEquals(if (shown) claim else "요청하신 결과를 확인하지 못했어요.", agent.run(question))
+            assertEquals(1, checked)
+        }
+    }
+
     @Test fun unclearOrSupersededReadingsCannotAuthorizeSpeech() {
         for (change in listOf("unknown", "empty", "request", "screen", "package", "during comparison")) {
             val wish = Asked("첫차가 언제야?")

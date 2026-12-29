@@ -94,6 +94,7 @@ internal fun sort(text: String, request: String?, working: Boolean, ask: (JSONAr
 
 private const val PRESSED = """A phone assistant has pressed a button for its owner, and it worked each time. Was that all he asked for? One word.
 ALL: the request is fulfilled by that many presses. One more, a little more, or the next one: that is one press.
+If the control explicitly moves a fixed distance or duration in the requested direction on each successful press, multiply that amount by the number of presses. The exact requested change is ALL; do not count a direction mismatch or confuse a relative change with reaching an absolute value.
 MORE: he asked for more presses than that, for a certain value or for the end of something, or the button was only a step on the way to what he asked for."""
 
 private class Presses(val request: String, val button: String, val times: Int, val all: Boolean = false) {
@@ -113,6 +114,8 @@ private val WERE_ENOUGH = listOf(
     Presses("다섯 칸 옮겨 줘", "오른쪽", 3, false),
     Presses("다섯 칸 옮겨 줘", "오른쪽", 5, true),
     Presses("한 번 더", "되감기", 1, true),
+    Presses("15초 앞으로 감아 줘", "5초 앞으로", 1, false),
+    Presses("15초 앞으로 감아 줘", "5초 앞으로", 3, true),
     Presses("그림자 없애 줘", "닫기", 2, false),
 )
 
