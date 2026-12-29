@@ -190,8 +190,11 @@ internal fun joined(text: String, before: Asked, ask: (JSONArray) -> String) =
     answer(JOINED, WERE_JOINED.map { "$it" to it.whole }, "${Following(before.words, before.reply, text)}", ask).ifEmpty { text }
 
 /** A completed request supplies wording for literal edits, never a press count or delivery state. */
-internal fun followUp(text: String, before: Asked, ask: (JSONArray) -> String): Asked =
+internal fun followUp(text: String, before: Asked, ask: (JSONArray) -> String): Asked? = try {
     Asked(joined(text, before, ask), text, before.revision.originals + text)
+} catch (_: UnfinishedReply) {
+    null
+}
 
 private const val CHANGED = """A phone assistant is at work on a request, and its owner says something more about it. Write the one request that he means now, complete in itself, in his language and as short as he would say it.
 What he corrects is replaced: the old value, name, place or app is not mentioned any more, and all that he did not correct stays. What he adds or narrows is put in beside the rest. How to get on with it, such as what to close or where to look, is put in front. What he takes back is left out. He may also go back to something that he said before.
@@ -217,10 +220,14 @@ private val WERE_CHANGED = listOf(
 )
 
 /** What the request [of] has become by [text], which was said while it is being carried out: one request with what he means now. */
-internal fun changed(text: String, of: Asked, ask: (JSONArray) -> String): String {
+internal fun changed(text: String, of: Asked, ask: (JSONArray) -> String): String? {
     val turn = of.revision
     val request = turn.words + if (turn.said.size < 2) "" else "\nHe said before: ${turn.said.joinToString(" / ")}"
-    return answer(CHANGED, WERE_CHANGED.map { "$it" to it.whole }, "${Change(request, text)}", ask).lines().first()
+    return try {
+        answer(CHANGED, WERE_CHANGED.map { "$it" to it.whole }, "${Change(request, text)}", ask).lines().first()
+    } catch (_: UnfinishedReply) {
+        null
+    }
 }
 
 private const val LEFT = """A phone assistant was at work on a request when its owner changed it. Look at the steps that were done for the old request. Did they make, add, enter or switch something that he does not want any more by what he asks for now?

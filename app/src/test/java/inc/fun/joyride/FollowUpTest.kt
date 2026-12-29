@@ -16,7 +16,7 @@ class FollowUpTest {
         prior.end(null)
 
         val raw = "더블 쿼트도 넣어 줘"
-        val next = followUp(raw, prior) { request }
+        val next = followUp(raw, prior) { request }!!
         val turn = next.revision
         assertEquals(listOf(request), turn.said)
         assertEquals(raw, turn.rawSpeech)
@@ -25,7 +25,7 @@ class FollowUpTest {
         assertEquals("\"$link\"", addressValue(field, link, turn.words, turn.originals))
 
         next.end(null)
-        val again = followUp("다시 해 줘", next) { request }.revision
+        val again = followUp("다시 해 줘", next) { request }!!.revision
         assertEquals(listOf(request), again.said)
         assertEquals("다시 해 줘", again.rawSpeech)
         assertEquals("\"$link\"", addressValue(field, link, again.words, again.originals))
@@ -34,7 +34,7 @@ class FollowUpTest {
     @Test fun sameInterpretationPublishesNewSpeechWithoutChangingTheEarlierRevision() {
         val first = "$link 따옴표 포함해서 입력해 줘"
         val prior = Asked(request, first).apply { end(null) }
-        val active = followUp("주소 칸에", prior) { request }
+        val active = followUp("주소 칸에", prior) { request }!!
         val old = active.revision
         val correction = "아니 따옴표 빼 줘"
         active.change(correction, request)

@@ -237,6 +237,10 @@ object Ride {
                     if (mine == number) misunderstood(ax, e.message)
                     return
                 }
+                if (whole == null) {
+                    if (mine == number) ax.hands.pass()
+                    return
+                }
                 if (mine != number || asked !== about) return
                 // Unless it came to its end while the server took its time: then it is a request of its own.
                 if (job?.isActive == true && !about.ended) {
@@ -253,6 +257,10 @@ object Ride {
                 withContext(Dispatchers.IO) { ModelServer(ax).let { server -> followUp(text, about) { server.ask(it, false) } } }
             } catch (e: ServerFailure) {
                 if (mine == number) job = scope.launch { tell(ax, e.message) }
+                return
+            }
+            if (wish == null) {
+                if (mine == number) ax.hands.pass()
                 return
             }
             if (mine != number || asked !== about) return

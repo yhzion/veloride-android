@@ -1550,7 +1550,7 @@ class AgentTest {
         wish.change("아니 8시", changed("아니 8시", wish) { messages ->
             assertEquals("Request: 내일 7시 알람 맞춰 줘\nHe says: 아니 8시", messages.getJSONObject(messages.length() - 1).getString("content"))
             " 내일 8시 알람 맞춰 줘 "
-        })
+        }!!)
         assertEquals("내일 8시 알람 맞춰 줘", wish.words)
         // Nobody could tell what it is now: his words are kept instead of being lost.
         wish.change("이름은 약", "")
