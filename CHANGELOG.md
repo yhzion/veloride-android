@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1
+
+- Talk nearby no longer stops a request that Joy is working on just because the model's reply about it was cut short.
+
 ## 0.5.0
 
 - If Joy mishears a button name, he can match it by sound when only one supported button on the current screen fits. This works only for spoken Korean.

@@ -237,14 +237,15 @@ object Ride {
                     if (mine == number) misunderstood(ax, e.message)
                     return
                 }
+                // An answer cut short is null: his words are still kept, behind the request.
                 if (mine != number || asked !== about) return
                 // Unless it came to its end while the server took its time: then it is a request of its own.
                 if (job?.isActive == true && !about.ended) {
-                    if (whole.isBlank()) {
+                    if (whole != null && whole.isBlank()) {
                         misunderstood(ax, null)
                         return
                     }
-                    about.change(text, whole)
+                    about.change(text, whole.orEmpty())
                     Record(ax.noBackupFilesDir).add("changed", "to" to about.words)
                     return
                 }
@@ -253,6 +254,10 @@ object Ride {
                 withContext(Dispatchers.IO) { ModelServer(ax).let { server -> followUp(text, about) { server.ask(it, false) } } }
             } catch (e: ServerFailure) {
                 if (mine == number) job = scope.launch { tell(ax, e.message) }
+                return
+            }
+            if (wish == null) {
+                if (mine == number) ax.hands.pass()
                 return
             }
             if (mine != number || asked !== about) return

@@ -12,8 +12,8 @@ android {
         applicationId = "io.github.yhzion.veloride"
         minSdk = 33
         targetSdk = 37
-        versionCode = 39
-        versionName = "0.5.0"
+        versionCode = 40
+        versionName = "0.5.1"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
