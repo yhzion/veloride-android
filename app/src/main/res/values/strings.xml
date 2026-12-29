@@ -24,7 +24,6 @@
     <!-- The animation paints each dot independently. -->
     <string name="connecting" tools:ignore="TypographyEllipsis">Connecting...</string>
     <string name="voice_greeting">"Let's ride!"</string>
-    <string name="checking_reply">Checking…</string>
     <string name="access">While it carries out a request, Veloride reads the screen, takes pictures of it, and taps, swipes and types for you. The screen is sent only to the model server you entered, except that a button label also goes to CoralBricks through a separate server if you turn on optional Clef 2 decisions. Open Veloride and tap Stop to end it.</string>
     <string name="meet_joy">Open the foil pouch to meet Joy</string>
     <string name="greeting">"Hi, I'm Joy."</string>
@@ -71,21 +70,13 @@
     <string name="model_testing">Testing %1$s with a picture…</string>
     <string name="model_ready">%1$s is ready. It read a test picture in %2$.1f s.</string>
     <string name="listening">Listening</string>
-    <string name="session_active">Veloride is active</string>
-    <string name="ended_locked">Screen locked</string>
-    <string name="ended_taken">Another app took the microphone</string>
-    <string name="ended_microphone">The microphone couldn’t be opened</string>
     <string name="mute_microphone">Mute microphone</string>
     <string name="unmute_microphone">Unmute microphone</string>
     <string name="microphone_muted">Microphone muted</string>
     <string name="connecting_muted">Connecting with microphone muted…</string>
     <string name="working">Working</string>
-    <string name="listening_stop">Tap to stop listening and control.</string>
-    <string name="listening_channel">Voice session</string>
     <string name="microphone_needed">Allow microphone access to talk to Joy.</string>
     <string name="share_needed">Share your entire screen to start.</string>
-    <string name="share_failed">Could not start full-screen sharing. Tap Start to try again.</string>
-    <string name="share_ended">Screen sharing ended</string>
     <string name="updates">Updates</string>
     <string name="update_check">Check for updates</string>
     <string name="update_to">Update to %1$s</string>
@@ -104,5 +95,4 @@
     <string name="update_refused">Android didn’t install the update.</string>
     <string name="skip">Skip for now</string>
     <string name="sign_in_channel">Sign-in</string>
-    <string name="pill_timeout">Max session length hit</string>
 </resources>

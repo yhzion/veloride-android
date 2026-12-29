@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.5
+
+- When a screen Joy can't read ignores his presses, he now stops after two tries and asks you to press that item yourself, by name.
+- What Joy tells you about a request now comes in your language: your phone’s, or another one you clearly spoke in. English and Korean are built in; for other languages the model translates, with English if it can’t. Menus and settings stay English.
+- The notices at the start (“Connecting...”, a failed screen share) and the listening notification are in Korean or English by your phone’s first language: English for any other language.
+
 ## 0.5.4
 
 - Joy now closes an open keyboard more directly.

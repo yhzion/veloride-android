@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What Joy tells the owner about a request, in its language, and guidance around a session, in the phone's. Everything else stays English: values-ko holds only these. -->
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="told_server_offline">Connect to Tailscale first.</string>
+    <string name="told_server_outside">This address isn’t on your tailnet, so nothing was sent.</string>
+    <string name="told_server_timeout">The server took too long to answer.</string>
+    <string name="told_server_unreachable">The server couldn’t be reached. Check the address and that the computer is on.</string>
+    <string name="told_server_key">The server didn’t accept the API key.</string>
+    <string name="told_server_error">The server answered with an error (HTTP %1$d).</string>
+    <string name="told_unfinished_answer">The model didn’t finish its answer.</string>
+    <string name="told_unreadable_answer">The model server gave an answer that can’t be read.</string>
+    <string name="told_unreadable_speech">The speech service gave an answer that can’t be read.</string>
+    <string name="told_tailnet_down">Tailscale isn’t connected.</string>
+    <string name="told_went_wrong">Something went wrong, so I stopped.</string>
+    <string name="told_echo">I can’t separate out the sound being played. Pause it for a moment, then say that again.</string>
+    <string name="told_misheard">I couldn’t make out what you said, so I stopped. Please say it again.</string>
+    <string name="told_change_dropped">I couldn’t carry on with the changed request.</string>
+    <string name="told_ask_again_here">%1$s Tell me again what to do from here.</string>
+    <string name="told_count_unsure">I stopped because I’m not sure how many times. From where things are now, tell me again how many more and on what.</string>
+    <string name="told_which_app">Which app should I open? Please tell me its name.</string>
+    <string name="told_no_app_list">I couldn’t read the list of installed apps.</string>
+    <string name="told_app_undecided">I couldn’t settle on one app for ‘%1$s’. Please tell me the app’s exact name.</string>
+    <string name="told_app_unconfirmed">I couldn’t confirm that the ‘%1$s’ app opened.</string>
+    <string name="told_nowhere_to_check">I couldn’t find a place to check what you asked about.</string>
+    <string name="told_wait_timed_out">I didn’t see the change I was waiting for within 5 seconds.</string>
+    <string name="told_edit_unsure">I couldn’t be sure of the field and the change, so I didn’t edit it.</string>
+    <string name="told_target_unsure">I stopped because I couldn’t be sure of the target or the action.</string>
+    <string name="told_nothing_changed">I pressed, but the screen didn’t change, so I stopped.</string>
+    <string name="told_result_unconfirmed">I couldn’t confirm the result you asked for.</string>
+    <string name="told_which_button">Which button should I press? Please say its name again.</string>
+    <string name="told_press_unconfirmed">I pressed it, but couldn’t confirm the result. Please check the screen before asking again.</string>
+    <string name="told_press_the_rest">Please press the remaining button yourself.</string>
+    <string name="told_no_way">I stopped because I couldn’t work out how to do it.</string>
+    <string name="told_not_found_in">I looked in several places but didn’t find it. Places I looked: %1$s</string>
+    <string name="told_press_item">I can’t press on this screen for you. Please press ‘%1$s’ yourself.</string>
+    <string name="told_press_yourself">I can’t press on this screen for you. Please press the item you want yourself.</string>
+    <string name="told_sharing_ended">I stopped because full-screen sharing ended.</string>
+    <string name="told_phone_locked">I stopped because the phone is locked.</string>
+    <string name="told_system_prompt">A system prompt is open. Please press it yourself.</string>
+    <string name="told_own_screen">I stopped because Veloride’s own screen stayed open.</string>
+    <string name="told_unreadable_screen">I stopped because I couldn’t read the screen.</string>
+    <string name="checking_reply">Checking…</string>
+    <string name="ended_locked">Screen locked</string>
+    <string name="ended_taken">Another app took the microphone</string>
+    <string name="ended_microphone">The microphone couldn’t be opened</string>
+    <string name="share_ended">Screen sharing ended</string>
+    <string name="pill_timeout">Max session length hit</string>
+    <!-- The animation paints each dot independently. -->
+    <string name="told_connecting" tools:ignore="TypographyEllipsis">Connecting...</string>
+    <string name="share_failed">Could not start full-screen sharing. Tap Start to try again.</string>
+    <string name="session_active">Veloride is active</string>
+    <string name="listening_stop">Tap to stop listening and control.</string>
+    <string name="listening_channel">Voice session</string>
+</resources>

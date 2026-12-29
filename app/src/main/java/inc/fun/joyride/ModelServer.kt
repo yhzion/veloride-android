@@ -56,13 +56,20 @@ internal fun modelRequest(model: String, supportsDirect: Boolean, messages: JSON
     return body
 }
 
-internal open class ServerFailure(message: String, val status: Int = 0) : Exception(message)
+internal open class ServerFailure private constructor(message: String, val status: Int, val sentence: Sentence?) : Exception(message) {
+    constructor(message: String, status: Int = 0) : this(message, status, null)
+    /** One that may be told while a request is carried out, in the owner's language; its message only names it. */
+    constructor(sentence: Sentence, status: Int = 0) : this(sentence.told.name, status, sentence)
+}
 
-internal class UnfinishedReply : ServerFailure("The model didn’t finish its answer.", 200)
+internal class UnfinishedReply : ServerFailure(Sentence(Told.UNFINISHED_ANSWER), 200)
+
+/** As the setup screens show it: they stay English. */
+internal fun ServerFailure.inEnglish(context: Context) = sentence?.let { context.written("en", it) } ?: message.orEmpty()
 
 internal fun modelReply(answer: String): String {
     val choice = try { JSONObject(answer).getJSONArray("choices").getJSONObject(0) } catch (_: JSONException) {
-        throw ServerFailure("The model server gave an answer that can’t be read.")
+        throw ServerFailure(Sentence(Told.UNREADABLE_ANSWER))
     }
     val text = choice.optJSONObject("message")?.opt("content") as? String
     if (text.isNullOrBlank() || choice.has("finish_reason") && choice.opt("finish_reason") != "stop")
@@ -148,9 +155,14 @@ internal class ModelServer(context: Context) {
         val body = JSONObject().put("audio_wav_b64", Base64.encodeToString(wav, Base64.NO_WRAP)).put("private", true)
         val answer = request(speechAddress(origin), "", body, 15_000)
         return try { JSONObject(answer).optString("text").trim() } catch (_: JSONException) {
-            throw ServerFailure("The speech service gave an answer that can’t be read.")
+            throw ServerFailure(Sentence(Told.UNREADABLE_SPEECH))
         }
     }
+
+    /** Blocks. [english] in [language], which the app has no words in; null when the model can't be had for it in time. */
+    fun translate(english: String, language: String): String? = runCatching {
+        ask(model, saved.optBoolean("direct"), translation(english, language), TRANSLATE_MS)
+    }.getOrNull()
 
     private fun ask(model: String, direct: Boolean, messages: JSONArray, timeoutMs: Int, think: Boolean = false): String {
         val body = modelRequest(model, direct, messages, think)
@@ -164,14 +176,14 @@ internal class ModelServer(context: Context) {
         val text = String(answer.array(), 4, answer.array().size - 4)
         if (status == 200) return text
         throw ServerFailure(when {
-            status == 0 -> when (text) {
-                "offline" -> "Connect to Tailscale first."
-                "outside" -> "This address isn’t on your tailnet, so nothing was sent."
-                "timeout" -> "The server took too long to answer."
-                else -> "The server couldn’t be reached. Check the address and that the computer is on."
-            }
-            status == 401 || status == 403 -> "The server didn’t accept the API key."
-            else -> "The server answered with an error (HTTP $status)."
+            status == 0 -> Sentence(when (text) {
+                "offline" -> Told.SERVER_OFFLINE
+                "outside" -> Told.SERVER_OUTSIDE
+                "timeout" -> Told.SERVER_TIMEOUT
+                else -> Told.SERVER_UNREACHABLE
+            })
+            status == 401 || status == 403 -> Sentence(Told.SERVER_KEY)
+            else -> Sentence(Told.SERVER_ERROR, status)
         }, status)
     }
 
@@ -213,5 +225,9 @@ internal class ModelServer(context: Context) {
         }
     }
 
-    private companion object { const val ALIAS = "veloride.server" }
+    private companion object {
+        const val ALIAS = "veloride.server"
+        /** A translation is a courtesy: the owner is not kept waiting for it. */
+        const val TRANSLATE_MS = 8_000
+    }
 }

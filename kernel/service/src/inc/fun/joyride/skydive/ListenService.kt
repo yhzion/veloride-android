@@ -26,6 +26,8 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import inc.`fun`.joyride.R
+import inc.`fun`.joyride.Told
+import inc.`fun`.joyride.atOnce
 
 /** Holds the microphone while a voice session lasts, unless he mutes it, and shows that it does. */
 class ListenService : Service() {
@@ -35,13 +37,13 @@ class ListenService : Service() {
     private var session = 0
     private var capture: SharedScreen? = null
     private val locked = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = Ride.end(getString(R.string.ended_locked))
+        override fun onReceive(context: Context, intent: Intent) = Ride.end(Told.ENDED_LOCKED)
     }
     /** Android silences this app when another one, such as a call, takes the microphone. */
     private val taken = object : AudioManager.AudioRecordingCallback() {
         override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
             val own = recorder?.audioSessionId ?: return
-            if (configs.any { it.clientAudioSessionId == own && it.isClientSilenced }) Ride.end(getString(R.string.ended_taken))
+            if (configs.any { it.clientAudioSessionId == own && it.isClientSilenced }) Ride.end(Told.ENDED_TAKEN)
         }
     }
 
@@ -59,7 +61,7 @@ class ListenService : Service() {
             STOP -> if (mine != 0 && mine == session && mine == Ride.number) { Ride.end(); stopSelf(startId) }
             MUTE -> if (mine == session && mine == Ride.number) silence()
             UNMUTE -> if (mine == session && mine == Ride.number && capture != null && recorder == null && !listen())
-                Ride.end(getString(R.string.ended_microphone))
+                Ride.end(Told.ENDED_MICROPHONE)
             else -> {
                 val consent = intent?.getParcelableExtra(CONSENT, Intent::class.java)
                 if (mine == 0 || mine != Ride.number || consent == null) {
@@ -75,15 +77,15 @@ class ListenService : Service() {
                     startForeground(NOTE, note(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
                     val screen = SharedScreen.open(this, consent) {
-                        if (mine == Ride.number) Ride.end(getString(R.string.share_ended))
+                        if (mine == Ride.number) Ride.end(Told.SHARE_ENDED)
                     }
                     capture = screen
-                    if (!Ride.muted && !listen()) Ride.end(getString(R.string.ended_microphone))
+                    if (!Ride.muted && !listen()) Ride.end(Told.ENDED_MICROPHONE)
                     else Ride.shared(mine, screen)
                     if (mine != Ride.number) screen.close()
                     else if (Ride.screen !== screen) { screen.close(); stopSelf(startId) }
                 } catch (_: RuntimeException) {
-                    if (mine == Ride.number) Ride.end(getString(R.string.share_failed))
+                    if (mine == Ride.number) Ride.shareFailed()
                     stopSelf(startId)
                 }
             }
@@ -160,7 +162,7 @@ class ListenService : Service() {
             while (filled < frame.size) {
                 val n = source.read(frame, filled, frame.size - filled)
                 if (n <= 0) {
-                    main.post { if (recorder === source) Ride.end(getString(R.string.ended_microphone)) }
+                    main.post { if (recorder === source) Ride.end(Told.ENDED_MICROPHONE) }
                     return
                 }
                 filled += n
@@ -180,11 +182,11 @@ class ListenService : Service() {
 
     private fun note(): Notification {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL, getString(R.string.listening_channel), NotificationManager.IMPORTANCE_LOW))
+            NotificationChannel(CHANNEL, atOnce(Told.LISTENING_CHANNEL), NotificationManager.IMPORTANCE_LOW))
         val stop = PendingIntent.getService(this, session, Intent(this, javaClass).setAction(STOP)
             .putExtra(SESSION, session), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.notification_cursor)
-            .setContentTitle(getString(R.string.session_active)).setContentText(getString(R.string.listening_stop))
+            .setContentTitle(atOnce(Told.SESSION_ACTIVE)).setContentText(atOnce(Told.LISTENING_STOP))
             .setContentIntent(stop).setOngoing(true)
             .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE).build()
     }

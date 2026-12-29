@@ -1,6 +1,8 @@
 package inc.`fun`.joyride.skydive
 
+import inc.`fun`.joyride.Sentence
 import inc.`fun`.joyride.ServerFailure
+import inc.`fun`.joyride.Told
 import inc.`fun`.joyride.modelReply
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
@@ -104,7 +106,7 @@ class ClefTest {
                 assertNull(result)
                 assertEquals(7, s.level)
             } else {
-                assertTrue(result.orEmpty().contains("didn’t finish"))
+                assertEquals(written("ko", Sentence(Told.UNFINISHED_ANSWER)), result)
                 assertEquals(6, s.level)
             }
         }
