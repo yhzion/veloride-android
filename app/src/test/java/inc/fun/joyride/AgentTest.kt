@@ -1151,6 +1151,35 @@ class AgentTest {
         assertEquals(listOf(listOf(1, 2), listOf(1)), deliveries)
     }
 
+    @Test fun aLaterButtonInABatchCanStartANewStage() {
+        val screens = listOf(view("button|다음|", "item|안내 1쪽|"),
+            view("button|다음|", "item|안내 2쪽|", "button|밝게|"),
+            view("button|다음|", "item|안내 2쪽|", "button|밝게|selected"),
+            view("button|다음|", "item|첫 사진|"), view("button|다음|", "item|두 번째 사진|"))
+        val delivered = mutableListOf<Int>()
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                val ids = order.list("steps").map { it.getInt("id") }
+                delivered += ids
+                screens[delivered.size].put("did", ids.size)
+            }
+            else -> screens[delivered.size]
+        } }, { m, _ ->
+            val data = m.getJSONObject(m.length() - 1).optString("content")
+            when {
+                m.routing() -> "TASK"
+                m.verifying() -> if ("두 번째 사진" in m.screenPrompt()) "VERIFIED" else "MORE"
+                "Before the earlier press:" in data -> if ("안내" in data) "DISTINCT" else "SAME"
+                "Pressed:" in data -> "ALL"
+                delivered.size == 1 -> "tap \"밝게\" \"다음\""
+                else -> "tap \"다음\""
+            }
+        })
+        assertNull(agent.run("밝게 설정하고 다음 사진 보여 줘"))
+        assertEquals(listOf(1, 3, 1, 1), delivered)
+    }
+
     @Test fun aSelectionBetweenStagesDoesNotSpendTheNextStagesPress() {
         val screens = listOf(view("button|다음|", "item|안내 1쪽|"),
             view("button|다음|", "button|밝게|", "item|표시 설정|"),
