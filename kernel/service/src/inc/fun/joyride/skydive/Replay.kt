@@ -1,0 +1,404 @@
+package inc.`fun`.joyride.skydive
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.OutputStream
+import java.math.BigInteger
+import java.net.URI
+import java.security.MessageDigest
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.Deflater
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+/** Starts the checks of one trace. What it returns ends them: it runs the closing check, then calls done once. */
+internal typealias Checks = (spoil: (reason: String) -> Unit) -> ((done: () -> Unit) -> Unit)
+
+private const val AGE_MS = 7 * 24 * 60 * 60 * 1000L
+private const val RUN = 1024
+private val SPOILS = setOf("password", "unchecked", "credential")
+private val RESULT = arrayOf("did", "refused", "error", "unseen", "checked", "package", "look", "ms")
+private val RECORDING = Regex("\\d+-\\d+")
+
+/**
+ * Keeps what requests sent and did, to send it again. One per process, off until [on]. [open] returns a
+ * Trace held once: give it [Trace.server], then [Trace.call], [Trace.action], [Trace.taken], [Trace.outcome];
+ * [Trace.link] it to a request it may be about; [Trace.hold] per further job and [Trace.release] by each.
+ * A running request stays in memory. It ends as <group>-<n>.json and, if every check of its group was
+ * clean, <group>-<n>.zip. Menu and export: [list], [zip], [size], [failure], [deleteAll] (also the word
+ * record). [clean] runs when the control service connects and in the update job.
+ */
+internal class Replay(
+    private val folder: File,
+    private val version: String,
+    private val checks: Checks,
+    private val words: Record,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val maxBytes: Long = 2_000_000_000,
+    private val maxTrace: Long = minOf(64L shl 20, Runtime.getRuntime().maxMemory() / 4),
+    background: () -> Executor = { Executors.newSingleThreadExecutor { Thread(it, "replay").apply { isDaemon = true } } },
+    /** Called before each change of a file, where a failing disk shows. */
+    private val changing: (File) -> Unit = {},
+) {
+    @Volatile var on = false
+    @Volatile var failure: String? = null
+        private set
+    /** Traces and groups are touched on this thread only; files only while holding the store's lock. */
+    private val worker by lazy(background)
+    private val lastGroup = AtomicLong()
+    @Volatile private var epoch = 0
+
+    /** Linked requests: what spoils one spoils all of them. */
+    private class Group(val id: Long) {
+        var parent: Group? = null
+        var reason: String? = null
+        var count = 0
+        val open = HashSet<Trace>()
+        val kept = ArrayList<String>()
+        fun root(): Group = parent?.root() ?: this
+    }
+
+    fun open(): Trace? = if (on) Trace(lastGroup.updateAndGet { maxOf(clock(), it + 1) }, epoch) else null
+
+    /** Every finished recording, oldest first: its name and its JSON. */
+    @Synchronized fun list(): List<Pair<String, String>> = recordings().map { it.first to it.second.toString() }
+
+    /** The content of a recording that was kept; null for any other name. */
+    @Synchronized fun zip(name: String): File? =
+        if (RECORDING.matches(name) && read(name)?.optBoolean("kept") == true) file("$name.zip").takeIf { it.isFile } else null
+
+    @Synchronized fun size(): Long = folder.listFiles().orEmpty().sumOf { it.length() }
+
+    /** Also drops every running trace: none of them writes anything afterwards. */
+    @Synchronized fun deleteAll() {
+        epoch++
+        failure = null
+        words.clear()
+        // A description goes before its ZIP, which start-up then removes if this is cut short.
+        folder.listFiles()?.sortedBy { it.name }?.forEach { attempt { delete(it) } }
+        if (folder.exists()) attempt { delete(folder) }
+    }
+
+    /** What start-up owes to a crash, then both limits. */
+    @Synchronized fun clean() {
+        val files = folder.listFiles() ?: return
+        for (file in files) if (file.name.endsWith(".part")) attempt { delete(file) }
+        val all = recordings()
+        // A spoiled group may have been left half rewritten.
+        val spoiled = all.filter { !it.second.optBoolean("kept") && it.second.optString("reason") in SPOILS }
+            .associate { it.first.substringBefore('-') to it.second.optString("reason") }
+        for ((name, about) in all) if (about.optBoolean("kept")) spoiled[name.substringBefore('-')]?.let { revoke(name, it) }
+        for (file in files) if (file.name.endsWith(".zip") && file.exists() &&
+            read(file.name.removeSuffix(".zip"))?.optBoolean("kept") != true) attempt { delete(file) }
+        attempt { room(0) }
+    }
+
+    private inline fun attempt(block: () -> Unit) {
+        try {
+            block()
+        } catch (e: Exception) {
+            failure = e.message ?: e.javaClass.simpleName
+        }
+    }
+
+    private fun post(block: () -> Unit) = worker.execute { attempt(block) }
+
+    private fun file(name: String) = File(folder, name)
+
+    private fun read(name: String): JSONObject? = try {
+        JSONObject(file("$name.json").readText())
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun recordings(): List<Pair<String, JSONObject>> = folder.list().orEmpty().filter { it.endsWith(".json") }
+        .mapNotNull { val name = it.removeSuffix(".json"); read(name)?.let { about -> name to about } }
+        .sortedWith(compareBy({ it.second.optLong("at") }, { it.first }))
+
+    private fun delete(file: File) {
+        changing(file)
+        if (!file.delete() && file.exists()) throw IOException("Couldn't delete ${file.name}")
+    }
+
+    /** A file appears under its name only when it is complete. */
+    private fun put(name: String, content: (OutputStream) -> Unit) {
+        val part = file("$name.part")
+        val target = file(name)
+        try {
+            changing(part)
+            if (!folder.isDirectory && !folder.mkdirs()) throw IOException("Couldn't make the recordings folder")
+            FileOutputStream(part).use(content)
+            changing(target)
+            if (!part.renameTo(target)) throw IOException("Couldn't rename ${part.name}")
+        } finally {
+            if (part.exists()) attempt { delete(part) }
+        }
+    }
+
+    /** Makes room before [need] bytes are written: what is too old goes, then the oldest. */
+    private fun room(need: Long) {
+        var total = size()
+        val now = clock()
+        for ((name, about) in recordings()) {
+            if (now - about.optLong("at") <= AGE_MS && total + need <= maxBytes) break
+            for (file in listOf(file("$name.json"), file("$name.zip"))) {
+                val length = file.length()
+                if (file.exists()) delete(file)
+                total -= length
+            }
+        }
+        if (total + need > maxBytes) throw IOException("No room for a recording")
+    }
+
+    private fun spoil(group: Group, reason: String) {
+        if (group.reason != null) return
+        group.reason = reason
+        group.open.forEach { it.forget() }
+        synchronized(this) { group.kept.forEach { revoke(it, reason) } }
+        group.kept.clear()
+    }
+
+    /** A kept recording belongs to a spoiled group after all. */
+    private fun revoke(name: String, reason: String) {
+        try {
+            read(name)?.let { about ->
+                val bytes = about.put("kept", false).put("reason", reason).toString().toByteArray()
+                room(bytes.size.toLong())
+                if (file("$name.json").exists()) put("$name.json") { it.write(bytes) }
+            }
+        } catch (e: Exception) {
+            failure = e.message ?: e.javaClass.simpleName
+            attempt { delete(file("$name.json")) }
+        }
+        // Whatever became of the description, the content goes.
+        attempt { delete(file("$name.zip")) }
+    }
+
+    inner class Trace internal constructor(id: Long, private val born: Int) {
+        private var group = Group(id)
+        private val at = clock()
+        private val holds = AtomicInteger(1)
+        private var model = ""
+        private var outcome = "ended"
+        private val secrets = HashMap<String, ByteArray>()
+        private val calls = JSONArray()
+        private val events = StringBuilder()
+        private val parts = LinkedHashMap<String, ByteArray>()
+        private var held = 0L
+        private var full = false
+        private var actions = 0
+        private var look = 0
+        private val close: (done: () -> Unit) -> Unit
+
+        init {
+            group.open += this
+            close = checks { reason -> post { spoil(group.root(), reason) } }
+        }
+
+        /** The model in use, and the credentials that must not turn up in anything stored. */
+        fun server(model: String, vararg credentials: String) = post {
+            this.model = model
+            for (credential in credentials) if (credential.isNotEmpty()) {
+                val escaped = credential.replace("\\", "\\\\").replace("\"", "\\\"")
+                for (form in listOf(credential, escaped, credential.replace("/", "\\/"), escaped.replace("/", "\\/"))) {
+                    secrets[form] = form.toByteArray()
+                }
+            }
+        }
+
+        /**
+         * One request to a server. [body] is the very array that went out and must not change any more.
+         * The answer starts at [from]; status 0 means there was none. Does not wait for anything.
+         */
+        fun call(url: String, body: ByteArray, status: Int, ms: Long, answer: ByteArray, from: Int = 0) {
+            val now = clock()
+            post {
+                val summary = JSONObject().put("at", now).put("ms", ms).put("path", URI(url).rawPath)
+                    .put("status", status).put("step", actions + 1).put("look", look)
+                if (group.root().reason == null && (leaks(body, 0) || leaks(answer, from))) spoil(group.root(), "credential")
+                val line = JSONObject(summary.toString()).put("type", "call")
+                val stored = group.root().reason == null && !full && store(line, body, answer, from)
+                calls.put(summary)
+                record(line.put("replayable", stored).toString())
+            }
+        }
+
+        /** An order to the hands and what came of it: of the result only the listed fields, never its picture. */
+        fun action(order: JSONObject, result: JSONObject) {
+            val got = JSONObject()
+            for (field in RESULT) result.opt(field)?.let { got.put(field, it) }
+            val line = JSONObject().put("type", "action").put("at", clock()).put("order", order).put("result", got).toString()
+            val op = order.optString("op")
+            val seen = result.optInt("look")
+            post {
+                if (op == "act" || op == "launch") actions++
+                if (seen > 0) look = seen
+                record(line)
+            }
+        }
+
+        /** What a heard sentence was taken for. */
+        fun taken(words: String, meaning: Heard) {
+            val line = JSONObject().put("type", "taken").put("at", clock()).put("words", words).put("taken", meaning.name).toString()
+            post { record(line) }
+        }
+
+        /** How the request ended. Only the first word is kept: the description outlives a spoiled request. */
+        fun outcome(word: String) = post { outcome = word.takeWhile { it.isLetter() } }
+
+        /** This sentence may have been sorted with the words of [other], so each may hold the other's text. */
+        fun link(other: Trace) = post {
+            var into = other.group.root()
+            var from = group.root()
+            if (into !== from) {
+                // The one with recordings keeps its number, so that start-up still sees them together.
+                if (from.count > into.count) into = from.also { from = into }
+                val reason = into.reason ?: from.reason
+                from.parent = into
+                into.open += from.open
+                into.kept += from.kept
+                if (reason != null) {
+                    into.reason = null
+                    spoil(into, reason)
+                }
+            }
+        }
+
+        fun hold() {
+            holds.incrementAndGet()
+        }
+
+        /** The last release ends the trace. */
+        fun release() {
+            if (holds.decrementAndGet() == 0) close { post(::finish) }
+        }
+
+        internal fun forget() {
+            parts.clear()
+            events.setLength(0)
+            held = 0
+        }
+
+        private fun leaks(bytes: ByteArray, from: Int): Boolean {
+            for (secret in secrets.values) for (start in from..bytes.size - secret.size) {
+                var i = 0
+                while (i < secret.size && bytes[start + i] == secret[i]) i++
+                if (i == secret.size) return true
+            }
+            return false
+        }
+
+        private fun record(line: String) {
+            if (secrets.isNotEmpty() && leaks(line.toByteArray(), 0)) spoil(group.root(), "credential")
+            if (group.root().reason != null) return
+            events.append(line).append('\n')
+            held += line.length
+        }
+
+        /** Holds the parts of a body and its answer, each once; false when the trace has no room left. */
+        private fun store(line: JSONObject, body: ByteArray, answer: ByteArray, from: Int): Boolean {
+            val pieces = cuts(body).zipWithNext { start, end -> Triple(body, start, end) } + Triple(answer, from, answer.size)
+            val names = pieces.map { (bytes, start, end) -> sha256(bytes, start, end) }
+            var more = 0L
+            val new = HashMap<String, Triple<ByteArray, Int, Int>>()
+            for ((name, piece) in names.zip(pieces)) {
+                if (name !in parts && new.put(name, piece) == null) more += piece.third - piece.second
+            }
+            if (held + more > maxTrace) {
+                full = true
+                return false
+            }
+            for ((name, piece) in new) {
+                val (bytes, start, end) = piece
+                parts[name] = if (start == 0 && end == bytes.size) bytes else bytes.copyOfRange(start, end)
+            }
+            held += more
+            line.put("sha256", sha256(body, 0, body.size)).put("body", JSONArray(names.dropLast(1))).put("answer", names.last())
+            return true
+        }
+
+        private fun finish(): Unit = synchronized(this@Replay) {
+            val group = group.root()
+            group.open -= this
+            if (born == epoch) attempt { write(group) }
+            // The next request keeps this trace to link with, which needs none of the content.
+            forget()
+        }
+
+        private fun write(group: Group) {
+            val name = "${group.id}-${++group.count}"
+            val about = JSONObject().put("version", version).put("model", model).put("at", at).put("end", clock())
+                .put("outcome", outcome).put("calls", calls)
+            var reason = group.reason
+            val content = if (reason == null) events.toString().toByteArray() else ByteArray(0)
+            // No ZIP is larger than its entries with their headers.
+            fun most(size: Int) = size + size / 1000 + 256L
+            val need = if (reason == null) parts.values.sumOf { most(it.size) } + most(content.size) else 0
+            if (need + about.toString().toByteArray().size + 64 > maxBytes) reason = "size"
+            val bytes = about.put("kept", reason == null).putOpt("reason", reason).toString().toByteArray()
+            if (reason != null) {
+                room(bytes.size.toLong())
+                put("$name.json") { it.write(bytes) }
+                return
+            }
+            room(need + bytes.size)
+            put("$name.zip") { pack(it, content) }
+            try {
+                put("$name.json") { it.write(bytes) }
+            } catch (e: Exception) {
+                attempt { delete(file("$name.zip")) }
+                throw e
+            }
+            group.kept += name
+        }
+
+        private fun pack(out: OutputStream, content: ByteArray) {
+            val zip = ZipOutputStream(out)
+            zip.setLevel(Deflater.BEST_SPEED)
+            fun entry(name: String, bytes: ByteArray) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+            entry("events.jsonl", content)
+            for ((name, part) in parts) entry("parts/$name", part)
+            zip.finish()
+        }
+    }
+}
+
+private fun sha256(bytes: ByteArray, start: Int, end: Int): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    digest.update(bytes, start, end - start)
+    return "%064x".format(BigInteger(1, digest.digest()))
+}
+
+/** Where a body is cut: around every long base64 run, in which JSON may write "/" as "\/". */
+private fun cuts(body: ByteArray): List<Int> {
+    val cuts = mutableListOf(0)
+    var i = 0
+    while (i < body.size) {
+        val start = i
+        var length = 0
+        while (i < body.size) {
+            val c = body[i].toInt().toChar()
+            if (c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c == '+' || c == '/' || c == '=') i++
+            else if (c == '\\' && i + 1 < body.size && body[i + 1] == '/'.code.toByte()) i += 2
+            else break
+            length++
+        }
+        if (length >= RUN) {
+            if (start > cuts.last()) cuts += start
+            cuts += i
+        }
+        if (i == start) i++
+    }
+    if (body.size > cuts.last() || body.isEmpty()) cuts += body.size
+    return cuts
+}
