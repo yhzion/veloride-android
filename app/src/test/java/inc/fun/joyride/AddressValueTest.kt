@@ -102,6 +102,14 @@ class AddressValueTest {
         checkValue(url, quoted, "quoted, actually without quotes")
     }
 
+    @Test fun clearFollowUpNavigationIgnoresEarlierQuoteDirections() {
+        val target = "https://example.org"
+        checkValue(target, target, "open $target", "$target 따옴표 포함해서 검색해 줘", "이제 그 주소로 들어가 줘")
+        checkValue(target, "\"$target\"", "open \"$target\"", "$target 따옴표 포함해서 검색해 줘", "이제 그 주소로 들어가 줘")
+        checkValue("\"$target\"", target, "open $target", "$target 따옴표 포함해서 검색해 줘", "이제 따옴표 포함해서 그 주소로 들어가 줘")
+        checkValue("\"$target\"", "\"$target\"", "open \"$target\"", "$target 따옴표 포함해서 검색해 줘", "이제 \"$target\"로 들어가 줘")
+    }
+
     @Test fun schemeInstructionsNeverChangeTheAddressOrTheQuoteDirection() {
         val http = "http://example.org/Case"
         checkValue(http, "\"$http\"", "따옴표 없이 https 붙여서 열어")

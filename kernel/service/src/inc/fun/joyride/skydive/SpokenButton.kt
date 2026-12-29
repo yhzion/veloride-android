@@ -88,6 +88,23 @@ private fun readButton(image: String, x: Int, y: Int, ask: (JSONArray, Boolean) 
     }
 }
 
+private fun lookAlike(heard: String, candidate: String): Boolean {
+    if (candidate == heard) return false
+    if (spokenVariant(heard, candidate)) return true
+    val h = heard.replace(" ", "")
+    val c = candidate.replace(" ", "")
+    return h.length >= 2 && h.length == c.length &&
+        h.all { it in '가'..'힣' } && c.all { it in '가'..'힣' } &&
+        h.indices.count { h[it] != c[it] } == 1
+}
+
+private fun hasLookAlike(heard: String, row: JSONObject): Boolean {
+    val head = row.opt("head") as? String
+    if (head != null && lookAlike(heard, head)) return true
+    val label = row.opt("label") as? String ?: return false
+    return label.split(" · ").any { lookAlike(heard, it) }
+}
+
 /** Null leaves ordinary requests alone. Zero requires clarification before any planning or input. */
 internal fun spokenButton(raw: String?, wish: String, view: JSONObject, ask: (JSONArray, Boolean) -> String): SpokenButton? {
     if (raw == null) return null
@@ -96,11 +113,13 @@ internal fun spokenButton(raw: String?, wish: String, view: JSONObject, ask: (JS
     val heard = (korean ?: form.matchEntire(raw) ?: return null).groupValues[1]
     val name = form.matchEntire(wish)?.groups?.get(1) ?: return null
     if (heard != name.value || otherTask.containsMatchIn(heard)) return null
-    val stop = SpokenButton(0, wish)
-    val elements = view.optJSONArray("elements") ?: return stop
-    val rows = List(elements.length()) { elements.optJSONObject(it) ?: return stop }
+    val elements = view.optJSONArray("elements") ?: return null
+    val rawRows = List(elements.length()) { elements.optJSONObject(it) }
     val bare = heard.removeSurrounding("\"").removeSurrounding("'").removeSurrounding("“", "”").removeSurrounding("‘", "’")
-    if (rows.any { it.optString("head").equals(bare, true) || it.optString("label").equals(bare, true) }) return null
+    if (rawRows.any { it != null && ((it.opt("head") as? String).equals(bare, true) || (it.opt("label") as? String).equals(bare, true)) }) return null
+    if (rawRows.none { it != null && hasLookAlike(heard, it) }) return null
+    val stop = SpokenButton(0, wish)
+    val rows = rawRows.map { it ?: return stop }
     if (korean == null || !safeLabel(heard)) return stop
     val serial = view.opt("look") as? Int ?: return stop
     val stamp = view.buttonStamp() ?: return stop

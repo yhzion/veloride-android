@@ -7,9 +7,10 @@ import org.junit.Test
 
 internal fun flowElement(role: String, name: String, state: String = "") = JSONObject()
     .put("role", role).put("head", name).put("label", name).put("state", state)
+    .put("doubt", if (Hands.whose(name) == Hands.ASK) name else "")
 
 internal fun flowScreen(vararg elements: JSONObject, keyboard: String = "HIDDEN") = JSONObject()
-    .put("app", "도구").put("package", "app.tools").put("window", 7).put("windows", "7")
+    .put("app", "도구").put("package", "app.tools").put("window", 7).put("windows", JSONArray(listOf(7)))
     .put("notificationPanel", false).put("keyboard", keyboard).put("scrollable", false)
     .put("incomplete", false).put("truncated", false).put("image", "x").put("texts", JSONArray())
     .put("elements", JSONArray(elements.mapIndexed { i, e -> e.put("x", 500).put("y", 200 + 100 * i) }))
@@ -42,6 +43,10 @@ internal fun runFlow(
                 if (verified) "VERIFIED" else "MORE"
             }
             system.startsWith("Compare the role") -> "SAME"
+            system.startsWith("A phone assistant is about to press") -> {
+                assertEquals("올리기", last.optString("content"))
+                "OPENS"
+            }
             "\nPressed: " in last.optString("content") -> "MORE"
             else -> error("Unexpected model request: ${system.take(60)}")
         }

@@ -9,7 +9,7 @@ import java.util.concurrent.CancellationException
 class SpokenFlowTest {
     private class Flow(val words: String = "색쌍 버튼 눌러 줘", val label: String = "색상", raw: String? = words) {
         val request = Asked(words, raw)
-        var other = "모양"
+        var other: String? = "모양"
         val target = button(label)
         var reading = label
         var proposed = label
@@ -27,7 +27,8 @@ class SpokenFlowTest {
 
         private fun button(name: String) = flowElement("button", name).put("beside", "").put("doubt", "")
         private fun screen(): JSONObject {
-            val view = flowScreen(button(other), target).put("windows", JSONArray().put(7)).put("look", ++look)
+            val view = flowScreen(button(other ?: "모양"), target).put("windows", JSONArray().put(7)).put("look", ++look)
+            if (other == null) view.put("elements", JSONArray().put(view.getJSONArray("elements").getJSONObject(1)))
             if (taps > 0) return view.put("image", "YWZ0ZXI=").put("texts", JSONArray().put("색상 선택"))
             return view.put("image", if (changeImageAfterPlan && plannedAt > 0) "Y2hhbmdlZA==" else image)
         }
@@ -65,7 +66,7 @@ class SpokenFlowTest {
                 assertEquals("data:image/jpeg;base64,YmVmb3Jl", picture())
                 assertTrue("500,300" in part(1).getString("text"))
                 val prompt = messages.toString()
-                assertTrue(listOf(label, other, words.substringBefore(' ')).none { it in prompt })
+                assertTrue(listOfNotNull(label, other, words.substringBefore(' ')).none { it in prompt })
                 onRead()
                 return reading
             }
@@ -135,7 +136,7 @@ class SpokenFlowTest {
     }
 
     @Test fun revisionDuringReadingInvalidatesTheOldTarget() {
-        val flow = Flow()
+        val flow = Flow().apply { other = "알람" }
         val revised = "알림 버튼 눌러 줘"
         flow.onRead = { flow.request.change(revised, "알림 버튼을 눌러 줘") }
         flow.blocked(1)
@@ -145,9 +146,25 @@ class SpokenFlowTest {
 
     @Test fun rejectsProtectedControlsDistinctWordsAndQuantities() {
         Flow("삭쩨 버튼 눌러 줘", "삭제").blocked()
+        Flow("송금확인 버튼 눌러 줘", "송금 확인").blocked()
+        Flow("결쩨 정보 버튼 눌러 줘", "결제 정보").blocked()
+        Flow("좌층 메뉴 버튼 눌러 줘", "좌측 메뉴").blocked()
+        Flow("천 메뉴 버튼 눌러 줘", "첫 메뉴").blocked()
+        Flow("두개 선택 눌러 줘", "두 개 선택").blocked()
         Flow("알림 버튼 눌러 줘", "알람").blocked()
         Flow("켜기 버튼 눌러 줘", "끄기").blocked()
-        Flow("색쌍 두 번 눌러 줘").blocked()
+    }
+
+    @Test fun spokenHomeWithoutMatchingElementReachesPlanner() {
+        val flow = Flow("홈 버튼 눌러 줘").apply { proposed = "홈" }
+        flow.blocked()
+        assertEquals(flow.words, flow.planGoal)
+    }
+
+    @Test fun spokenNotificationWithOnlyAlarmDeliversZeroPresses() {
+        val flow = Flow("알림 눌러 줘", "알람").apply { other = null }
+        flow.blocked()
+        assertNull(flow.planGoal)
     }
 
     @Test fun programmaticTextDoesNotAcquireASpokenTarget() {

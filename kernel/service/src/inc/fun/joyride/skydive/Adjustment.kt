@@ -41,10 +41,12 @@ internal class Adjustment private constructor(private val id: Int, private val l
             val button = old[id - 1]
             val label = button.getString("head")
             if (old.size != now.size || button.getString("role") != "button" || button.optString("state").isNotEmpty() ||
-                label.isBlank() || label.length > 50 || button.getString("label") != label || button.optString("doubt").isNotEmpty() ||
+                label.isBlank() || label.length > 50 || button.getString("label") != label ||
                 old.count { it.getString("head").take(50) == label } != 1) return null
             val whose = Hands.whose(label)
+            val doubt = button.optString("doubt")
             if (whose != Hands.JOY && !(allowAsk && whose == Hands.ASK)) return null
+            if (doubt.isNotEmpty() && !(allowAsk && whose == Hands.ASK && doubt == label)) return null
             val slider = old.indices.singleOrNull { old[it].getString("role") == "slider" } ?: return null
             for (i in old.indices) {
                 val a = old[i]

@@ -66,6 +66,43 @@ class HandsTest {
         assertFalse(shown.canDismiss(KeyboardState.SHOWN, false, shown, 2))
     }
 
+    @Test fun unknownKeyboardRereadsUpToThreeTimesWhenTheWindowListChanges() {
+        val shown = snapshot(ime, app)
+        val hidden = snapshot(app)
+        val versionChanged = Hands.KeyboardRereads()
+        assertFalse(versionChanged.next(KeyboardState.SHOWN, shown, hidden, 2))
+        assertFalse(versionChanged.next(KeyboardState.HIDDEN, shown, hidden, 2))
+        repeat(3) { assertTrue(versionChanged.next(KeyboardState.UNKNOWN, shown, shown, 2)) }
+        assertFalse(versionChanged.next(KeyboardState.UNKNOWN, shown, shown, 2))
+
+        val pictureChanged = Hands.KeyboardRereads()
+        repeat(3) { assertTrue(pictureChanged.next(KeyboardState.UNKNOWN, hidden, shown, 1)) }
+        assertFalse(pictureChanged.next(KeyboardState.UNKNOWN, hidden, shown, 1))
+    }
+
+    @Test fun unknownKeyboardKeepsASingleRereadWhenTheWindowListDidNotChange() {
+        val shown = snapshot(ime, app)
+        val hidden = snapshot(app)
+        val stable = Hands.KeyboardRereads()
+        assertTrue(stable.next(KeyboardState.UNKNOWN, hidden, hidden, 1))
+        assertFalse(stable.next(KeyboardState.UNKNOWN, hidden, hidden, 1))
+
+        val mixed = Hands.KeyboardRereads()
+        assertTrue(mixed.next(KeyboardState.UNKNOWN, hidden, hidden, 1))
+        assertTrue(mixed.next(KeyboardState.UNKNOWN, hidden, shown, 1))
+        assertTrue(mixed.next(KeyboardState.UNKNOWN, shown, shown, 2))
+        assertFalse(mixed.next(KeyboardState.UNKNOWN, shown, shown, 2))
+
+        val capped = Hands.KeyboardRereads()
+        repeat(3) { assertTrue(capped.next(KeyboardState.UNKNOWN, hidden, shown, 1)) }
+        assertFalse(capped.next(KeyboardState.UNKNOWN, hidden, hidden, 1))
+
+        val settled = Hands.KeyboardRereads()
+        assertTrue(settled.next(KeyboardState.UNKNOWN, hidden, shown, 1))
+        assertTrue(settled.next(KeyboardState.UNKNOWN, hidden, hidden, 1))
+        assertFalse(settled.next(KeyboardState.UNKNOWN, hidden, hidden, 1))
+    }
+
     @Test fun onlyAnEditableNonprivateTextUriGetsUriMetadata() {
         val uri = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         assertTrue(Hands.uriInput(true, false, uri))

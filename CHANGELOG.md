@@ -2,7 +2,7 @@
 
 ## 0.5.0
 
-- If Joy mishears a button name, he can match it by sound when only one supported button on the current screen fits.
+- If Joy mishears a button name, he can match it by sound when only one supported button on the current screen fits. This works only for spoken Korean.
 - Joy shows “Checking…” when a reply takes longer to verify.
 - When opening a page, Joy can drop stray double quotes around a web address or keep them if you ask.
 - Joy can spot when one press has already changed a setting and avoid an extra tap. If you change the count, he can tell “three in total” from “three more” and ask if he’s unsure.

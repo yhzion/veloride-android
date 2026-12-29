@@ -8,18 +8,16 @@ internal class StepProgress(val wish: String) {
     private val dismissal = hide.findAll(wish).lastOrNull()
     private val keepOpen = negated.containsMatchIn(wish)
     val requestsDismissal = dismissal != null && !keepOpen
-    private val alone = dismissal?.let { polite.matches(wish.removeRange(it.range).trim()) } == true
+    private val alone = requestsDismissal && dismissal != null && polite.matches(wish.removeRange(dismissal.range).trim())
     private val laterFocus = focus.containsMatchIn(dismissal?.let { wish.substring(it.range.last + 1) } ?: wish)
-    private val earlierFocus = dismissal?.let { focus.containsMatchIn(wish.take(it.range.first)) } == true
     val needsHidden = requestsDismissal && !laterFocus
-    private var closed = false
     private data class Move(val from: String, val to: String, val key: String)
     private var last: Move? = null
     private var returned: Move? = null
     private val adjusted = mutableSetOf<Pair<String, Int>>()
 
     private fun keyboard(view: JSONObject): KeyboardState {
-        if (view.opt("look") !is Int || view.opt("incomplete") != false || view.opt("truncated") != false ||
+        if (view.opt("look") !is Int || view.opt("incomplete") != false ||
             view.optBoolean("restless") || unavailable.any(view::has)) return KeyboardState.UNKNOWN
         return KeyboardState.entries.firstOrNull { it.name == view.opt("keyboard") } ?: KeyboardState.UNKNOWN
     }
@@ -30,9 +28,9 @@ internal class StepProgress(val wish: String) {
     fun constrainBack(view: JSONObject, step: Step): String? {
         if (step.order.optString("do") != "back") return null
         val state = keyboard(view)
-        if (keepOpen || closed && laterFocus) return "Back could dismiss the keyboard against the request."
+        if (keepOpen && state != KeyboardState.HIDDEN) return "Back could dismiss the keyboard against the request."
         if (state == KeyboardState.SHOWN) step.order.put("dismissKeyboard", true)
-        else if (requestsDismissal || step.order.optBoolean("dismissKeyboard") || view.opt("keyboard") == "SHOWN")
+        else if (alone || step.order.optBoolean("dismissKeyboard") || view.opt("keyboard") == "SHOWN")
             return "Back could leave the screen. Check the keyboard again."
         return null
     }
@@ -47,8 +45,8 @@ internal class StepProgress(val wish: String) {
             val id = step.order.optInt("id")
             val input = view.optJSONArray("elements")?.optJSONObject(id - 1)?.optString("role") == "input"
             val focuses = action in edits || action in touches && (input || step.order.has("x"))
-            if (needsHidden && (alone && action != "wait" || focuses && (!earlierFocus || closed)) &&
-                keyboard(view) != KeyboardState.SHOWN) return "Avoid reopening the keyboard. Check the remaining request."
+            if (alone && action != "wait" && keyboard(view) != KeyboardState.SHOWN)
+                return "Avoid reopening the keyboard. Check the remaining request."
             if (scene == null) continue
             if (step.button != null && (scene to id) in adjusted) return "This adjustment already changed the value. Check the remaining request."
             val loop = returned
@@ -68,7 +66,6 @@ internal class StepProgress(val wish: String) {
         val old = scene(before) ?: return
         val now = scene(after) ?: return
         if (old == now) return
-        if (keyboard(before) == KeyboardState.SHOWN && dismissed(after)) closed = true
         if (Adjustment.observed(step, before, after, allowAsk = true) != null) {
             if (singleChange(before, after)) adjusted += now to step.order.getInt("id")
             return
@@ -83,7 +80,8 @@ internal class StepProgress(val wish: String) {
 
     // Compare actual controls, values and window context. Never retain a frame or a delivery token.
     private fun scene(view: JSONObject): String? {
-        if (keyboard(view) == KeyboardState.UNKNOWN || context.any { view.isNull(it) }) return null
+        if (keyboard(view) == KeyboardState.UNKNOWN || view.opt("truncated") != false ||
+            context.any { view.isNull(it) }) return null
         return JSONArray(context.map { view.get(it) }).toString()
     }
 
@@ -112,14 +110,16 @@ internal class StepProgress(val wish: String) {
         val unavailable = listOf("unseen", "error", "self", "refused", "doubt")
         val edits = setOf("type", "append", "delete")
         val touches = setOf("tap", "hold", "double")
-        const val IME = "(?:키보드|키패드|자판)(?:를|을|은|는|만|도)?\\s*(?:좀\\s*)?"
-        val hide = Regex("${IME}(?:내려|내리고|내렸다가|내린|닫아|닫고|닫은|숨겨|숨기고|숨긴|접어|접고|꺼|끄고|치워|없애)|" +
+        const val IME = "(?:키보드|자판)(?:를|을|은|는|이|가|만|도)?\\s*(?:좀\\s*)?"
+        const val STUCK = "(?:안\\s*(?:내려가|닫히|닫혀|숨겨지|숨겨져|접히|접혀|꺼지|꺼져|치워지|치워져|없어지|없어져|사라지|사라져)[가-힣]*[,\\s]*(?:좀\\s*)?)?"
+        const val HIDE_STEM = "(?:내리|내려(?!가|와)|닫(?!히|혀|혔)|숨기|숨겨(?!지|져|졌)|접(?!히|혀|혔)|끄|꺼(?!내|지|져|졌)|치우|치워(?!지|져|졌)|없애)"
+        val hide = Regex("${IME}${STUCK}(?:내려(?!가|와)|내리고|내렸다가|내린|닫아|닫고|닫은|숨겨(?!지|져|졌)|숨기고|숨긴|접어|접고|접은|꺼(?!내|지|져|졌)|끄고|치워(?!지|져|졌)|치우고|없애|없애고|안\\s*보이게(?:\\s*(?:좀\\s*)?(?:해|하고|한))?)|" +
             "\\b(?:hide|dismiss|close) (?:the |my )?keyboard\\b", RegexOption.IGNORE_CASE)
-        val negated = Regex("${IME}(?:안\\s*|(?:내리|내려|닫아?|숨기|숨겨|접어?|끄|꺼|치우|없애)(?:\\s*주)?지\\s*(?:마|말|않))|" +
+        val negated = Regex("${IME}(?:안\\s*${HIDE_STEM}|(?:${HIDE_STEM}(?:아|어)?|안\\s*보이게\\s*[하해])(?:\\s*주)?지\\s*(?:마|말|않))|" +
             "(?:don't|do not|never) (?:hide|dismiss|close) (?:the |my )?keyboard", RegexOption.IGNORE_CASE)
         val polite = Regex("(?:줘|주세요|줘요|봐|please)?[.!?]*", RegexOption.IGNORE_CASE)
         val focus = Regex("입력(?!창|란|하지|한|된)|타이핑|써|적어|포커스|초점|커서|(?:창|란|필드|칸).{0,10}(?:눌|누르|탭|터치|선택)(?!지|하지)|" +
-            "(?:(?:키보드|자판).{0,8}|^\\s*다시\\s*)(?:열|올려|띄워|켜)(?!지)|\\b(?:type|enter|refocus|focus|show the keyboard)\\b", RegexOption.IGNORE_CASE)
+            "(?:(?:키보드|자판).{0,8}|^\\s*다시\\s*)(?:열|올려|띄워|켜|꺼내)(?!지)|\\b(?:type|enter|refocus|focus|show the keyboard)\\b", RegexOption.IGNORE_CASE)
         val split = Regex("고\\s+|,|그리고|\\b(?:and|then)\\b", RegexOption.IGNORE_CASE)
         val up = Regex("올리|올려|높이|높여|키우|키워|크게|increase|raise|\\bup\\b", RegexOption.IGNORE_CASE)
         val down = Regex("낮추|낮춰|내리|내려|줄이|줄여|작게|decrease|lower|down", RegexOption.IGNORE_CASE)

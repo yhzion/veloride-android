@@ -239,6 +239,10 @@ final class Hands implements AutoCloseable {
     record WindowMark(int id, int type, int layer, boolean active, boolean focused, boolean visible, Region covers) {}
 
     record WindowSnapshot(int version, int front, List<WindowMark> entries) {
+        boolean changed(WindowSnapshot paired, int currentVersion) {
+            return version != currentVersion || !equals(paired);
+        }
+
         KeyboardState keyboard(boolean incomplete, WindowSnapshot paired, int currentVersion) {
             boolean found = false, ime = false;
             boolean complete = !incomplete && !entries.isEmpty();
@@ -250,12 +254,26 @@ final class Hands implements AutoCloseable {
                 if (w.id == front && w.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD) found = true;
                 if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD && w.visible) ime = true;
             }
-            return KeyboardState.observed(found, complete, ime, version != currentVersion || !equals(paired));
+            return KeyboardState.observed(found, complete, ime, changed(paired, currentVersion));
         }
 
         boolean canDismiss(KeyboardState seen, boolean incomplete, WindowSnapshot live, int currentVersion) {
             return seen == KeyboardState.SHOWN && live.entries.stream().anyMatch(w -> w.id == front && w.focused)
                     && live.keyboard(incomplete, this, currentVersion) == KeyboardState.SHOWN;
+        }
+    }
+
+    static final class KeyboardRereads {
+        private int count;
+        private boolean stable;
+
+        boolean next(KeyboardState seen, WindowSnapshot before, WindowSnapshot after, int currentVersion) {
+            if (seen != KeyboardState.UNKNOWN || count >= 3) return false;
+            boolean changed = before.changed(after, currentVersion);
+            if (!changed && stable) return false;
+            count++;
+            if (!changed) stable = true;
+            return true;
         }
     }
 
@@ -339,6 +357,7 @@ final class Hands implements AutoCloseable {
         final List<Pane> panes = new ArrayList<>();
         final List<Integer> windows = new ArrayList<>();
         boolean incomplete;
+        boolean partialWindows;
         long deadline;
         final List<Element> elements = new ArrayList<>();
         final Set<String> texts = new LinkedHashSet<>();
@@ -683,7 +702,7 @@ final class Hands implements AutoCloseable {
 
     private void look(JSONObject out, Look observed) throws Exception {
         // While one screen follows another, the words and the picture do not fit together for a moment.
-        boolean reread = false;
+        KeyboardRereads rereads = new KeyboardRereads();
         for (long until = SystemClock.elapsedRealtime() + 4000; ; SystemClock.sleep(50)) {
             SharedScreen capture = shared();
             Look now = observed == null ? read(MAX_ELEMENTS) : observed;
@@ -698,16 +717,11 @@ final class Hands implements AutoCloseable {
                 if (observed == null && SystemClock.elapsedRealtime() < until) continue;
                 throw new Refused(shot == null ? "no matching shared screen frame" : "screen changed while looking");
             }
-            now.keyboard = now.snapshot.keyboard(now.incomplete || !live.isVisibleToUser(), after, windowListChanges);
-            if (now.keyboard == KeyboardState.UNKNOWN) {
-                // A condition must return the very observation that met it. Never replace it with a later one.
-                // If only the second query caught a change, a retry could reuse the same cached picture.
-                if (observed == null && !reread && now.snapshot.equals(after) && SystemClock.elapsedRealtime() < until) {
-                    reread = true;
-                    continue;
-                }
-                now.incomplete = true;
-            }
+            int listVersion = windowListChanges;
+            now.keyboard = now.snapshot.keyboard(now.incomplete || now.partialWindows || !live.isVisibleToUser(), after, listVersion);
+            // A condition must return the very observation that met it. Never replace it with a later one.
+            if (observed == null && now.keyboard == KeyboardState.UNKNOWN && SystemClock.elapsedRealtime() < until
+                    && rereads.next(now.keyboard, now.snapshot, after, listVersion)) continue;
             now.grey = shot.grey;
             seen = now;
             shared();
@@ -944,7 +958,7 @@ final class Hands implements AutoCloseable {
                 found = true;
             } else if (!now.systemPanel && w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) {
                 AccessibilityNodeInfo root = w.getRoot(AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_HYBRID);
-                if (root == null || root.getWindowId() != w.getId()) now.incomplete = true;
+                if (root == null || root.getWindowId() != w.getId()) now.partialWindows = true;
                 else if (now.app.equals(String.valueOf(root.getPackageName()))) layer = root;
             }
             if (layer != null) {
@@ -957,7 +971,7 @@ final class Hands implements AutoCloseable {
         }
         // The active window may not be in this snapshot yet. Read it, but do not drag through unknown windows.
         if (!found) {
-            now.incomplete = true;
+            now.partialWindows = true;
             for (Layer layer : all) layer.exposed.setEmpty();
             all.add(0, new Layer(front, new Region(now.area), new Region()));
         }
@@ -991,8 +1005,7 @@ final class Hands implements AutoCloseable {
             walk(layer.root, null, null, null, null, now, above, (int) Math.min(Integer.MAX_VALUE, (long) now.elements.size() + most));
             above.op(layer.covers, Region.Op.UNION);
         }
-        now.keyboard = now.snapshot.keyboard(now.incomplete, now.snapshot, windowListChanges);
-        if (now.keyboard == KeyboardState.UNKNOWN) now.incomplete = true;
+        now.keyboard = now.snapshot.keyboard(now.incomplete || now.partialWindows, now.snapshot, windowListChanges);
         return now;
     }
 
@@ -1303,7 +1316,7 @@ final class Hands implements AutoCloseable {
                     AccessibilityNodeInfo root = currentRoot(on);
                     WindowSnapshot live = snapshot(windowListChanges, root.getWindowId(), on.area, listedWindows());
                     if (shared() != on.capture || on.windowVersion != windowChanges
-                            || !now.snapshot.canDismiss(on.keyboard, now.incomplete || !root.isVisibleToUser(), live, windowListChanges))
+                            || !now.snapshot.canDismiss(on.keyboard, now.incomplete || now.partialWindows || !root.isVisibleToUser(), live, windowListChanges))
                         throw new Refused("keyboard is no longer confirmed shown");
                 }
                 dispatched();

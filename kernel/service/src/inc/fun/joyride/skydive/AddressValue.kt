@@ -21,7 +21,7 @@ internal fun addressValue(
     // A merged intent can introduce punctuation that the speaker never supplied.
     val turns = originals.filter { it.isNotBlank() }.ifEmpty { listOf(intent) }
     var navigate: Boolean? = null
-    for (turn in turns.asReversed()) {
+    for ((index, turn) in turns.asReversed().withIndex()) {
         val words = addressWords(turn)
         when (quoteDirection(words)) {
             AddressQuotes.INCLUDE -> return if (value == address) "\"$address\"" else value
@@ -31,6 +31,7 @@ internal fun addressValue(
         }
         if (quotedLiteral.containsMatchIn(words)) return value
         if (navigate == null) navigate = navigation(words)
+        if (index == 0 && navigate == true) return address
     }
     val shouldNavigate = navigate ?: navigation(addressWords(intent))
     return if (shouldNavigate == true) address else value

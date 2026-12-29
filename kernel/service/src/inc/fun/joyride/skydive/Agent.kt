@@ -518,13 +518,6 @@ private fun Asked.Revision.progress(): StepProgress {
         StepProgress("$words\n$raw") else intended
 }
 
-/** Accept a single window written as its decimal id for progress vetoes only. */
-private fun JSONObject.forProgress(): JSONObject {
-    val front = opt("window") as? Int ?: return this
-    if (opt("windows") != front.toString()) return this
-    return JSONObject(this, keys().asSequence().toList().toTypedArray()).put("windows", JSONArray().put(front))
-}
-
 private fun JSONObject.freshAfter(previous: JSONObject): Boolean {
     val prior = previous.opt("look") as? Int ?: return false
     val serial = opt("look") as? Int ?: return false
@@ -1022,7 +1015,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             val enough = same != null && pressedEnough(wish, same, times) { ask(it, false) }
             if (current() !== turn) return@repeat
             if (enough) record?.add("enough", "button" to same, "times" to times)
-            val veto = progress.refusal(view.forProgress(), reply.steps)
+            val veto = progress.refusal(view, reply.steps)
             if (button != null && (enough || veto != null)) return clarifyButton()
             if (reply.done || enough || veto != null && progress.requestsDismissal) {
                 val screen = screenKey(view)
@@ -1115,7 +1108,10 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             if (after.has("self")) return blocked("own screen")
             timing("model $thought ms, phone ${ms(start)} ms, ${reply.steps.joinToString("+") { it.order.getString("do") }}" + reason(after))
             if (button != null && (after.opt("did") != 1 || after.has("ready") || !after.freshAfter(view))) {
-                if (did.isNotEmpty()) steps += "$doing -> delivered, unconfirmed. Do not repeat the action."
+                if (did.isNotEmpty()) {
+                    steps += "$doing -> delivered, unconfirmed. Do not repeat the action."
+                    return unconfirmedButton()
+                }
                 return clarifyButton()
             }
             if (exact != null) {
@@ -1173,7 +1169,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 ownHand = false
                 if (did.size == reply.steps.size && !after.has("refused") && !after.has("doubt") &&
                     did.any { it.order.getString("do") != "wait" })
-                    progress.record(view.forProgress(), did, after.forProgress())
+                    progress.record(view, did, after)
                 val change = after.optString("checked").ifEmpty {
                     if (did.singleOrNull()?.order?.optBoolean("dismissKeyboard") == true && progress.dismissed(after))
                         "done, keyboard hidden" else difference(view, after)
@@ -1228,10 +1224,10 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                     // Never replan a corrected tap. Check its effect against the owner's original goal.
                     view = after
                     if (revisedDuringTap || current() !== turn) return@repeat
-                    if (dead) return clarifyButton()
+                    if (dead) return unconfirmedButton()
                     val evidence = outcome(turn, goal, correctedTap = true) ?: return@repeat
                     record?.add("verification", "is" to evidence)
-                    return if (evidence == "VERIFIED") null else clarifyButton()
+                    return if (evidence == "VERIFIED") null else unconfirmedButton()
                 }
                 if (!dead) idle = 0 else {
                     think = 1
@@ -1306,6 +1302,8 @@ Reply VERIFIED or UNKNOWN only."""
     private fun unconfirmed() = "요청하신 결과를 확인하지 못했어요."
 
     private fun clarifyButton() = "어떤 버튼을 누를까요? 이름을 다시 말씀해 주세요."
+
+    private fun unconfirmedButton() = "눌렀지만 결과를 확인하지 못했어요. 다시 말하기 전에 화면을 확인해 주세요."
 
     private fun verdict(request: String, reply: String) =
         answer(VERDICT, REPLY_KINDS.map { (q, r, kind) -> replyCase(q, r) to kind }, replyCase(request, reply)) { checkReply(it, false) }

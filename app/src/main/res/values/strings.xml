@@ -25,7 +25,7 @@
     <string name="connecting" tools:ignore="TypographyEllipsis">Connecting...</string>
     <string name="voice_greeting">"Let's ride!"</string>
     <string name="checking_reply">Checking…</string>
-    <string name="access">While it carries out a request, Veloride reads the screen, takes pictures of it, and taps, swipes and types for you. The screen is sent only to the model server you entered. Open Veloride and tap Stop to end it.</string>
+    <string name="access">While it carries out a request, Veloride reads the screen, takes pictures of it, and taps, swipes and types for you. The screen is sent only to the model server you entered, except that a button label also goes to CoralBricks through a separate server if you turn on optional Clef 2 decisions. Open Veloride and tap Stop to end it.</string>
     <string name="meet_joy">Open the foil pouch to meet Joy</string>
     <string name="greeting">"Hi, I'm Joy."</string>
     <string name="enable_controls">Turn on %1$s to let Joy use any apps you have installed.</string>
