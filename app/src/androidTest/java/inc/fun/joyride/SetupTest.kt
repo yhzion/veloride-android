@@ -29,6 +29,7 @@ import android.widget.TextView
 import android.widget.VideoView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import inc.`fun`.joyride.art.DecisionView
 import inc.`fun`.joyride.art.HomeView
 import inc.`fun`.joyride.art.GalaxyGuideView
 import inc.`fun`.joyride.art.ModelView
@@ -108,6 +109,33 @@ class SetupTest {
             assertEquals(next, access.footer("Skip for now"))
             assertEquals(welcome.footer("Drag the blue dot to open the package").top,
                 home.footer(context.getString(R.string.home_credit)).top)
+        }
+    }
+
+    @Test fun aSavedBridgeCanOnlyBeTurnedOffAndNeverFillsANewForm() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            var submission: Pair<String, String>? = null
+            val setup = DecisionView(context, null, {}) { origin, token -> submission = origin to token }
+            val (address, secret) = setup.descendants().filterIsInstance<EditText>().toList()
+            for (field in listOf(address, secret)) {
+                assertEquals(View.AUTOFILL_TYPE_NONE, field.autofillType)
+                field.autofill(AutofillValue.forText("unwanted"))
+                assertTrue(field.text.isEmpty())
+                assertFalse(field.isSaveEnabled)
+            }
+            assertTrue(secret.transformationMethod is PasswordTransformationMethod)
+            address.setText("bridge:8000")
+            secret.setText("sample")
+            val enable = setup.descendants().filterIsInstance<Button>().single()
+            assertEquals("Test and enable", enable.text.toString())
+            enable.performClick()
+            assertEquals("bridge:8000" to "sample", submission)
+            setup.show("Testing", busy = true)
+            assertFalse(enable.isEnabled || address.isEnabled || secret.isEnabled)
+            val active = DecisionView(context, "http://bridge:8000", {}) { origin, token -> submission = origin to token }
+            assertFalse(active.descendants().any { it is EditText })
+            active.descendants().filterIsInstance<Button>().single { it.text == "Turn off" }.performClick()
+            assertEquals("" to "", submission)
         }
     }
 

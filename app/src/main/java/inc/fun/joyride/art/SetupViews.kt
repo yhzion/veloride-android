@@ -368,30 +368,65 @@ internal class SetupView(
     }
 }
 
+private fun Context.serverField(hint: Int, type: Int) = object : EditText(this) {
+    // TextView also reads and fills editable text independently of its importance flag.
+    override fun getAutofillType() = AUTOFILL_TYPE_NONE
+    override fun getAutofillValue(): AutofillValue? = null
+    override fun autofill(value: AutofillValue) = Unit
+}.apply {
+    setHint(hint)
+    inputType = InputType.TYPE_CLASS_TEXT or type
+    importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+    isSaveEnabled = false
+    textSize = 17f
+    setTextColor(ink)
+    setHintTextColor(muted)
+    minimumHeight = context.dp(56)
+    setPadding(context.dp(20), context.dp(12), context.dp(20), context.dp(12))
+    background = GradientDrawable().apply {
+        cornerRadius = context.dp(20).toFloat()
+        setColor(0xff1a1a1a.toInt())
+    }
+}
+
+internal class DecisionView(context: Context, enabledAt: String?, back: () -> Unit,
+    change: (String, String) -> Unit) : LinearLayout(context) {
+    private val address = context.serverField(R.string.decision_address, InputType.TYPE_TEXT_VARIATION_URI)
+    private val token = context.serverField(R.string.decision_token, InputType.TYPE_TEXT_VARIATION_PASSWORD)
+    private val status = context.label("").apply { accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE }
+    private val action = context.pill(if (enabledAt == null) "Test and enable" else "Turn off") {
+        change(address.text.toString(), token.text.toString())
+    }
+
+    init {
+        orientation = VERTICAL
+        setPagePadding(top = context.dp(4))
+        addBack(back)
+        addView(context.title(context.getString(R.string.decisions)), MATCH_PARENT, WRAP_CONTENT)
+        fun row(v: View) = addView(v, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(16) })
+        row(context.label(context.getString(R.string.decision_detail)))
+        if (enabledAt == null) {
+            row(address)
+            row(token)
+        } else row(context.label("On · $enabledAt", color = ink))
+        addView(status, LayoutParams(MATCH_PARENT, WRAP_CONTENT, 1f).apply { topMargin = context.dp(16) })
+        row(action)
+    }
+
+    fun show(message: String, busy: Boolean = false) {
+        status.text = message
+        address.isEnabled = !busy
+        token.isEnabled = !busy
+        action.isEnabled = !busy
+        action.alpha = if (busy) .6f else 1f
+    }
+}
+
 /** The address and API key of the model server, and the model that was chosen there. */
 internal class ModelView(context: Context, back: () -> Unit, connect: (String, String) -> Unit, private val next: () -> Unit) :
     LinearLayout(context) {
-    private fun field(hint: Int, type: Int) = object : EditText(context) {
-        // Android can request autofill even for unimportant views. TextView also reads and fills editable text independently of its autofill type.
-        override fun getAutofillType() = AUTOFILL_TYPE_NONE
-        override fun getAutofillValue(): AutofillValue? = null
-        override fun autofill(value: AutofillValue) = Unit
-    }.apply {
-        setHint(hint)
-        inputType = InputType.TYPE_CLASS_TEXT or type
-        importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
-        textSize = 17f
-        setTextColor(ink)
-        setHintTextColor(muted)
-        minimumHeight = context.dp(56)
-        setPadding(context.dp(20), context.dp(12), context.dp(20), context.dp(12))
-        background = GradientDrawable().apply {
-            cornerRadius = context.dp(20).toFloat()
-            setColor(0xff1a1a1a.toInt())
-        }
-    }
-    private val address = field(R.string.server_address, InputType.TYPE_TEXT_VARIATION_URI)
-    private val key = field(R.string.server_key, InputType.TYPE_TEXT_VARIATION_PASSWORD)
+    private val address = context.serverField(R.string.server_address, InputType.TYPE_TEXT_VARIATION_URI)
+    private val key = context.serverField(R.string.server_key, InputType.TYPE_TEXT_VARIATION_PASSWORD)
     private val status = context.label("").apply { accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE }
     private val action = context.pill(context.getString(R.string.server_connect)) { connect(address.text.toString(), key.text.toString()) }
     private val done = context.pill("Continue", false) { next() }.apply { visibility = GONE }

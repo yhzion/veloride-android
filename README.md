@@ -34,6 +34,14 @@ New versions are found when you open the app and in the background. Tap **Update
 
 What you say goes to the computer of the server address, port 8130, and the words that were recognized go to the model like the rest of a request. Veloride doesn’t come with the service that recognizes speech there: put one in front of the speech model of your choice, for example Whisper. It answers `POST /transcribe` with `{"text": "…"}`. The request is JSON: `audio_wav_b64` holds a WAV file (16 kHz, mono, 16 bit), and `private: true` asks it to keep the words out of its log. Make it reachable from your tailnet only.
 
+### Optional Clef 2 decisions
+
+After choosing a screen model, open **••• → Clef 2 decisions**. This experiment is off by default. For a repeated adjustment, Clef can suggest checking the result before another press. It cannot choose or press a control. The screen model still verifies the whole request. An unavailable or uncertain decision falls back to the usual checks. This may take longer.
+
+Use a separate, trusted [Decisions API](https://www.coralbricks.ai/docs/systemone) bridge on your tailnet. It must serve `POST /v1/systemone`, require its own bearer token (401 or 403 for missing or invalid credentials), and keep the CoralBricks key on the server. A chat model listing alone is not enough. If your bridge listens on loopback, expose it only to authorized tailnet clients, for example with Tailscale Serve. Do not use a public tunnel.
+
+Enter the bridge address with an explicit port and its existing bridge token, **not** a provider key or your chat key. **Test and enable** sends synthetic examples. Once enabled, the full request text, button label and press count may go to CoralBricks via that bridge. The decision call includes no picture, audio, other screen text or history. Choose **Turn off** to forget the bridge. Saving the chat server or model also turns it off.
+
 ### Requests from other programs
 
 A computer connected over adb can send text during an idle, already-approved sharing session. Start sharing from Veloride first; adb cannot approve or start sharing. The sender needs Android’s `DUMP` permission.
