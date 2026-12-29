@@ -42,9 +42,13 @@ class ModelServerTest {
             assertEquals(if (think) "high" else "low", nano.getString("reasoning_effort"))
             assertFalse(flash.has("min_p") || nano.has("top_k"))
         }
-        val other = modelRequest("other/dmvm-nano", true, JSONArray(), true)
-        assertEquals(0.0, other.getDouble("temperature"), 0.0)
-        assertEquals("medium", other.getString("reasoning_effort"))
+        for (model in listOf("other/dmvm-nano", "cloud/test")) for (think in listOf(false, true)) for (supportsDirect in listOf(false, true)) {
+            val other = modelRequest(model, supportsDirect, JSONArray(), think)
+            assertEquals(0.0, other.getDouble("temperature"), 0.0)
+            assertFalse(other.has("top_p") || other.has("top_k") || other.has("min_p"))
+            if (supportsDirect && !think) assertFalse(other.has("reasoning_effort"))
+            else assertEquals(if (think) "medium" else "low", other.getString("reasoning_effort"))
+        }
     }
 
     @Test fun dmvmFlashUsesTemperatureZeroOnlyForDirectRequests() {
