@@ -1,6 +1,7 @@
 package inc.`fun`.joyride
 
 import org.junit.Assert.*
+import org.json.JSONArray
 import org.junit.Test
 
 class ModelServerTest {
@@ -17,6 +18,24 @@ class ModelServerTest {
     @Test fun anythingElseIsNoServer() {
         for (typed in listOf("", "ftp://my-computer", "http://user:pass@my-computer", "my-computer/other", "my-computer?x=1", "two words", "http://"))
             assertNull(typed, serverOrigin(typed))
+    }
+
+    @Test fun localSamplingAppliesToBothFirstAnswersAndIndependentVerification() {
+        for (prefix in listOf("", "local/")) for (think in listOf(false, true)) for (direct in listOf(false, true)) {
+            val flash = modelRequest(prefix + "dmvm-flash", direct, JSONArray(), think)
+            val nano = modelRequest(prefix + "dmvm-nano", direct, JSONArray(), think)
+            assertEquals(1.0, flash.getDouble("temperature"), 0.0)
+            assertEquals(.95, flash.getDouble("top_p"), 0.0)
+            assertEquals(64, flash.getInt("top_k"))
+            assertEquals(1.0, nano.getDouble("temperature"), 0.0)
+            assertEquals(1.0, nano.getDouble("top_p"), 0.0)
+            assertEquals(.005, nano.getDouble("min_p"), 0.0)
+            assertEquals(if (think) "high" else "low", nano.getString("reasoning_effort"))
+            assertFalse(flash.has("min_p") || nano.has("top_k"))
+        }
+        val other = modelRequest("other/dmvm-nano", true, JSONArray(), true)
+        assertEquals(0.0, other.getDouble("temperature"), 0.0)
+        assertEquals("medium", other.getString("reasoning_effort"))
     }
 
     @Test fun onlyModelsThatSeeAreOfferedOwnOnesFirst() {

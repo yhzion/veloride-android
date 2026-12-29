@@ -44,8 +44,15 @@ internal fun modelRequest(model: String, supportsDirect: Boolean, messages: JSON
     val direct = supportsDirect && !think
     val all = if (!direct) messages else JSONArray(messages.toString()).put(JSONObject().put("role", "assistant").put("content", "")
         .put("reasoning_content", "Answer now.").put("reasoning", "Answer now."))
-    val body = JSONObject().put("model", model).put("temperature", 0).put("max_tokens", if (direct) 300 else 3000).put("messages", all)
-    if (!direct) body.put("reasoning_effort", if (think) "medium" else "low")
+    val body = JSONObject().put("model", model).put("max_tokens", if (direct) 300 else 3000).put("messages", all)
+    val local = model.removePrefix("local/")
+    when (local) {
+        "dmvm-flash" -> body.put("temperature", 1.0).put("top_p", .95).put("top_k", 64)
+        "dmvm-nano" -> body.put("temperature", 1.0).put("top_p", 1.0).put("min_p", .005)
+        else -> body.put("temperature", 0)
+    }
+    if (local == "dmvm-nano") body.put("reasoning_effort", if (think) "high" else "low")
+    else if (!direct) body.put("reasoning_effort", if (think) "medium" else "low")
     return body
 }
 
