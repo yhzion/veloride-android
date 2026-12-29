@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.3
+
+- Requests no longer end with "The model didn't finish its answer." when the model thinks before a short answer.
+
 ## 0.5.2
 
 - On phones with extra system side panels, Joy can tell again whether the keyboard is open. Hiding the keyboard, sound-alike button names and repeat protection work there.
