@@ -8,7 +8,6 @@ import android.view.*
 import android.view.WindowManager.LayoutParams.*
 import android.widget.*
 import org.json.JSONObject
-import inc.`fun`.joyride.R
 import kotlin.math.roundToInt
 
 /** The cursor, ink and messages never intercept user touches. */
@@ -112,14 +111,14 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     }
 
     fun announce(value: String): Boolean {
-        checking(false)
+        checking(null)
         return banner.show(value).also { if (it) pointer.dismissGreeting() }
     }
 
-    fun checking(show: Boolean) {
-        if (show) {
+    fun checking(words: String?) {
+        if (words != null) {
             if (banner.visibility != View.VISIBLE) {
-                checking = banner.show(ax.getString(R.string.checking_reply), persistent = true)
+                checking = banner.show(words, persistent = true)
                 if (checking) layer.invalidate()
             }
         } else if (checking) {

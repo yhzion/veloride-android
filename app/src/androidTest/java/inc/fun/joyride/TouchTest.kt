@@ -270,7 +270,7 @@ class TouchTest {
                     taps == 1 && !waited -> "wait"
                     else -> "tap \"다음\""
                 }
-            })
+            }, phrase = { it.told.name })
             assertNull(agent.run("다음 사진 보여 줘"))
             assertTrue(waited && checked)
             assertEquals("next=2", hits())
@@ -329,7 +329,7 @@ class TouchTest {
                 rules.startsWith("Independently check") -> "VERIFIED"
                 else -> "done"
             }
-        })
+        }, phrase = { it.told.name })
         val answer = agent.run("왼쪽 목록을 끝까지 확인해 줘")
         assertTrue("stopped after $touches drags: $answer", end && touches > 10)
         assertEquals((1..200).toList(), seen.toList())

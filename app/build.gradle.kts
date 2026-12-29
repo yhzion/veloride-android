@@ -35,6 +35,8 @@ android {
             keyPassword = storePassword
         }
     }
+    // Only what Joy tells the owner is translated (res/*/told.xml); menus and settings stay English.
+    lint { disable += "MissingTranslation" }
     buildTypes {
         release {
             isMinifyEnabled = true

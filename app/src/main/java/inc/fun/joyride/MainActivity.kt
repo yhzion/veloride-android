@@ -335,7 +335,7 @@ open class MainActivity internal constructor(
                 view.show("")
                 chooseModel(view, models)
             } catch (e: ServerFailure) {
-                view.show(e.message.orEmpty(), failed = true)
+                view.show(e.inEnglish(this@MainActivity), failed = true)
             } catch (_: org.json.JSONException) {
                 view.show(getString(R.string.server_not_opencodex), failed = true)
             }
@@ -352,7 +352,7 @@ open class MainActivity internal constructor(
                         val ms = withContext(Dispatchers.IO) { server.choose(models[which]) { ensureActive() } }
                         view.chosen(getString(R.string.model_ready, models[which], ms / 1000f))
                     } catch (e: ServerFailure) {
-                        view.show(e.message.orEmpty(), failed = true)
+                        view.show(e.inEnglish(this@MainActivity), failed = true)
                     } catch (_: org.json.JSONException) {
                         view.show(getString(R.string.server_not_opencodex), failed = true)
                     }
@@ -379,7 +379,7 @@ open class MainActivity internal constructor(
                 server.setBridge(bridge)
                 show(Page.DECISIONS, rebuild = true)
             } catch (e: ServerFailure) {
-                view.show(e.message.orEmpty())
+                view.show(e.inEnglish(this@MainActivity))
             }
         }
     }

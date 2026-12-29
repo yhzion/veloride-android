@@ -1,5 +1,6 @@
 package inc.`fun`.joyride
 
+import inc.`fun`.joyride.skydive.written
 import org.junit.Assert.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -98,7 +99,7 @@ class ModelServerTest {
             } catch (e: UnfinishedReply) {
                 e
             }
-            assertEquals("The model didn’t finish its answer.", failure.message)
+            assertEquals("The model didn’t finish its answer.", written("en", failure.sentence!!))
             assertEquals(200, failure.status)
         }
     }
@@ -112,7 +113,7 @@ class ModelServerTest {
             e
         }
         assertFalse(failure is UnfinishedReply)
-        assertEquals("The model server gave an answer that can’t be read.", failure.message)
+        assertEquals("The model server gave an answer that can’t be read.", written("en", failure.sentence!!))
         assertEquals(0, failure.status)
     }
 }

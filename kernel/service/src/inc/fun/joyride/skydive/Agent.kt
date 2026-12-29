@@ -1,6 +1,8 @@
 package inc.`fun`.joyride.skydive
 
+import inc.`fun`.joyride.Sentence
 import inc.`fun`.joyride.ServerFailure
+import inc.`fun`.joyride.Told
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -656,6 +658,8 @@ private class PressCount(val name: String, var revision: Asked.Revision) {
  * [hands] is [Hands.ask]; [ask] sends a conversation to the model, which may think first if told so. Both block.
  */
 internal class Agent(private val hands: (JSONObject) -> JSONObject, private val ask: (JSONArray, Boolean) -> String,
+    /** Puts what this app has to say itself into the owner's words. It blocks. */
+    private val phrase: (Sentence) -> String,
     private val record: Record? = null, before: List<Pair<String, List<String>>> = emptyList(),
     private val decide: ((JSONObject) -> String)? = null,
     private val checking: (Asked.Revision, Boolean) -> Unit = { _, _ -> }, private val timing: (String) -> Unit = {}) {
@@ -664,7 +668,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
     private val steps = mutableListOf<String>()
 
     private var deliveredPress = false
-    private var serverFailure: String? = null
+    private var serverFailure: ServerFailure? = null
     private var needsRestatement = false
 
     data class Finish(val message: String?, val restate: Boolean = false)
@@ -673,13 +677,14 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
     fun finish(latest: Asked.Revision, message: String?): Finish? = when {
         needsRestatement -> Finish(message, restate = true)
         latest === revision -> Finish(message)
-        deliveredPress -> Finish("${serverFailure ?: "바뀐 요청을 이어서 처리하지 못했어요."} 현재 상태에서 할 일을 다시 말씀해 주세요.", restate = true)
+        deliveredPress -> Finish(told(Told.ASK_AGAIN_HERE, serverFailure?.let { it.sentence ?: it.message.orEmpty() }
+            ?: Sentence(Told.CHANGE_DROPPED)), restate = true)
         else -> null
     }
 
     private fun restatePresses(): String {
         needsRestatement = true
-        return "어느 횟수인지 확인하지 못해 멈췄어요. 현재 상태에서 더 할 횟수와 대상을 다시 말씀해 주세요."
+        return told(Told.COUNT_UNSURE)
     }
 
     /** The same with what was done since, for whoever goes on with the request. */
@@ -704,6 +709,8 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
 
     private fun op(name: String) = JSONObject().put("op", name)
 
+    private fun told(told: Told, vararg args: Any) = phrase(Sentence(told, *args))
+
     /** The request as the model was last asked about it. */
     lateinit var revision: Asked.Revision
         private set
@@ -712,14 +719,14 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
     private fun launch(name: String, words: () -> Asked.Revision): String? {
         val start = hands(op("start").put("look", false))
         if (start.has("error")) return blocked(start.getString("error"))
-        if (name.isEmpty()) return "어떤 앱을 열까요? 앱 이름을 알려 주세요."
+        if (name.isEmpty()) return told(Told.WHICH_APP)
         val catalog = hands(op("launchers")).optJSONObject("launchers")
-            ?: return "설치된 앱 목록을 읽지 못했어요."
+            ?: return told(Told.NO_APP_LIST)
         val began = System.nanoTime()
         val label = requestedLabel(heard, name, catalog.keys().asSequence().toList()) { ask(it, false) }
         val component = label?.let { catalog.optString(it) }.orEmpty()
         record?.add("selection", "name" to name, "label" to label, "component" to component, "ms" to ms(began))
-        if (component.isEmpty()) return "‘$name’에 맞는 앱을 하나로 정하지 못했어요. 앱 이름을 정확히 알려 주세요."
+        if (label == null || component.isEmpty()) return told(Told.APP_UNDECIDED, name)
         if (words() !== revision) return null
         val opening = System.nanoTime()
         val opened = hands(op("launch").put("name", label).put("component", component))
@@ -729,7 +736,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         return when {
             confirmed -> null
             "locked" in error || "system prompt" in error -> blocked(error)
-            else -> "‘$label’ 앱이 열렸는지 확인하지 못했어요."
+            else -> told(Told.APP_UNCONFIRMED, label)
         }
     }
 
@@ -746,8 +753,8 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         } catch (e: ServerFailure) {
             if (!deliveredPress) throw e
             record?.add("model failed after pressing", "status" to e.status, "why" to e.message)
-            serverFailure = e.message
-            e.message
+            serverFailure = e
+            e.sentence?.let(phrase) ?: e.message
         }
     }
 
@@ -995,7 +1002,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 // What he calls an app is not found by looking around.
                 if (verdict == "LOST" && !(unnamed && !acted)) {
                     timing("model $thought ms, not found here")
-                    if (++lost == MOST_LOST) return if (places.isEmpty()) "요청하신 내용을 확인할 곳을 찾지 못했어요." else nowhere(places, false)
+                    if (++lost == MOST_LOST) return if (places.isEmpty()) told(Told.NOWHERE_TO_CHECK) else nowhere(places, false)
                     steps += "FAILED: \"$said\" does not resolve the request. Look in a relevant installed app if you have not opened it, check saved information there, or try a different control or search. Do not ask for information before checking where it is normally kept."
                     think = THOUGHTFUL
                     return@repeat
@@ -1174,11 +1181,11 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                     }
                     return when {
                         "own hand" in after.optString("refused") -> nowhere(places, true)
-                        exact.has("condition") && "timed out" in after.optString("error") -> "5초 안에 기다리던 화면 변화를 확인하지 못했어요."
+                        exact.has("condition") && "timed out" in after.optString("error") -> told(Told.WAIT_TIMED_OUT)
                         after.has("error") -> blocked(after.getString("error"))
                         after.has("unseen") || after.optInt("did") != 0 -> unconfirmed()
-                        edit != null -> "입력란과 수정할 내용을 정확히 확인할 수 없어 수정하지 않았어요."
-                        else -> "대상이나 동작을 확인할 수 없어 멈췄어요."
+                        edit != null -> told(Told.EDIT_UNSURE)
+                        else -> told(Told.TARGET_UNSURE)
                     }
                 }
                 if (edit != null) tried[edit] = 1
@@ -1296,7 +1303,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 }
                 if (!dead) idle = 0 else {
                     think = 1
-                    if (++idle == MOST_IDLE) return "눌러 봤지만 화면이 바뀌지 않아 멈췄어요."
+                    if (++idle == MOST_IDLE) return told(Told.NOTHING_CHANGED)
                 }
             }
             // Words that only the hands saw, under the point or since the last look. The model has the screen again and may go on.
@@ -1364,33 +1371,32 @@ Reply VERIFIED or UNKNOWN only."""
             .trim().removeSuffix(".").equals("VERIFIED", ignoreCase = true)
     }
 
-    private fun unconfirmed() = "요청하신 결과를 확인하지 못했어요."
+    private fun unconfirmed() = told(Told.RESULT_UNCONFIRMED)
 
-    private fun clarifyButton() = "어떤 버튼을 누를까요? 이름을 다시 말씀해 주세요."
+    private fun clarifyButton() = told(Told.WHICH_BUTTON)
 
-    private fun unconfirmedButton() = "눌렀지만 결과를 확인하지 못했어요. 다시 말하기 전에 화면을 확인해 주세요."
+    private fun unconfirmedButton() = told(Told.PRESS_UNCONFIRMED)
 
     private fun verdict(request: String, reply: String) =
         answer(VERDICT, REPLY_KINDS.map { (q, r, kind) -> replyCase(q, r) to kind }, replyCase(request, reply)) { checkReply(it, false) }
             .trim().takeWhile(Char::isLetter).uppercase()
 
     private fun nowhere(places: Set<String>, ownHand: Boolean) = when {
-        ownHand -> "남은 버튼은 직접 눌러 주세요."
-        places.isEmpty() -> "어떻게 해야 할지 찾지 못해 멈췄어요."
-        else -> "여러 곳을 찾아봤지만 못 찾았어요. 찾아본 곳: " + places.toList().takeLast(6).joinToString(", ")
+        ownHand -> told(Told.PRESS_THE_REST)
+        places.isEmpty() -> told(Told.NO_WAY)
+        else -> told(Told.NOT_FOUND_IN, places.toList().takeLast(6).joinToString(", "))
     }
 
     /** For presses that a window reporting nothing left unanswered. [name] is what the model called the point. */
-    private fun pressYourself(name: String) = "이 화면은 제가 대신 누를 수 없어요. " +
-        (if (name.isBlank()) "원하시는 항목을" else "‘$name’ 항목을") + " 직접 눌러 주세요."
+    private fun pressYourself(name: String) = if (name.isBlank()) told(Told.PRESS_YOURSELF) else told(Told.PRESS_ITEM, name)
 
-    private fun blocked(error: String) = when {
-        "screen sharing" in error -> "전체 화면 공유가 종료되어 멈췄어요."
-        "locked" in error -> "폰이 잠겨 있어 멈췄어요."
-        "system prompt" in error -> "시스템 확인창이 떠 있어요. 직접 눌러 주세요."
-        "own screen" in error -> "Veloride 화면이 계속 열려 있어 멈췄어요."
-        else -> "화면을 읽을 수 없어 멈췄어요."
-    }
+    private fun blocked(error: String) = told(when {
+        "screen sharing" in error -> Told.SHARING_ENDED
+        "locked" in error -> Told.PHONE_LOCKED
+        "system prompt" in error -> Told.SYSTEM_PROMPT
+        "own screen" in error -> Told.OWN_SCREEN
+        else -> Told.UNREADABLE_SCREEN
+    })
 
     /** Why something was not done, without the words of the screen that follow a colon. */
     private fun reason(answer: JSONObject) = (answer.optString("error").ifEmpty { answer.optString("refused") }).substringBefore(':').let { if (it.isEmpty()) "" else ", $it" }
