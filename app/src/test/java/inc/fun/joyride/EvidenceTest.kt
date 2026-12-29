@@ -335,7 +335,8 @@ class EvidenceTest {
             val retry = modelRequest("test", supportsDirect, messages, true)
             assertEquals("medium", retry.getString("reasoning_effort"))
             assertEquals(1, retry.getJSONArray("messages").length())
-            assertTrue(retry.getInt("max_tokens") > direct.getInt("max_tokens"))
+            assertEquals(3000, direct.getInt("max_tokens"))
+            assertEquals(3000, retry.getInt("max_tokens"))
         }
     }
 }

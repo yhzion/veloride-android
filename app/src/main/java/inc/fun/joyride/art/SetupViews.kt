@@ -32,6 +32,7 @@ import inc.`fun`.joyride.AccessGuide
 import inc.`fun`.joyride.R
 import kotlin.math.roundToInt
 
+internal const val COLUMN_WIDTH_DP = 520
 internal fun Context.dp(value: Int) = (resources.displayMetrics.density * value).roundToInt()
 private val ink = 0xffe6e6e6.toInt()
 private val muted = 0xffa1a1a6.toInt()
@@ -562,7 +563,7 @@ internal class HomeView(context: Context, start: () -> Unit, options: (View) -> 
         control.addView(button, MATCH_PARENT, MATCH_PARENT)
         addView(control, LayoutParams(size, size, Gravity.CENTER))
         status.setPadding(context.dp(20), 0, context.dp(20), 0)
-        addView(status, MATCH_PARENT, WRAP_CONTENT)
+        addView(status, LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
         footer.apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -580,11 +581,15 @@ internal class HomeView(context: Context, start: () -> Unit, options: (View) -> 
                 movementMethod = LinkMovementMethod.getInstance()
             })
         }
-        addView(footer, LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
+        addView(footer, LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
     }
 
     // Keep the button centered unless the footer or a multi-line error would overlap it.
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+        val column = if (MeasureSpec.getMode(widthSpec) == MeasureSpec.UNSPECIFIED) context.dp(COLUMN_WIDTH_DP)
+            else minOf(MeasureSpec.getSize(widthSpec), context.dp(COLUMN_WIDTH_DP))
+        status.layoutParams.width = column
+        footer.layoutParams.width = column
         super.onMeasure(widthSpec, heightSpec)
         val required = control.measuredHeight + status.measuredHeight + footer.measuredHeight + context.dp(96)
         if (measuredHeight < required) super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(required, MeasureSpec.EXACTLY))

@@ -2,6 +2,7 @@ package inc.`fun`.joyride
 
 import org.junit.Assert.*
 import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Test
 
 class ModelServerTest {
@@ -21,21 +22,60 @@ class ModelServerTest {
     }
 
     @Test fun localSamplingAppliesToBothFirstAnswersAndIndependentVerification() {
-        for (prefix in listOf("", "local/")) for (think in listOf(false, true)) for (direct in listOf(false, true)) {
-            val flash = modelRequest(prefix + "dmvm-flash", direct, JSONArray(), think)
-            val nano = modelRequest(prefix + "dmvm-nano", direct, JSONArray(), think)
-            assertEquals(1.0, flash.getDouble("temperature"), 0.0)
-            assertEquals(.95, flash.getDouble("top_p"), 0.0)
-            assertEquals(64, flash.getInt("top_k"))
-            assertEquals(1.0, nano.getDouble("temperature"), 0.0)
-            assertEquals(1.0, nano.getDouble("top_p"), 0.0)
-            assertEquals(.005, nano.getDouble("min_p"), 0.0)
-            assertEquals(if (think) "high" else "low", nano.getString("reasoning_effort"))
-            assertFalse(flash.has("min_p") || nano.has("top_k"))
+        val messages = JSONArray().put(JSONObject().put("role", "user").put("content", "첫차가 언제야?"))
+        for (prefix in listOf("", "local/")) for (think in listOf(false, true)) for (supportsDirect in listOf(false, true)) {
+            val direct = supportsDirect && !think
+            val flash = modelRequest(prefix + "dmvm-flash", supportsDirect, messages, think)
+            val nano = modelRequest(prefix + "dmvm-nano", supportsDirect, messages, think)
+            assertEquals(prefix + "dmvm-flash", flash.getString("model"))
+            assertEquals(prefix + "dmvm-nano", nano.getString("model"))
+            assertEquals(withoutModel(flash), withoutModel(nano))
+            assertFalse(flash.has("min_p"))
+            if (direct) {
+                assertEquals(0.0, flash.getDouble("temperature"), 0.0)
+                assertFalse(flash.has("top_p") || flash.has("top_k"))
+                assertFalse(flash.has("reasoning_effort"))
+            } else {
+                assertEquals(1.0, flash.getDouble("temperature"), 0.0)
+                assertEquals(.95, flash.getDouble("top_p"), 0.0)
+                assertEquals(64, flash.getInt("top_k"))
+                assertEquals(if (think) "medium" else "low", flash.getString("reasoning_effort"))
+            }
         }
-        val other = modelRequest("other/dmvm-nano", true, JSONArray(), true)
-        assertEquals(0.0, other.getDouble("temperature"), 0.0)
-        assertEquals("medium", other.getString("reasoning_effort"))
+        for (model in listOf("other/dmvm-flash", "other/dmvm-nano", "cloud/test")) for (think in listOf(false, true)) for (supportsDirect in listOf(false, true)) {
+            val other = modelRequest(model, supportsDirect, messages, think)
+            assertEquals(0.0, other.getDouble("temperature"), 0.0)
+            assertFalse(other.has("top_p") || other.has("top_k") || other.has("min_p"))
+            if (supportsDirect && !think) assertFalse(other.has("reasoning_effort"))
+            else assertEquals(if (think) "medium" else "low", other.getString("reasoning_effort"))
+        }
+    }
+
+    @Test fun directRequestsKeepFullCapAndAddPrefill() {
+        val messages = JSONArray().put(JSONObject().put("role", "user").put("content", "첫차가 언제야?"))
+        for (model in listOf("local/dmvm-flash", "local/dmvm-nano", "cloud/test")) {
+            val direct = modelRequest(model, true, messages, false)
+            assertEquals(3000, direct.getInt("max_tokens"))
+            assertEquals(2, direct.getJSONArray("messages").length())
+            val prefill = direct.getJSONArray("messages").getJSONObject(1)
+            assertEquals("Answer now.", prefill.getString("reasoning_content"))
+            assertEquals("Answer now.", prefill.getString("reasoning"))
+
+            for ((supportsDirect, think) in listOf(true to true, false to false, false to true)) {
+                val nonDirect = modelRequest(model, supportsDirect, messages, think)
+                assertEquals(3000, nonDirect.getInt("max_tokens"))
+                assertEquals(1, nonDirect.getJSONArray("messages").length())
+            }
+        }
+    }
+
+    private fun withoutModel(request: JSONObject): Map<String, Any?> =
+        request.keys().asSequence().filter { it != "model" }.associateWith { jsonValue(request.get(it)) }
+
+    private fun jsonValue(value: Any?): Any? = when (value) {
+        is JSONObject -> value.keys().asSequence().associateWith { jsonValue(value.get(it)) }
+        is JSONArray -> List(value.length()) { jsonValue(value.get(it)) }
+        else -> value
     }
 
     @Test fun onlyModelsThatSeeAreOfferedOwnOnesFirst() {
