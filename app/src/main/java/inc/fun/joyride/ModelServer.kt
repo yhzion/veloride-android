@@ -35,7 +35,8 @@ internal fun screenModels(answer: String): List<String> {
     return List(all.length()) { all.getJSONObject(it) }.filter { model ->
         val inputs = model.optJSONObject("capabilities")?.optJSONArray("input_modalities")
         inputs != null && (0 until inputs.length()).any { inputs.optString(it) == "image" }
-    }.map { it.getString("id") }.sortedWith(compareBy({ !it.startsWith("local/") }, { it }))
+    }.map { it.getString("id") }.filterNot { it.substringAfterLast('/') in setOf("clef-2", "clef-2-bf16") }
+        .sortedWith(compareBy({ !it.startsWith("local/") }, { it }))
 }
 
 /** A retry needs time to reason even when the selected model supports the direct-answer hint. */
@@ -56,19 +57,42 @@ internal class ServerFailure(message: String, val status: Int = 0) : Exception(m
  */
 internal class ModelServer(context: Context) {
     private val store = context.getSharedPreferences("server", Context.MODE_PRIVATE)
-    private var saved = runCatching { read() }.getOrNull() ?: JSONObject()
+    private var snapshot = store.getString("settings", null)
+    private var saved = runCatching { snapshot?.let(::read) }.getOrNull() ?: JSONObject()
 
     val origin: String get() = saved.optString("origin")
     val hasKey get() = saved.optString("key").isNotEmpty()
     val model: String get() = saved.optString("model")
     val ready get() = origin.isNotEmpty() && model.isNotEmpty()
+    val decisionServer get() = DecisionServer.configured(saved)
+    val decisions: ((JSONObject) -> String)? get() = decisionServer?.let { server ->
+        val bound = snapshot
+        { body ->
+            if (bound == null || bound != store.getString("settings", null)) throw ServerFailure("Decision settings changed.")
+            server.send(body, ::request)
+        }
+    }
+
+    fun bridge(address: String, token: String) = DecisionServer.create(saved, address, token)
+
+    fun testBridge(server: DecisionServer, active: () -> Unit) = server.test { url, key, body, timeout ->
+        active()
+        request(url, key, body, timeout)
+    }
+
+    fun setBridge(server: DecisionServer?) {
+        val updated = JSONObject(saved.toString())
+        if (server == null) updated.remove("decision") else updated.put("decision", server.settings())
+        save(updated)
+    }
 
     /** Blocks. The models of the server at [origin], which is saved once it has answered; an empty [key] keeps the saved one. */
     fun connect(origin: String, key: String): List<String> {
         val used = key.ifEmpty { if (origin == this.origin) saved.optString("key") else "" }
         val models = screenModels(request("$origin/v1/models", used, null, 15_000))
-        if (origin != this.origin) saved = JSONObject()
-        save(saved.put("origin", origin).put("key", used))
+        val updated = if (origin == this.origin) JSONObject(saved.toString()) else JSONObject()
+        updated.remove("decision")
+        save(updated.put("origin", origin).put("key", used))
         return models
     }
 
@@ -88,7 +112,9 @@ internal class ModelServer(context: Context) {
                 failure = ServerFailure("This model couldn’t read a test picture. Choose another one.")
                 continue
             }
-            save(saved.put("model", model).put("direct", direct))
+            val updated = JSONObject(saved.toString()).put("model", model).put("direct", direct)
+            updated.remove("decision")
+            save(updated)
             return (System.nanoTime() - began) / 1_000_000
         }
         throw checkNotNull(failure)
@@ -142,8 +168,8 @@ internal class ModelServer(context: Context) {
         }
     }
 
-    private fun read(): JSONObject? {
-        val data = Base64.decode(store.getString("settings", null) ?: return null, Base64.NO_WRAP)
+    private fun read(encoded: String): JSONObject {
+        val data = Base64.decode(encoded, Base64.NO_WRAP)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, data.copyOf(12)))
         return JSONObject(String(cipher.doFinal(data, 12, data.size - 12)))
@@ -153,8 +179,16 @@ internal class ModelServer(context: Context) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
         val data = cipher.iv + cipher.doFinal(settings.toString().toByteArray())
-        store.edit().putString("settings", Base64.encodeToString(data, Base64.NO_WRAP)).apply()
-        saved = settings
+        val encoded = Base64.encodeToString(data, Base64.NO_WRAP)
+        synchronized(store) {
+            if (snapshot != store.getString("settings", null)) throw ServerFailure("Settings changed. Reopen Veloride.")
+            if (!store.edit().putString("settings", encoded).commit()) {
+                store.edit().putString("settings", snapshot).apply()
+                throw ServerFailure("Couldn’t save the server settings.")
+            }
+            snapshot = encoded
+            saved = settings
+        }
     }
 
     private companion object { const val ALIAS = "veloride.server" }

@@ -601,7 +601,8 @@ private class PressCount(val name: String, var revision: Asked.Revision) {
  * [hands] is [Hands.ask]; [ask] sends a conversation to the model, which may think first if told so. Both block.
  */
 internal class Agent(private val hands: (JSONObject) -> JSONObject, private val ask: (JSONArray, Boolean) -> String,
-    private val record: Record? = null, before: List<Pair<String, List<String>>> = emptyList(), private val timing: (String) -> Unit = {}) {
+    private val record: Record? = null, before: List<Pair<String, List<String>>> = emptyList(),
+    private val decide: ((JSONObject) -> String)? = null, private val timing: (String) -> Unit = {}) {
     /** What was done for his request as it was before he changed it: no evidence for what he wants now, but not to be done twice. */
     private val before = before.toMutableList()
     private val steps = mutableListOf<String>()
@@ -757,6 +758,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         val stages = mutableMapOf<String, MutableSet<String>>()
         var lastPress: PressCount? = null
         var consecutive = 0
+        var adjustment: Adjustment? = null
         fun scope(count: PressCount, turn: Asked.Revision): PressScope {
             val prior = count.revision
             val updates = turn.said.subList(prior.said.size, turn.said.size)
@@ -765,6 +767,8 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         var noted = 0
         var lastView: JSONObject? = null
         repeat(MAX_STEPS) {
+            val previousAdjustment = adjustment
+            adjustment = null
             while (noted < steps.size) steps[noted++].let { record?.add("result", "of" to it) }
             if (view.has("error")) return blocked(view.getString("error"))
             if (System.nanoTime() > until) return if (rejectedCompletion) unconfirmed() else nowhere(places, ownHand)
@@ -914,6 +918,28 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 val scope = scope(prior, turn)
                 if (current() !== turn) return@repeat
                 if (!prior.revise(turn, scope)) return restatePresses()
+            }
+            // A vote may bring forward a check of the whole goal. It never supplies evidence for that check.
+            if (decide != null && previousAdjustment != null && prior?.successful == 1 && !prior.unseen &&
+                !prior.corrected && turn.said.size == 1 && previousAdjustment.repeats(batch.singleOrNull(), view)) {
+                val started = System.nanoTime()
+                val check = Clef.suggestCheck(wish, previousAdjustment.label, decide)
+                until += System.nanoTime() - started
+                timing("decision ${ms(started)} ms, " + if (check) "check outcome" else "use model")
+                if (current() !== turn) return@repeat
+                if (check) {
+                    val checking = System.nanoTime()
+                    val evidence = try { verify(goal, view, steps, null, 0) } catch (_: ServerFailure) { "UNKNOWN" }
+                    until += System.nanoTime() - checking
+                    if (current() !== turn) return@repeat
+                    val seen = view
+                    val looking = System.nanoTime()
+                    view = hands(op("look"))
+                    until += System.nanoTime() - looking
+                    if (current() !== turn || !Adjustment.unchanged(seen, view)) return@repeat
+                    record?.add("early verification", "is" to evidence)
+                    if (evidence == "VERIFIED") return null
+                }
             }
             // One name can be used for a prerequisite and then for the requested action.
             val separate = prior?.takeIf { it.otherStep(wish, view) { ask(it, false) } }
@@ -1098,6 +1124,8 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                     }
                     lastPress = count
                 }
+                if (decide != null && !dead && steps.isEmpty() && before.isEmpty() && turn.said.size == 1 && batch.size == 1)
+                    adjustment = Adjustment.observed(batch.single(), view, after)
                 // A map or a video shows another result with the same controls.
                 if (change != NOTHING) rejectedScreens.clear()
                 if (!dead) for (step in did) when (step.order.getString("do")) {

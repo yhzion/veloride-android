@@ -39,7 +39,7 @@ open class MainActivity internal constructor(
 ) : ComponentActivity() {
     constructor() : this(Tailnet, MainActivity::openTailnetPage)
 
-    private enum class Page { WELCOME, TAILNET, MODEL, ACCESS, HOME, UPDATES }
+    private enum class Page { WELCOME, TAILNET, MODEL, ACCESS, HOME, UPDATES, DECISIONS }
     private val server by lazy { ModelServer(applicationContext) }
     private val setup by lazy { getSharedPreferences("setup", MODE_PRIVATE) }
     private val live get() = Ride.active
@@ -67,6 +67,7 @@ open class MainActivity internal constructor(
     private var pendingStart = false
     private var popup: PopupMenu? = null
     private var dialog: AlertDialog? = null
+    private var testingDecision: Job? = null
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -138,6 +139,7 @@ open class MainActivity internal constructor(
             Page.TAILNET -> SetupView(this, false, ::goBack, ::tailnetPrimary, ::tailnetOther)
             Page.MODEL -> ModelView(this, ::goBack, ::connectServer) { show(nextSetupPage()) }
                 .apply { fill(server.origin, server.hasKey) }
+            Page.DECISIONS -> DecisionView(this, server.decisionServer?.origin, ::goBack, ::changeDecision)
             Page.ACCESS -> SetupView(this, true, ::goBack, ::enableAccess, ::skip)
             Page.HOME -> HomeView(this, { if (live) Ride.end() else startRide() }, ::options) {
                 browse(Uri.parse("https://discord.gg/qYBbGmwBhr"))
@@ -148,7 +150,7 @@ open class MainActivity internal constructor(
             }
         }
         // A key must not end up in a screenshot, also not in one this app takes itself.
-        if (next == Page.MODEL) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (next == Page.MODEL || next == Page.DECISIONS) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         pages.addView(screen, MATCH_PARENT, MATCH_PARENT)
         if (intro != null) {
@@ -171,6 +173,10 @@ open class MainActivity internal constructor(
         when (page) {
             Page.TAILNET -> if (finished) show(Page.HOME) else { unwrapped = true; show(Page.WELCOME) }
             Page.MODEL -> show(if (finished) Page.HOME else Page.TAILNET)
+            Page.DECISIONS -> {
+                testingDecision?.cancel()
+                show(Page.HOME)
+            }
             Page.UPDATES -> show(if (finished) Page.HOME else nextSetupPage())
             Page.ACCESS -> {
                 if (accessStep != AccessStep.INTRO && controlsEnabled) return finishSetup()
@@ -344,6 +350,30 @@ open class MainActivity internal constructor(
             }.setNegativeButton(android.R.string.cancel, null).show()
     }
 
+    private fun changeDecision(address: String, token: String) {
+        val view = current as? DecisionView ?: return
+        if (live || pendingStart || testingDecision?.isActive == true) return
+        val enable = server.decisionServer == null
+        val bridge = if (enable) {
+            server.bridge(address, token.trim())
+                ?: return view.show("Enter a separate server with a port and its own bridge token.")
+        } else null
+        view.show(if (enable) "Testing with sample requests…" else "Turning off…", busy = true)
+        testingDecision = lifecycleScope.launch {
+            try {
+                if (bridge != null) {
+                    val passed = withContext(Dispatchers.IO) { server.testBridge(bridge) { ensureActive() } }
+                    if (!passed) return@launch view.show("The server failed the authentication or decision test. Clef stays off.")
+                }
+                if (current !== view || visible !== this@MainActivity || live || pendingStart) return@launch
+                server.setBridge(bridge)
+                show(Page.DECISIONS, rebuild = true)
+            } catch (e: ServerFailure) {
+                view.show(e.message.orEmpty())
+            }
+        }
+    }
+
     private fun browse(uri: Uri) {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, uri))
@@ -467,6 +497,7 @@ open class MainActivity internal constructor(
             show(Page.WELCOME)
         }
         item(R.string.model) { show(Page.MODEL) }
+        if (server.ready) item(R.string.decisions) { show(Page.DECISIONS) }
         item(R.string.tailnet) { show(Page.TAILNET) }
         if (newer == null && Updates.possible(this)) item(R.string.update_check) {
             show(Page.UPDATES)
@@ -554,6 +585,10 @@ open class MainActivity internal constructor(
     }
 
     override fun onPause() {
+        if (testingDecision?.isActive == true) {
+            testingDecision?.cancel()
+            (current as? DecisionView)?.show("Testing cancelled. Settings unchanged.")
+        }
         tailnetUpdates?.cancel()
         versionUpdates?.cancel()
         main.removeCallbacks(reconnectTimeout)

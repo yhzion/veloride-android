@@ -22,7 +22,7 @@ class ModelServerTest {
     @Test fun onlyModelsThatSeeAreOfferedOwnOnesFirst() {
         fun model(id: String, vararg inputs: String) =
             """{"id":"$id","capabilities":{"input_modalities":[${inputs.joinToString { "\"$it\"" }}]}}"""
-        val answer = """{"data":[${model("a/cloud", "text", "image")},${model("local/text", "text")},{"id":"b/unknown"},${model("local/eyes", "text", "image")}]}"""
+        val answer = """{"data":[${model("a/cloud", "text", "image")},${model("local/text", "text")},{"id":"b/unknown"},${model("local/eyes", "image")},${model("coralbricks/clef-2", "image")}]}"""
         assertEquals(listOf("local/eyes", "a/cloud"), screenModels(answer))
     }
 }

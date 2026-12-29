@@ -291,12 +291,15 @@ object Ride {
                     val server = ModelServer(ax)
                     // Durations and kinds of steps only: requests, screens and answers stay out of the log.
                     // A stopped request may still wait for the model or the phone: it must not go on inside the next one.
+                    val decision = server.decisions
                     val agent = Agent({ order ->
                         synchronized(ax.hands) { ensureActive(); ax.hands.ask(order) }.also {
                             // Stopped just as the cursor was coming up: it goes again.
                             if (!active) ax.hands.stop()
                         }
-                    }, { messages, think -> ensureActive(); server.ask(messages, think).also { ensureActive() } }, record, before) { Log.i(TAG, it) }
+                    }, { messages, think -> ensureActive(); server.ask(messages, think).also { ensureActive() } }, record, before,
+                        decide = decision?.let { send -> { body -> ensureActive(); send(body).also { ensureActive() } } }
+                    ) { Log.i(TAG, it) }
                     running = agent
                     val work = currentCoroutineContext().job
                     try { agent.run(wish) { runBlocking(work) { pending.settled() }; ensureActive() } } finally {
