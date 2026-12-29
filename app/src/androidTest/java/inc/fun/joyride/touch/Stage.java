@@ -727,9 +727,12 @@ public final class Stage extends Activity {
                         int[] top = new int[2];
                         first.getLocationOnScreen(top);
                         if (held && moved && down == event.getDownTime() && event.getRawY() >= top[1] && event.getRawY() < top[1] + first.getHeight()) {
-                            items.removeView(last);
-                            items.addView(last, 0);
-                            count("drop");
+                            // Removing the touch target during dispatch of UP would itself synthesize CANCEL.
+                            items.post(() -> {
+                                items.removeView(last);
+                                items.addView(last, 0);
+                                count("drop");
+                            });
                         }
                     }
                     case MotionEvent.ACTION_CANCEL -> count("cancel");

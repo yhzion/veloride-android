@@ -1444,7 +1444,7 @@ final class Hands implements AutoCloseable {
         return before.substring(0, before.length() - text.length());
     }
 
-    /** Select only the requested suffix (or the empty range at the end). No whole-field write, key event or IME action. */
+    /** Keep the caret collapsed: selecting a suffix can open a toolbar of unrelated actions, including Share. */
     private void editEnd(Look on, JSONObject in) throws Exception {
         Element was = named(on, in.getInt("id"));
         if (!was.node.isEditable()) throw new Refused("not a text field");
@@ -1473,17 +1473,18 @@ final class Hands implements AutoCloseable {
         InputMethod.AccessibilityInputConnection connection = method.getCurrentInputConnection();
         e = control(on, was);
         if (connection == null || !e.node.isFocused() || method.getCurrentInputEditorInfo() != field) throw new Moved();
-        int end = before.length(), start = action.equals("append") ? end : end - text.length();
-        connection.setSelection(start, end);
+        int end = before.length();
+        connection.setSelection(end, end);
         SurroundingText read = connection.getSurroundingText(end + 1, 1, 0);
-        if (read == null || read.getOffset() != 0 || read.getSelectionStart() != start || read.getSelectionEnd() != end
+        if (read == null || read.getOffset() != 0 || read.getSelectionStart() != end || read.getSelectionEnd() != end
                 || !before.contentEquals(read.getText())) throw new Moved();
         e = control(on, was);
         if (!e.node.isFocused() || !e.node.equals(ax.findFocus(AccessibilityNodeInfo.FOCUS_INPUT))
-                || e.node.getTextSelectionStart() != start || e.node.getTextSelectionEnd() != end
+                || e.node.getTextSelectionStart() != end || e.node.getTextSelectionEnd() != end
                 || method.getCurrentInputEditorInfo() != field) throw new Moved();
         shared();
-        connection.commitText(action.equals("append") ? text : "", 1, null);
+        if (action.equals("append")) connection.commitText(text, 1, null);
+        else connection.deleteSurroundingText(text.length(), 0);
     }
 
     /** A successful Android return code, an unrelated animation or an identical normalized label is not a read-back. */
