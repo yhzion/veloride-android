@@ -66,6 +66,23 @@ adb shell "am broadcast -n $V --es record read --ei skip 100000"   # those befor
 adb shell "am broadcast -n $V --es record clear"                   # deletes it
 ```
 
+### Recordings for replay
+
+Off until you turn it on under **••• → Recordings for replay**. It keeps each request as it went out: what was sent to the model, the speech service and the decision bridge, with the pictures and sounds in it, their answers, and what Joy did. So a request can be sent again, to compare models or settings. Recordings stay on the phone for 7 days, at most 2 GB, outside Android’s backup.
+
+A request is kept only if no password field was on the screen at any time while it was carried out and every check for one succeeded. The same goes for the requests it is linked to by what you said about them. This cannot see everything: a PIN pad or a field that its app does not mark as a password, a field that comes and goes between two checks, or a password made visible before the request. **Delete all** removes the recordings and the record of what was heard.
+
+With Python 3 on a computer connected over adb (`ANDROID_SERIAL` picks the phone):
+
+```sh
+python3 scripts/replay.py pull recordings/                  # copies them; it changes nothing on the phone
+python3 scripts/replay.py unpack recordings/NAME.zip out/   # bodies, answers, pictures and sounds to look at
+python3 scripts/replay.py run recordings/*.zip              # checks every hash
+VELORIDE_REPLAY_KEY=… python3 scripts/replay.py run recordings/*.zip --server my-computer:10100 --kind chat
+```
+
+With `--server` the calls are sent again, byte for byte, and status, time, tokens and finish reason are shown then and now. `--model`, `--temperature` and `--max-tokens` change only those fields, and the call is marked as overridden. `--kind` picks `chat`, `speech` (port 8130) or `decision` (your bridge, with its token as the key). Treat the copies like the phone: they hold your screens and your words.
+
 ## Develop
 
 Use JDK 21, Android SDK 37, Build Tools 37.0.0 or 36.0.0, an Android NDK and Go 1.21+. The Tailscale node in `native/tailscale` is built with the app; Go fetches the toolchain that `go.mod` names. Set `JAVA_HOME` and `ANDROID_HOME`.

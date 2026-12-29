@@ -8,6 +8,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import inc.`fun`.joyride.MainActivity
+import inc.`fun`.joyride.Recordings
 import inc.`fun`.joyride.StartWidget
 
 class SkydiveWindows : AccessibilityService() {
@@ -20,6 +21,7 @@ class SkydiveWindows : AccessibilityService() {
 
     override fun onServiceConnected() {
         instance = this
+        Recordings.clean(this)
         // Restore Joy if Android killed the previous process before the session could end.
         StartWidget.refresh(this)
         MainActivity.update()

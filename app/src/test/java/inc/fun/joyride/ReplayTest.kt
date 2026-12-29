@@ -1,5 +1,7 @@
 package inc.`fun`.joyride.skydive
 
+import inc.`fun`.joyride.exchange
+import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -8,6 +10,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import java.nio.ByteBuffer
 import java.util.Base64
 import java.util.Random
 import java.util.concurrent.CountDownLatch
@@ -490,5 +493,116 @@ class ReplayTest {
         spoiled.release()
         replay.open()!!.apply { server("model", "made-up-key"); call(chat, sent, 200, 1, "ok".toByteArray()) }.release()
         assertArrayEquals(before, sent)
+    }
+
+    /** As the native client answers. */
+    private fun reply(status: Int, text: String) =
+        ByteBuffer.allocate(4 + text.toByteArray().size).putInt(status).put(text.toByteArray()).array()
+
+    @Test fun exchanged() {
+        val replay = store()
+        val body = """{"url":"data:image\/jpeg;base64,${picture(9).escaped()}"}""".toByteArray()
+        val before = body.copyOf()
+        val sent = mutableListOf<ByteArray?>()
+        val http = { _: String, _: String, bytes: ByteArray?, _: Int -> sent.add(bytes); reply(0, "timeout") }
+        val on = replay.open()!!
+        assertEquals(0, ByteBuffer.wrap(exchange(chat, "", body, 100, on, http)).getInt())
+        exchange("http://server.example:10100/v1/models", "", null, 100, on, http)
+        on.release()
+        exchange(chat, "", body, 100, null, http)
+        val spoiled = replay.open()!!
+        spoils.last()("password")
+        exchange(chat, "", body, 100, spoiled, http)
+        spoiled.release()
+
+        // The very array, unchanged, with recording off, on and on a password screen.
+        assertEquals(4, sent.size)
+        for (bytes in sent.filterNotNull()) assertSame(body, bytes)
+        assertArrayEquals(before, body)
+        val zip = entries(replay.zip(zips().single())!!)
+        val call = events(zip).single()
+        assertArrayEquals(before, body(zip, call))
+        assertEquals(0, call.getInt("status"))
+        assertEquals("timeout", String(zip.getValue("parts/" + call.getString("answer"))))
+    }
+
+    private fun bodies() = zips().map { name ->
+        val zip = entries(File(folder, "$name.zip"))
+        events(zip).map { String(body(zip, it)) }
+    }.toSet()
+
+    @Test fun jobs(): Unit = runBlocking {
+        val replay = store()
+        // What hears a sentence and what then carries it out use one trace.
+        val trace = replay.open()!!
+        val heard = Job().also { it.releasing(trace) }
+        trace.hold()
+        val carried = Job().also { it.releasing(trace) }
+        heard.complete()
+        assertEquals(0, closed)
+        trace.say("carried out")
+        carried.cancel()
+        assertEquals(1, closed)
+
+        // A session may end before a job has begun.
+        launch(start = CoroutineStart.LAZY) { fail("began") }.releasing(replay.open()).cancel()
+        assertEquals(2, closed)
+        launch {}.releasing(null).join()
+    }
+
+    @Test fun stoppedRequest(): Unit = runBlocking {
+        val replay = store()
+        val answer = CompletableDeferred<Unit>()
+        val old = replay.open()!!
+        // Like the network call, which cancelling does not break off.
+        val stopped = launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(NonCancellable) { answer.await() }
+            old.say("old request, answered late")
+        }.releasing(old)
+        stopped.cancel()
+        try {
+            val next = replay.open()!!
+            val running = launch(start = CoroutineStart.UNDISPATCHED) {
+                next.say("new request")
+                awaitCancellation()
+            }.releasing(next)
+            assertEquals(0, closed)
+            answer.complete(Unit)
+            stopped.join()
+            assertEquals(1, closed)
+            running.cancelAndJoin()
+            assertEquals(2, closed)
+            assertEquals(setOf(listOf("old request, answered late"), listOf("new request")), bodies())
+        } finally {
+            // A failed check must end the test, not leave it waiting.
+            answer.complete(Unit)
+            coroutineContext.cancelChildren()
+        }
+    }
+
+    @Test fun nothingSentOrDone() {
+        val replay = store()
+        replay.open()!!.apply { server("model"); taken("노래 꺼 줘.", Heard.NONE); outcome("stopped") }.release()
+        assertFalse(folder.exists())
+        val first = replay.open()!!.apply { say("first words") }
+        first.release()
+        val empty = replay.open()!!.apply { link(first) }
+        spoils.last()("password")
+        empty.release()
+        assertEquals(listOf("password"), replay.list().map { JSONObject(it.second).getString("reason") })
+        assertTrue(zips().isEmpty())
+    }
+
+    @Test fun turnedOff() {
+        val replay = store()
+        val running = replay.open()!!.apply { say("before") }
+        replay.on = false
+        running.say("after")
+        running.release()
+        assertNull(replay.open())
+        replay.on = true
+        assertTrue(files().isEmpty())
+        replay.finished("again")
+        assertEquals(1, zips().size)
     }
 }

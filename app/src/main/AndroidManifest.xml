@@ -47,6 +47,8 @@
         <receiver android:name=".InstallResult" android:exported="false"/>
         <receiver android:name=".skydive.RequestReceiver" android:exported="true"
             android:permission="android.permission.DUMP"/>
+        <provider android:name=".ReplayProvider" android:authorities="${applicationId}.replay" android:exported="true"
+            android:permission="android.permission.DUMP"/>
         <service android:name=".skydive.SkydiveWindows" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
             android:exported="true" android:label="@string/controls_name">
             <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>

@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties.*
 import android.util.Base64
+import inc.`fun`.joyride.skydive.Replay
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -72,14 +73,30 @@ internal fun modelReply(answer: String): String {
     return text.trim()
 }
 
+/** One request. [trace] gets the very array that went out and what came back, also when nothing did. */
+internal fun exchange(url: String, key: String, body: ByteArray?, timeoutMs: Int, trace: Replay.Trace?,
+                      http: (String, String, ByteArray?, Int) -> ByteArray): ByteArray {
+    val began = System.nanoTime()
+    val answer = http(url, key, body, timeoutMs)
+    if (trace != null && body != null)
+        trace.call(url, body, ByteBuffer.wrap(answer).getInt(), (System.nanoTime() - began) / 1_000_000, answer, 4)
+    return answer
+}
+
 /**
  * The OpenCodeX server and the model that decides. The address, the API key and the model are kept
- * encrypted, and requests go through the app's own tailnet node only.
+ * encrypted, and requests go through the app's own tailnet node only. [trace] keeps what goes to it for replay;
+ * whoever carries out or hears nothing for the owner passes null.
  */
-internal class ModelServer(context: Context) {
+internal class ModelServer(context: Context, private val trace: Replay.Trace?) {
     private val store = context.getSharedPreferences("server", Context.MODE_PRIVATE)
     private var snapshot = synchronized(store) { store.getString("settings", null) }
     private var saved = runCatching { snapshot?.let(::read) }.getOrNull() ?: JSONObject()
+
+    init {
+        trace?.server(saved.optString("model"), saved.optString("key"),
+            saved.optJSONObject("decision")?.optString("token").orEmpty())
+    }
 
     val origin: String get() = saved.optString("origin")
     val hasKey get() = saved.optString("key").isNotEmpty()
@@ -161,7 +178,9 @@ internal class ModelServer(context: Context) {
     }
 
     private fun request(url: String, key: String, body: JSONObject?, timeoutMs: Int): String {
-        val answer = ByteBuffer.wrap(TailnetNative.http(url, key, body?.toString()?.toByteArray(), timeoutMs))
+        val answer = ByteBuffer.wrap(exchange(url, key, body?.toString()?.toByteArray(), timeoutMs, trace) { to, with, bytes, within ->
+            TailnetNative.http(to, with, bytes, within)
+        })
         val status = answer.getInt()
         val text = String(answer.array(), 4, answer.array().size - 4)
         if (status == 200) return text

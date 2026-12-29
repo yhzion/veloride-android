@@ -271,6 +271,8 @@ class UpdateCheck : JobService() {
 
     override fun onStartJob(params: JobParameters): Boolean {
         scope.launch {
+            // The app's only job also puts away old recordings.
+            Recordings.clean(this@UpdateCheck).join()
             val found = try { Updates.fetch(this@UpdateCheck) } catch (_: IOException) { null }
             if (found != null) {
                 Updates.found(found)

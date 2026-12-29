@@ -290,7 +290,7 @@ class SetupTest {
                     val list = WindowInspector.getGlobalWindowViews().asSequence()
                         .flatMap { it.descendants() }.filterIsInstance<ListView>().single { it.isShown }
                     val labels = (0 until list.count).map { (list.getItemAtPosition(it) as MenuItem).title }
-                    assertEquals(listOf("Session limit", "Add Widget to Home", "Add to Quick Settings", "Replay setup",
+                    assertEquals(listOf("Session limit", "Recordings for replay", "Add Widget to Home", "Add to Quick Settings", "Replay setup",
                         "Model", "Tailscale"), labels)
                     val anchor = a.controls().single { it.contentDescription == "More options" }
                     val buttonPosition = IntArray(2).also(anchor::getLocationOnScreen)

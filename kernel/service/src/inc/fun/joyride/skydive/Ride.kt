@@ -9,6 +9,7 @@ import android.widget.Toast
 import inc.`fun`.joyride.MainActivity
 import inc.`fun`.joyride.ModelServer
 import inc.`fun`.joyride.R
+import inc.`fun`.joyride.Recordings
 import inc.`fun`.joyride.ServerFailure
 import inc.`fun`.joyride.SessionLimit
 import inc.`fun`.joyride.StartWidget
@@ -61,9 +62,13 @@ object Ride {
         val ax = SkydiveWindows.instance ?: return false
         if (!voice || connecting || screen == null || job?.isActive == true || request.isBlank()) return false
         val wish = Asked(request.trim()).also { asked = it }
-        job = scope.launch { carryOut(ax, wish) }
+        wish.trace = Recordings.of(ax).open()
+        job = begin(ax, wish)
         return true
     }
+
+    /** Carries out [wish] in a job that lets go of its trace when it is over. */
+    private fun begin(ax: SkydiveWindows, wish: Asked) = scope.launch { carryOut(ax, wish) }.releasing(wish.trace)
 
     /** The visible caller has obtained Android's full-display consent. */
     fun listen(consent: Intent): Boolean {
@@ -167,9 +172,10 @@ object Ride {
         // He may be correcting what is being done: nothing more is decided before that is known.
         val pending = listening
         pending.hold()
+        val trace = Recordings.of(ax).open()
         latest = scope.launch {
-            try { attend(ax, sound, mine, earlier, ended) } finally { pending.release() }
-        }
+            try { attend(ax, sound, mine, earlier, ended, trace) } finally { pending.release() }
+        }.releasing(trace)
     }
 
     private fun misunderstood(ax: SkydiveWindows, message: String?) {
@@ -183,11 +189,11 @@ object Ride {
         job = scope.launch { tell(ax, message ?: "말씀을 확인하지 못해 멈췄어요. 다시 말씀해 주세요.") }
     }
 
-    private suspend fun attend(ax: SkydiveWindows, sound: ShortArray, mine: Int, earlier: Job?, ended: Long) {
+    private suspend fun attend(ax: SkydiveWindows, sound: ShortArray, mine: Int, earlier: Job?, ended: Long, trace: Replay.Trace?) {
         var failure: String? = null
         val text = try {
             connected(ax)
-            withContext(Dispatchers.IO) { ModelServer(ax).hear(wav(sound)) }
+            withContext(Dispatchers.IO) { ModelServer(ax, trace).hear(wav(sound)) }
         } catch (e: ServerFailure) {
             failure = e.message
             ""
@@ -204,9 +210,11 @@ object Ride {
         val working = job?.isActive == true
         // Shortly after a request a sentence may still be about it.
         val about = asked?.takeIf { working || SystemClock.elapsedRealtime() - doneAt < FOLLOWS_MS }
+        // Sorted with the words of that request, so from here on each may hold the other's text.
+        about?.trace?.let { trace?.link(it) }
         val meaning = try {
             withContext(Dispatchers.IO) {
-                val server = ModelServer(ax)
+                val server = ModelServer(ax, trace)
                 if (working && text == about?.words) Heard.NONE else sort(text, about?.words, working) { server.ask(it, false) }
             }
         } catch (e: ServerFailure) {
@@ -217,6 +225,7 @@ object Ride {
         }
         val decision = if (meaning == Heard.STOP && (job?.isActive != true || about?.ended != false || asked !== about)) Heard.NONE else meaning
         Log.i(TAG, "taken for $decision after ${SystemClock.elapsedRealtime() - ended} ms")
+        trace?.taken(text, decision)
         Record(ax.noBackupFilesDir).add("heard", "words" to text, "length" to sound.size * 1000 / Utterances.RATE, "understood" to understood,
             "about" to about?.words, "working" to working, "taken" to decision.name, "ms" to SystemClock.elapsedRealtime() - ended)
         if (mine != number) return
@@ -232,7 +241,7 @@ object Ride {
         if (decision == Heard.MORE && about != null) {
             if (job?.isActive == true && !about.ended) {
                 val whole = try {
-                    withContext(Dispatchers.IO) { ModelServer(ax).let { server -> changed(text, about) { server.ask(it, false) } } }
+                    withContext(Dispatchers.IO) { ModelServer(ax, trace).let { server -> changed(text, about) { server.ask(it, false) } } }
                 } catch (e: ServerFailure) {
                     if (mine == number) misunderstood(ax, e.message)
                     return
@@ -251,7 +260,7 @@ object Ride {
                 }
             }
             val wish = try {
-                withContext(Dispatchers.IO) { ModelServer(ax).let { server -> followUp(text, about) { server.ask(it, false) } } }
+                withContext(Dispatchers.IO) { ModelServer(ax, trace).let { server -> followUp(text, about) { server.ask(it, false) } } }
             } catch (e: ServerFailure) {
                 if (mine == number) job = scope.launch { tell(ax, e.message) }
                 return
@@ -264,7 +273,8 @@ object Ride {
             // Only the last message about the finished request may still be on its way.
             job?.cancel()
             asked = wish
-            job = scope.launch { carryOut(ax, wish) }
+            wish.trace = trace?.also { it.hold() }
+            job = begin(ax, wish)
             return
         }
         if (job?.isActive == true) {
@@ -277,7 +287,8 @@ object Ride {
         asked = null
         if (decision == Heard.NEW) {
             val wish = Asked(text, rawSpeech = text).also { asked = it }
-            job = scope.launch { carryOut(ax, wish) }
+            wish.trace = trace?.also { it.hold() }
+            job = begin(ax, wish)
         }
     }
 
@@ -304,11 +315,14 @@ object Ride {
     }
 
     private suspend fun respond(ax: SkydiveWindows, wish: Asked, pending: Listening, feedback: ReplyNotice) {
+        val trace = wish.trace
         // What was done for it before he said something else.
         var before = emptyList<Pair<String, List<String>>>()
         while (true) {
             val began = SystemClock.elapsedRealtime()
             outcome = "working"
+            // What stays unless the request comes to its end.
+            trace?.outcome("stopped")
             val known = wish.revision
             var running: Agent? = null
             val record = Record(ax.noBackupFilesDir)
@@ -316,12 +330,13 @@ object Ride {
             val message = try {
                 connected(ax)
                 withContext(Dispatchers.IO) {
-                    val server = ModelServer(ax)
+                    val server = ModelServer(ax, trace)
                     // Durations and kinds of steps only: requests, screens and answers stay out of the log.
                     // A stopped request may still wait for the model or the phone: it must not go on inside the next one.
                     val decision = server.decisions
                     val agent = Agent({ order ->
                         synchronized(ax.hands) { ensureActive(); ax.hands.ask(order) }.also {
+                            trace?.action(order, it)
                             // Stopped just as the cursor was coming up: it goes again.
                             if (!active) ax.hands.stop()
                         }
@@ -363,6 +378,7 @@ object Ride {
             if (finished.restate && asked === wish) asked = null
             doneAt = SystemClock.elapsedRealtime()
             outcome = if (said == null) "done" else "said: $said"
+            trace?.outcome(outcome)
             tell(ax, said)
             Log.i(TAG, "finished ${if (said == null) "silently" else "with a message"} in ${SystemClock.elapsedRealtime() - began} ms")
             return

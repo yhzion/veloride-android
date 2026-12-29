@@ -1,5 +1,6 @@
 package inc.`fun`.joyride.skydive
 
+import kotlinx.coroutines.Job
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -46,13 +47,18 @@ internal class Replay(
     /** Called before each change of a file, where a failing disk shows. */
     private val changing: (File) -> Unit = {},
 ) {
+    /** Turning it off also drops what is running: none of that is written. */
     @Volatile var on = false
+        set(value) {
+            field = value
+            if (!value) epoch.incrementAndGet()
+        }
     @Volatile var failure: String? = null
         private set
     /** Traces and groups are touched on this thread only; files only while holding the store's lock. */
     private val worker by lazy(background)
     private val lastGroup = AtomicLong()
-    @Volatile private var epoch = 0
+    private val epoch = AtomicInteger()
 
     /** Linked requests: what spoils one spoils all of them. */
     private class Group(val id: Long) {
@@ -64,7 +70,7 @@ internal class Replay(
         fun root(): Group = parent?.root() ?: this
     }
 
-    fun open(): Trace? = if (on) Trace(lastGroup.updateAndGet { maxOf(clock(), it + 1) }, epoch) else null
+    fun open(): Trace? = if (on) Trace(lastGroup.updateAndGet { maxOf(clock(), it + 1) }, epoch.get()) else null
 
     /** Every finished recording, oldest first: its name and its JSON. */
     @Synchronized fun list(): List<Pair<String, String>> = recordings().map { it.first to it.second.toString() }
@@ -77,7 +83,7 @@ internal class Replay(
 
     /** Also drops every running trace: none of them writes anything afterwards. */
     @Synchronized fun deleteAll() {
-        epoch++
+        epoch.incrementAndGet()
         failure = null
         words.clear()
         // A description goes before its ZIP, which start-up then removes if this is cut short.
@@ -193,6 +199,7 @@ internal class Replay(
         private var held = 0L
         private var full = false
         private var actions = 0
+        private var acted = false
         private var look = 0
         private val close: (done: () -> Unit) -> Unit
 
@@ -237,6 +244,7 @@ internal class Replay(
             val op = order.optString("op")
             val seen = result.optInt("look")
             post {
+                acted = true
                 if (op == "act" || op == "launch") actions++
                 if (seen > 0) look = seen
                 record(line)
@@ -326,12 +334,14 @@ internal class Replay(
         private fun finish(): Unit = synchronized(this@Replay) {
             val group = group.root()
             group.open -= this
-            if (born == epoch) attempt { write(group) }
+            if (born == epoch.get()) attempt { write(group) }
             // The next request keeps this trace to link with, which needs none of the content.
             forget()
         }
 
         private fun write(group: Group) {
+            // Nothing was sent or done. What spoiled the group has revoked its recordings by itself.
+            if (calls.length() == 0 && !acted) return
             val name = "${group.id}-${++group.count}"
             val about = JSONObject().put("version", version).put("model", model).put("at", at).put("end", clock())
                 .put("outcome", outcome).put("calls", calls)
@@ -372,6 +382,9 @@ internal class Replay(
         }
     }
 }
+
+/** A job that opened or holds [trace] lets go of it when it is over, also one cancelled before it began. */
+internal fun Job.releasing(trace: Replay.Trace?): Job = apply { if (trace != null) invokeOnCompletion { trace.release() } }
 
 private fun sha256(bytes: ByteArray, start: Int, end: Int): String {
     val digest = MessageDigest.getInstance("SHA-256")
