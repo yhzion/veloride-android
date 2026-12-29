@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0
+
+- If Joy mishears a button name, he can match it by sound when only one supported button on the current screen fits.
+- Joy shows “Checking…” when a reply takes longer to verify.
+- When opening a page, Joy can drop stray double quotes around a web address or keep them if you ask.
+- Joy can spot when one press has already changed a setting and avoid an extra tap. If you change the count, he can tell “three in total” from “three more” and ask if he’s unsure.
+- When you ask Joy to hide the keyboard, he checks that it’s still open before pressing Back.
+- “Clef 2 decisions” in the ••• menu is off by default. Clef can suggest checking whether one press was enough. It can’t press buttons. If you turn it on, Veloride may send your full request text, button label and press count to CoralBricks through a separate server. No audio or pictures go to Clef.
+
 ## 0.4.2
 
 - When you correct a request in progress, as with "아니, 8시", Joy uses the new time and keeps the rest. He checks what he has already done and what still needs undoing. If only you can delete something, he can tell you what remains.

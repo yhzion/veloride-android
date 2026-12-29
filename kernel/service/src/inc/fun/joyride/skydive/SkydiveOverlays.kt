@@ -8,6 +8,7 @@ import android.view.*
 import android.view.WindowManager.LayoutParams.*
 import android.widget.*
 import org.json.JSONObject
+import inc.`fun`.joyride.R
 import kotlin.math.roundToInt
 
 /** The cursor, ink and messages never intercept user touches. */
@@ -25,7 +26,52 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     private val banner = SkydiveAnnouncement(ax, announcementMs)
     private val ink = SkydiveInk(ax)
     private val pointer = SkydivePointer(ax)
-    private val layer = FrameLayout(ax).apply {
+    private var checking = false
+    private var covered: SharedScreen? = null
+    private var notice: CaptureFence.Notice? = null
+    private var clearing = false
+
+    private fun releaseNotice() {
+        val screen = covered
+        val ticket = notice
+        covered = null
+        notice = null
+        clearing = false
+        screen?.noticeCleared(ticket)
+    }
+
+    private val layer = object : FrameLayout(ax) {
+        override fun dispatchDraw(canvas: Canvas) {
+            val sharing = Ride.screen
+            if (sharing !== covered && covered != null) releaseNotice()
+            val showing = checking && banner.visibility == View.VISIBLE
+            // A request dismissed before its first draw never fences a frame.
+            if (showing && sharing != null && (notice == null || clearing)) {
+                covered = sharing
+                notice = sharing.coveredByNotice()
+                clearing = false
+            }
+            super.dispatchDraw(canvas)
+            val ticket = notice ?: return
+            if (showing || clearing) return
+            clearing = true
+            // Finish drawing without the notice before switching the projection to a fresh queue.
+            // A later notice owns a different ticket, even if the first commit arrives late.
+            val release = Runnable { if (notice === ticket) releaseNotice() }
+            if (isHardwareAccelerated) {
+                viewTreeObserver.registerFrameCommitCallback { postOnAnimation(release) }
+                // The renderer may already have collected the callbacks for this draw.
+                postInvalidateOnAnimation()
+            } else {
+                postOnAnimation(release)
+            }
+        }
+
+        override fun onDetachedFromWindow() {
+            super.onDetachedFromWindow()
+            releaseNotice()
+        }
+    }.apply {
         clipChildren = false
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         addView(ink, MATCH_PARENT, MATCH_PARENT)
@@ -65,13 +111,33 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         return said
     }
 
-    fun announce(value: String) = banner.show(value).also { if (it) pointer.dismissGreeting() }
+    fun announce(value: String): Boolean {
+        checking(false)
+        return banner.show(value).also { if (it) pointer.dismissGreeting() }
+    }
+
+    fun checking(show: Boolean) {
+        if (show) {
+            if (banner.visibility != View.VISIBLE) {
+                checking = banner.show(ax.getString(R.string.checking_reply), persistent = true)
+                if (checking) layer.invalidate()
+            }
+        } else if (checking) {
+            dismissBanner()
+        }
+    }
+
+    private fun dismissBanner() {
+        checking = false
+        banner.dismiss()
+        if (notice != null) layer.invalidate()
+    }
 
     fun draw(params: JSONObject, width: Int, height: Int): Boolean {
         if (!layer.isAttachedToWindow) return false
         if (params.optBoolean("clear")) {
             ink.clear()
-            banner.dismiss()
+            dismissBanner()
             return true
         }
         return ink.add(params, width, height).also { if (it) pointer.dismissGreeting() }
@@ -86,7 +152,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     fun targetChanged(available: Boolean) {
         ink.clear()
         pointer.targetChanged(available)
-        banner.dismiss()
+        dismissBanner()
     }
 
     /** The cursor goes and [message] stands where a message was for five seconds. False when the screen is locked or dark. */
@@ -121,6 +187,10 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
 
     override fun close() {
         targetChanged(false)
-        if (layer.parent != null) wm.removeViewImmediate(layer)
+        try {
+            if (layer.parent != null) wm.removeViewImmediate(layer)
+        } finally {
+            releaseNotice()
+        }
     }
 }

@@ -1,9 +1,86 @@
 package inc.`fun`.joyride.skydive
 
+import android.text.InputType
+import android.view.accessibility.AccessibilityWindowInfo
 import org.junit.Assert.*
 import org.junit.Test
 
 class HandsTest {
+    private fun window(
+        id: Int = 7,
+        type: Int = AccessibilityWindowInfo.TYPE_APPLICATION,
+        layer: Int = 1,
+        active: Boolean = id == 7,
+        focused: Boolean = active,
+        visible: Boolean = true,
+    ) = Hands.WindowMark(id, type, layer, active, focused, visible, null)
+
+    private val app = window()
+    private val ime = window(8, AccessibilityWindowInfo.TYPE_INPUT_METHOD, 2)
+    private fun snapshot(vararg windows: Hands.WindowMark, version: Int = 1) =
+        Hands.WindowSnapshot(version, 7, windows.toList())
+
+    @Test fun aNonfocusedInputMethodCountsOnlyOnACompleteStableScreen() {
+        val shown = snapshot(ime, app)
+        val hidden = snapshot(app)
+        assertEquals(KeyboardState.SHOWN, shown.keyboard(false, snapshot(ime, app), 1))
+        assertEquals(KeyboardState.HIDDEN, hidden.keyboard(false, snapshot(app), 1))
+        assertEquals(KeyboardState.UNKNOWN, shown.keyboard(true, shown, 1))
+        assertEquals(KeyboardState.UNKNOWN, hidden.keyboard(true, hidden, 1))
+        for (invalid in listOf(
+            snapshot(), snapshot(ime), snapshot(app, app), snapshot(window(active = false)),
+            snapshot(window(visible = false)), snapshot(window(-1), app), snapshot(window(8, 0), app),
+            snapshot(window(layer = -1)), snapshot(window(8, active = true), app),
+            snapshot(window(8, focused = true), app),
+            snapshot(window(8, AccessibilityWindowInfo.TYPE_INPUT_METHOD, visible = false), app),
+        )) assertEquals(KeyboardState.UNKNOWN, invalid.keyboard(false, invalid, 1))
+    }
+
+    @Test fun aChangeAcrossThePictureCannotBeMistakenForAShownOrHiddenKeyboard() {
+        val shown = snapshot(ime, app)
+        val hidden = snapshot(app)
+        assertEquals(KeyboardState.UNKNOWN, hidden.keyboard(false, shown, 1))
+        for (after in listOf(
+            hidden, snapshot(), snapshot(ime), snapshot(ime, window(focused = false)),
+            snapshot(window(9, AccessibilityWindowInfo.TYPE_INPUT_METHOD, 2), app),
+            snapshot(window(8, AccessibilityWindowInfo.TYPE_INPUT_METHOD, 3), app),
+            snapshot(ime, app, version = 2),
+        )) assertEquals(KeyboardState.UNKNOWN, shown.keyboard(false, after, 1))
+        // The IME disappeared and returned between queries, leaving identical window entries.
+        assertEquals(KeyboardState.UNKNOWN, shown.keyboard(false, shown, 3))
+    }
+
+    @Test fun dismissBackRequiresTheSameFocusedAppAndAStillVisibleKeyboard() {
+        val shown = snapshot(ime, app)
+        assertTrue(shown.canDismiss(KeyboardState.SHOWN, false, snapshot(ime, app), 1))
+        assertFalse(shown.canDismiss(KeyboardState.SHOWN, true, snapshot(ime, app), 1))
+        for (prior in listOf(KeyboardState.HIDDEN, KeyboardState.UNKNOWN))
+            assertFalse(shown.canDismiss(prior, false, shown, 1))
+        for (live in listOf(snapshot(), snapshot(app), snapshot(ime), snapshot(ime, window(focused = false))))
+            assertFalse(shown.canDismiss(KeyboardState.SHOWN, false, live, 1))
+        // The keyboard can have gone before both live queries, even though the original look showed it.
+        val hidden = snapshot(app)
+        assertFalse(hidden.canDismiss(KeyboardState.SHOWN, false, hidden, 1))
+        val unfocused = snapshot(ime, window(focused = false))
+        assertFalse(unfocused.canDismiss(KeyboardState.SHOWN, false, unfocused, 1))
+        assertFalse(shown.canDismiss(KeyboardState.SHOWN, false, shown, 2))
+    }
+
+    @Test fun onlyAnEditableNonprivateTextUriGetsUriMetadata() {
+        val uri = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        assertTrue(Hands.uriInput(true, false, uri))
+        assertTrue(Hands.uriInput(true, false, uri or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS))
+        assertFalse(Hands.uriInput(false, false, uri))
+        assertFalse(Hands.uriInput(true, true, uri))
+        for (type in listOf(
+            InputType.TYPE_NULL, InputType.TYPE_CLASS_TEXT, InputType.TYPE_TEXT_VARIATION_URI,
+            InputType.TYPE_CLASS_NUMBER or InputType.TYPE_TEXT_VARIATION_URI,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+        )) assertFalse(Hands.uriInput(true, false, type))
+    }
+
     private val width = 100
     private fun screen(paint: (Int, Int) -> Int) = ByteArray(width * 200) { paint(it % width, it / width).toByte() }
 

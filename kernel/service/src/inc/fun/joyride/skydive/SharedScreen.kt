@@ -23,6 +23,29 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
+/** The main thread changes sources and notices. The frame worker also checks source identity. */
+internal class CaptureFence {
+    class Source
+    class Notice
+
+    @Volatile var source: Source? = null
+        private set
+    @Volatile private var notice: Notice? = null
+
+    fun newSource() = Source().also { source = it }
+    fun drawn() = Notice().also { notice = it }
+
+    fun cleared(ticket: Notice?): Boolean {
+        if (ticket == null || ticket !== notice) return false
+        // Invalidate the whole queue before allowing pictures again, including callbacks still in flight.
+        source = null
+        notice = null
+        return true
+    }
+
+    fun accepts(from: Source?) = notice == null && from != null && from === source
+}
+
 internal class SharedScreen private constructor(
     private val projection: MediaProjection,
     private val context: Context,
@@ -31,17 +54,27 @@ internal class SharedScreen private constructor(
     private val main = Handler(Looper.getMainLooper())
     private val worker = HandlerThread("Shared display").apply { start() }
     private val frames = Handler(worker.looper)
-    @Volatile private var generation = 0
+    private val fence = CaptureFence()
     @Volatile private var closed = false
     private var display: VirtualDisplay? = null
     private var reader: ImageReader? = null
     private var latest: Image? = null
-    private var imageGeneration = 0
+    private var imageSource: CaptureFence.Source? = null
     /** Android may still ask a surface for its size while the next one takes its place. Closed by then, it says 0, and no picture comes until the screen is turned again. */
     private val replaced = mutableListOf<ImageReader>()
     private var arrivedAt = 0L
     private var width = 0
     private var height = 0
+
+    fun coveredByNotice() = fence.drawn()
+
+    fun noticeCleared(ticket: CaptureFence.Notice?) {
+        // Image timestamps have a producer-specific time base. Start a fresh queue on the same display.
+        if (!fence.cleared(ticket) || closed) return
+        // Detach can run inside removeViewImmediate. Let that removal finish before attaching a surface.
+        main.post { if (fence.source == null) changeSize(width, height) }
+    }
+
     private val callback = object : MediaProjection.Callback() {
         override fun onStop() {
             if (closed) return
@@ -71,10 +104,11 @@ internal class SharedScreen private constructor(
     }
 
     private fun resize(w: Int, h: Int) {
-        if (w == width && h == height) return
+        val sameSize = w == width && h == height
+        if (sameSize && fence.source != null) return
         width = w
         height = h
-        val epoch = ++generation
+        val source = fence.newSource()
         val next = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 4)
         val old = reader
         reader = next
@@ -84,12 +118,12 @@ internal class SharedScreen private constructor(
             if (old != null) replaced += old
         }
         next.setOnImageAvailableListener({ input ->
-            if (!closed && generation == epoch) {
+            if (!closed && fence.source === source) {
                 input.acquireLatestImage()?.let {
                     latest?.close()
                     latest = it
                     arrivedAt = SystemClock.elapsedRealtime()
-                    imageGeneration = epoch
+                    imageSource = source
                     closeReplaced()
                 }
             }
@@ -102,7 +136,7 @@ internal class SharedScreen private constructor(
         } else {
             // In this order: at the new size Android asks the surface for its own, to scale by it.
             live.surface = next.surface
-            live.resize(w, h, density)
+            if (!sameSize) live.resize(w, h, density)
         }
     }
 
@@ -118,11 +152,13 @@ internal class SharedScreen private constructor(
         while (!closed) {
             val left = deadline - SystemClock.elapsedRealtime()
             if (left <= 0) return null
+            val source = fence.source
             val result = CompletableFuture<Bitmap?>()
             if (!frames.post {
                 if (result.isCancelled) return@post
                 val image = latest?.takeIf {
-                    !closed && imageGeneration == generation && it.width == width && it.height == height && arrivedAt >= notBefore
+                    !closed && imageSource === source && fence.accepts(source) &&
+                        it.width == width && it.height == height && arrivedAt >= notBefore
                 }
                 try {
                     val bitmap = image?.let {
@@ -155,9 +191,9 @@ internal class SharedScreen private constructor(
                 return null
             }
             if (bitmap != null) {
-                if (!closed) return bitmap
+                if (!closed && fence.accepts(source)) return bitmap
                 bitmap.recycle()
-                return null
+                continue
             }
             SystemClock.sleep(25)
         }
