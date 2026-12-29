@@ -746,6 +746,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         val rejectedScreens = mutableSetOf<String>()
         val rejectedReplies = mutableSetOf<Pair<String, String>>()
         val presses = mutableMapOf<Pair<String, String>, PressCount>()
+        val stages = mutableMapOf<String, MutableSet<String>>()
         var lastPress: PressCount? = null
         var consecutive = 0
         fun scope(count: PressCount, turn: Asked.Revision): PressScope {
@@ -1060,6 +1061,15 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                     tried.merge(press, -1, Int::plus)
                 } else if (scrolling || gesture || change != REPAINTED && change != NEARBY) tried.merge(onScreen, 1, Int::plus)
                 val scene = if (!dead && did.any { it.button != null }) pressScene(view) else null
+                // A newly reached stage repays just this attempt. A retry, return trip or ticking clock does not.
+                if (separate != null && !gesture && scene != null && !after.has("refused") && after.getString("package") == pkg) {
+                    pressScene(after)?.let { reached ->
+                        val seen = stages.getOrPut(press) { mutableSetOf() }
+                        separate.scene?.let { seen.add(Hands.untimed(it)) }
+                        seen.add(Hands.untimed(scene))
+                        if (seen.add(Hands.untimed(reached))) tried.merge(press, -1, Int::plus)
+                    }
+                }
                 for (step in did) {
                     val name = step.button
                     if (name == null) {

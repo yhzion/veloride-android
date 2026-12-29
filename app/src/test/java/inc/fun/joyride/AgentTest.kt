@@ -1206,6 +1206,67 @@ class AgentTest {
         assertEquals(listOf(1, 2, 1, 1), delivered)
     }
 
+    @Test fun separateGuidePagesCanProgressPastTheRepeatLimit() {
+        var page = 1
+        var chosen = false
+        val choices = mutableListOf<Int>()
+        fun screen() = if (page == 13) view("item|설정 완료|") else
+            view("button|다음|", "button|옵션 $page|${if (chosen) "selected" else ""}", "item|설정 $page 단계|")
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                val steps = order.list("steps")
+                for (step in steps) {
+                    if (step.getInt("id") == 2) {
+                        assertFalse(chosen)
+                        choices += page
+                        chosen = true
+                    } else {
+                        assertTrue(chosen)
+                        page++
+                        chosen = false
+                    }
+                }
+                screen().put("did", steps.size)
+            }
+            else -> screen()
+        } }, { m, _ ->
+            val data = m.getJSONObject(m.length() - 1).optString("content")
+            when {
+                m.routing() -> "TASK"
+                m.verifying() -> if ("설정 완료" in m.screenPrompt()) "VERIFIED" else "MORE"
+                "Before the earlier press:" in data -> "DISTINCT"
+                "Pressed:" in data -> "MORE"
+                page == 13 -> "done"
+                chosen -> "tap \"다음\""
+                else -> "tap \"옵션 $page\" \"다음\""
+            }
+        })
+        assertNull(agent.run("각 단계의 옵션을 선택하고 설정 마법사를 끝까지 진행해 줘"))
+        assertEquals((1..12).toList(), choices)
+        assertEquals(13, page)
+    }
+
+    @Test fun returningToAnEarlierPageWithATickingClockDoesNotBuyMorePresses() {
+        var taps = 0
+        fun screen() = view("button|다음|", "item|안내 ${1 + taps % 2}쪽|", "item|00:${10 + taps}|")
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                assertEquals(1, order.list("steps").single().getInt("id"))
+                taps++
+                screen().put("did", 1)
+            }
+            else -> screen()
+        } }, { m, _ -> when {
+            m.routing() -> "TASK"
+            "Before the earlier press:" in m.getJSONObject(m.length() - 1).optString("content") -> "DISTINCT"
+            else -> "tap \"다음\""
+        } })
+        assertNotNull(agent.run("사용 안내를 끝까지 넘겨 줘"))
+        assertEquals("Continued around the same two pages", 10, taps)
+    }
+
     @Test fun aLongAdjustmentCanFinishInABatchAfterOnePress() {
         var level = 0
         fun screen() = view("button|크게|", "item|음량 $level|")
