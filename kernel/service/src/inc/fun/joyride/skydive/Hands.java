@@ -66,12 +66,16 @@ final class Hands implements AutoCloseable {
     /** How much smaller the picture is that tells whether something still stands where it was seen. */
     private static final int COARSE = 4;
     /** What these words name cannot be taken back or reaches other people: left to the user's own finger. */
+    private static final String OWNER_VERBS = "delete|remove|erase|reset|discard|send|call|pay|buy|purchase|order|transfer|uninstall|share|post|publish|upload|agree|accept|allow|subscribe|submit|donate";
+    private static final String BETWEEN = "[\\s\\p{Z}·•\\p{Cf}]*";
+    private static final String LETTER_VERBS = java.util.Arrays.stream(OWNER_VERBS.split("[|]"))
+            .map(word -> String.join(BETWEEN, word.split(""))).collect(Collectors.joining("|"));
     private static final Pattern OWN_HAND = Pattern.compile(
             "삭제|제거|초기화|재설정|비우기|버리기|저장 ?안 ?함|저장하지 않|보내|발송|전송|전화 ?걸기|통화|결제|구매|주문|송금|이체|신청|로그아웃|탈퇴|공유|게시|업로드|동의|수락|허용"
                     + "|지불|예약 ?(?:하기|해|완료|신청)|(?:바로|지금|즉시|다시) ?(?:사기|납부|지급|입금|출금)|^사기$|(?:밀어서|슬라이드하여|끌어서) ?(?:확인|완료|승인|확정)"
                     + "|\\b(?:pay ?now|book now|reserve now|(?:slide|swipe|drag) to (?:confirm|approve|accept))\\b"
                     + "|(?:댓글|답글|답장|문의|후기|리뷰) ?(?:등록|남기기|작성 ?완료|올리기)|제출|작성 ?완료|예약 ?확정|(?:구독|입찰|응찰|후원|기부|호출|충전|결제|예매|발권|송금|납부|환불) ?하기|무료 ?체험 ?시작|택시 ?(?:호출|부르기)"
-                    + "|\\b(delete|remove|erase|reset|discard|don.t save|send|call|pay|buy|purchase|order|transfer|uninstall|log ?out|sign ?out|share|post|publish|upload|agree|accept|allow|subscribe|submit|place bid|check ?out|donate)\\b",
+                    + "|\\b(?:" + LETTER_VERBS + "|don.t save|log ?out|sign ?out|place bid|check ?out)\\b",
             Pattern.CASE_INSENSITIVE);
     /** The same words where they need not name what a press does: a way to order that lists are filtered by, what is over, what a card tells. */
     private static final Pattern NO_ACT = Pattern.compile(
@@ -131,6 +135,7 @@ final class Hands implements AutoCloseable {
     private long frameAfterAction;
     /** Only armed at input dispatch, never while planning, validating a target or waiting. */
     private volatile StepToast toast;
+    private volatile ScrollTrace scrollTrace;
     private int serial;
     private Look seen;
     /** The picture that the next one is compared with, very small, and how much of it had changed by itself before a press, in thousandths. */
@@ -225,6 +230,7 @@ final class Hands implements AutoCloseable {
         final Rect box;
         final Region exposed;
         final Set<String> rows = new LinkedHashSet<>();
+        final Set<String> nestedRows = new LinkedHashSet<>();
         final boolean up, down, left, right;
         private boolean vertical, horizontal;
 
@@ -335,9 +341,38 @@ final class Hands implements AutoCloseable {
         }
     }
 
+    /** A drag attempted on a directionless child can instead move its parent. Credit only a source on that route. */
+    private static final class ScrollTrace {
+        final Pane target;
+        final boolean upright;
+        final long start = SystemClock.uptimeMillis();
+        volatile Pane moved;
+
+        ScrollTrace(Pane target, boolean upright) {
+            this.target = target;
+            this.upright = upright;
+        }
+
+        void notice(AccessibilityEvent event) {
+            if (event.getEventTime() < start || event.getWindowId() != target.node.getWindowId()) return;
+            if ((upright ? event.getScrollDeltaY() : event.getScrollDeltaX()) == 0 &&
+                    (upright ? event.getScrollDeltaX() : event.getScrollDeltaY()) != 0) return;
+            AccessibilityNodeInfo source = event.getSource();
+            if (source == null) return;
+            for (Pane p = target; p != null; p = p.parent) {
+                if (p.along(upright) && p.node.equals(source)) {
+                    moved = p;
+                    return;
+                }
+            }
+        }
+    }
+
     private void dispatched() { toast = new StepToast(seen.app, SystemClock.uptimeMillis()); }
 
     void happened(AccessibilityEvent event) {
+        ScrollTrace trace = scrollTrace;
+        if (trace != null && event.getEventType() == AccessibilityEvent.TYPE_VIEW_SCROLLED) trace.notice(event);
         if (event.getEventType() == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
             StepToast step = toast;
             if (step != null) step.notice(event.getPackageName(), event.getClassName(), event.getParcelableData() != null,
@@ -425,7 +460,14 @@ final class Hands implements AutoCloseable {
                         if (out.getInt("did") > 0 && own()) out.put("self", true);
                         else try {
                             look(out);
+                            ScrollTrace trace = scrollTrace;
+                            Pane moved = trace == null ? null : trace.moved;
+                            if (scrolled != null && moved != null) scrolled = moved;
                             if (scrolled != null) for (Pane next : seen.panes) if (next.node.equals(scrolled.node)) {
+                                if (moved != null) {
+                                    scrolled.rows.addAll(scrolled.nestedRows);
+                                    next.rows.addAll(next.nestedRows);
+                                }
                                 out.put("scroll", new JSONObject().put("list", next.node.getWindowId() + ":" + next.node.hashCode())
                                         .put("before", new JSONArray(scrolled.rows)).put("after", new JSONArray(next.rows)));
                                 break;
@@ -466,6 +508,7 @@ final class Hands implements AutoCloseable {
             throw new IllegalStateException(e);
         } finally {
             toast = null;
+            scrollTrace = null;
         }
     }
 
@@ -919,7 +962,10 @@ final class Hands implements AutoCloseable {
         if (!words.isEmpty()) {
             if (pane != null && n != pane.node && !box.isEmpty() && !pane.exposed.quickReject(box)
                     && (pane.exposed.isRect() || new Region(box).op(pane.exposed, Region.Op.INTERSECT))
-                    && (n.getText() != null || n.getContentDescription() != null)) pane.rows.add(words);
+                    && (n.getText() != null || n.getContentDescription() != null)) {
+                pane.rows.add(words);
+                for (Pane p = pane.parent; p != null; p = p.parent) p.nestedRows.add(words);
+            }
             if (here != null) here.words.add(words);
             else if (!covered) {
                 look.texts.add(words);
@@ -2106,20 +2152,17 @@ final class Hands implements AutoCloseable {
             end = !target.can(upright, onward);
             if (!end) list = room(now, target, upright);
         } else {
-            // In the first eligible window, prefer a known axis. A pager's header is not a vertical list.
+            // Compare siblings by size. An unknown pager with a known list inside must not claim the header.
             boolean covered = false;
             boolean uncertain = false;
             for (Pane p : now.panes) {
                 if (target != null && p.node.getWindowId() != target.node.getWindowId()) break;
                 if (!p.along(upright) || p.size() == 0 || p.exposed.isEmpty()) continue;
-                if (target != null && (target.known() && !p.known() || target.known() == p.known() && p.size() <= target.size())) continue;
+                if (target != null && p.size() <= target.size()) continue;
+                if (!p.known() && now.panes.stream().anyMatch(child -> child.inside(p) && child.known()
+                        && child.along(upright) && !child.exposed.isEmpty())) continue;
                 if (!p.can(upright, onward)) {
                     if (p.known()) end = true; else uncertain = true;
-                    continue;
-                }
-                if (!p.known() && now.panes.stream().anyMatch(child -> child.inside(p) && child.known()
-                        && child.along(upright) && !child.exposed.isEmpty())) {
-                    uncertain = true;
                     continue;
                 }
                 Rect part = room(now, p, upright);
@@ -2141,11 +2184,15 @@ final class Hands implements AutoCloseable {
         } else {
             if (list == null && end) throw new Refused("this is the end of the list; what is sought is further " + (upright ? onward ? "up" : "down" : onward ? "left" : "right") + " or elsewhere");
             if (list == null || list.isEmpty()) throw new Refused("something lies on top of the list");
+            if (target != null) scrollTrace = new ScrollTrace(target, upright);
             slide(list, upright, onward);
         }
-        if (target != null) for (Pane p : on.panes) if (p.node.equals(target.node)) {
-            target.rows.addAll(p.rows);
-            break;
+        for (Pane current = target; current != null; current = current.parent) {
+            for (Pane p : on.panes) if (p.node.equals(current.node)) {
+                current.rows.addAll(p.rows);
+                current.nestedRows.addAll(p.nestedRows);
+                break;
+            }
         }
         return target;
     }

@@ -95,7 +95,7 @@ internal fun requestedLabel(request: String, name: String, installed: List<Strin
             val long = spelling(stem + suffix.value)
             val exact = installed.filter { spelling(it).let { label -> label == short || label == long } }
             if (exact.isNotEmpty()) return exact.singleOrNull()
-            return launchLabel(stem, installed, ask)
+            return pronounced(listOf(stem, stem + suffix.value), installed, ask)
         }
     }
     return launchLabel(name, installed, ask)
@@ -107,14 +107,27 @@ internal fun launchLabel(name: String, installed: List<String>, ask: (JSONArray)
     if (wanted.isEmpty()) return null
     val exact = installed.filter { spelling(it) == wanted }
     if (exact.isNotEmpty()) return exact.singleOrNull()
+    return pronounced(listOf(name), installed, ask)
+}
 
-    val script = scriptOf(name) ?: return null
+private fun pronounced(names: List<String>, installed: List<String>, ask: (JSONArray) -> String): String? {
+    val script = scriptOf(names.first()) ?: return null
     val other = installed.filter { label ->
         label.none(Char::isISOControl) && label.any { it.isLetter() && UnicodeScript.of(it.code) != script }
     }.sorted()
     if (other.isEmpty()) return null
-    val candidates = answer(CANDIDATES, emptyList(), "Installed: ${JSONArray(other)}\nName: $name", ask).lines()
-    if (candidates.size > 8 || candidates.any { it !in other } || candidates.distinct().size != candidates.size) return null
+    val choices = linkedSetOf<String>()
+    val catalog = JSONArray(other)
+    for (name in names) {
+        val proposed = answer(CANDIDATES, emptyList(), "Installed: $catalog\nName: $name", ask)
+        if (proposed == "?") continue
+        val labels = proposed.lines()
+        if (labels.size > 8 || labels.any { it !in other } || labels.distinct().size != labels.size) return null
+        choices.addAll(labels)
+    }
+    if (choices.isEmpty() || choices.size > 8) return null
+    val candidates = choices.toList()
+    val wanted = names.map(::spelling)
     val readings = pronunciations(candidates, script, ask)
     if (readings.size != candidates.size) return null
     val remaining = candidates.toMutableSet()
@@ -123,7 +136,7 @@ internal fun launchLabel(name: String, installed: List<String>, ask: (JSONArray)
         val label = line.substringBefore(" = ")
         val reading = line.substringAfter(" = ", "")
         if (!remaining.remove(label) || reading.isBlank()) return null
-        if (spelling(reading) == wanted) {
+        if (spelling(reading) in wanted) {
             if (match != null) return null
             match = label
         }
@@ -133,6 +146,14 @@ internal fun launchLabel(name: String, installed: List<String>, ask: (JSONArray)
     // Transliteration is not reversible: a brand's original spelling may not come back from its pronunciation.
     val only = candidates.singleOrNull() ?: return null
     val reverse = scriptOf(only)?.takeIf { it != script } ?: return null
-    val line = pronunciations(listOf(name), reverse, ask).singleOrNull() ?: return null
-    return only.takeIf { line.startsWith("$name = ") && spelling(line.substringAfter(" = ")) == spelling(it) }
+    val reverseReadings = pronunciations(names, reverse, ask)
+    if (reverseReadings.size != names.size) return null
+    val left = names.toMutableSet()
+    var fits = false
+    for (line in reverseReadings) {
+        val reading = line.substringAfter(" = ", "")
+        if (!left.remove(line.substringBefore(" = ")) || reading.isBlank()) return null
+        if (spelling(reading) == spelling(only)) fits = true
+    }
+    return only.takeIf { fits }
 }

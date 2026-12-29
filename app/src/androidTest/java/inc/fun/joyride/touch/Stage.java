@@ -69,7 +69,8 @@ public final class Stage extends Activity {
             case "late" -> late(all);
             case "chips", "few" -> chips(all);
             case "fields" -> fields(all);
-            case "rows", "nested", "floating", "pager", "feed", "cards", "pages", "banners", "gridSheet", "pageList", "nestedGrid", "gridFeed" -> all.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            case "rows", "nested", "floating", "pager", "feed", "cards", "pages", "banners", "gridSheet", "pageList", "nestedGrid", "gridFeed",
+                    "firstBanners", "middleBanners", "wideGrid", "endPage" -> all.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
                 @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
                     if (r <= l || b <= t || (r - l > b - t) != getIntent().getBooleanExtra("side", false)) return;
                     all.removeOnLayoutChangeListener(this);
@@ -665,22 +666,33 @@ public final class Stage extends Activity {
             pair.addView(column("Row", 200, height / 16), new LinearLayout.LayoutParams(0, height, 2));
             pair.addView(column("Other", 40, height / 10), new LinearLayout.LayoutParams(0, height, 3));
             all.addView(pair, middle);
+        } else if (scene.equals("wideGrid")) {
+            LinearLayout pair = new LinearLayout(this);
+            Watched grid = column("Grid", 50, height / 12);
+            directions(grid, false);
+            pair.addView(column("Menu", 50, height / 12), new LinearLayout.LayoutParams(0, height, 1));
+            pair.addView(grid, new LinearLayout.LayoutParams(0, height, 3));
+            all.addView(pair, middle);
         } else if (scene.equals("gridSheet")) {
             all.addView(column("Back", 50, height / 10), middle);
             Watched grid = column("Grid", 50, height / 12);
             directions(grid, false);
             grid.setElevation(12);
             all.addView(grid, new FrameLayout.LayoutParams(wide, height / 2, Gravity.CENTER));
-        } else if (scene.equals("pager") || scene.equals("pages") || scene.equals("pageList")) {
+        } else if (scene.equals("pager") || scene.equals("pages") || scene.equals("pageList") || scene.equals("endPage")) {
             HorizontalScrollView pager = across();
             LinearLayout pages = new LinearLayout(this);
             pages.setOrientation(LinearLayout.HORIZONTAL);
-            if (scene.equals("pageList")) {
+            if (scene.equals("pageList") || scene.equals("endPage")) {
                 directions(pager, false);
                 LinearLayout page = new LinearLayout(this);
                 page.setOrientation(LinearLayout.VERTICAL);
                 page.addView(label("Heading"), new LinearLayout.LayoutParams(wide, height / 3));
-                page.addView(column("Inside", 60, height / 12), new LinearLayout.LayoutParams(wide, height * 2 / 3));
+                Watched nested = column("Inside", 60, height / 12);
+                page.addView(nested, new LinearLayout.LayoutParams(wide, height * 2 / 3));
+                if (scene.equals("endPage")) nested.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                    if (or == ol) v.scrollTo(0, nested.getChildAt(0).getHeight() - nested.getHeight());
+                });
                 pages.addView(page, new LinearLayout.LayoutParams(all.getWidth(), height));
             } else if (scene.equals("pages")) {
                 directions(pager, false);
@@ -693,22 +705,23 @@ public final class Stage extends Activity {
             pages.addView(label("Next"), new LinearLayout.LayoutParams(all.getWidth(), height));
             pager.addView(pages, new FrameLayout.LayoutParams(all.getWidth() * 2, height));
             all.addView(pager, middle);
-        } else if (scene.equals("feed") || scene.equals("cards") || scene.equals("banners") || scene.equals("gridFeed")) {
+        } else if (scene.equals("feed") || scene.equals("cards") || scene.equals("banners") || scene.equals("gridFeed")
+                || scene.equals("firstBanners") || scene.equals("middleBanners")) {
             Watched outer = new Watched("Feed");
             boolean last = scene.equals("banners") || scene.equals("gridFeed");
             if (scene.equals("gridFeed")) directions(outer, false);
             LinearLayout content = new LinearLayout(this);
             content.setOrientation(LinearLayout.VERTICAL);
-            for (int i = 0; i < 12; i++) {
+            for (int i = 0; i < 32; i++) {
                 HorizontalScrollView row = across();
                 if (!scene.equals("feed")) directions(row, scene.equals("cards"));
                 LinearLayout cards = new LinearLayout(this);
-                int count = last ? 2 : 4;
+                int count = last || scene.endsWith("Banners") ? 2 : 4;
                 for (int j = 0; j < count; j++) cards.addView(label("Card " + i + ":" + j), new LinearLayout.LayoutParams(all.getWidth() * 2 / count, height / 4));
                 row.addView(cards, new FrameLayout.LayoutParams(all.getWidth() * 2, height / 4));
                 content.addView(row, new LinearLayout.LayoutParams(wide, height / 4));
-                if (last) row.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-                    if (or == ol) v.scrollTo(all.getWidth(), 0);
+                if (last || scene.equals("middleBanners")) row.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                    if (or == ol) v.scrollTo(last ? all.getWidth() : all.getWidth() / 2, 0);
                 });
             }
             outer.addView(content);

@@ -685,9 +685,11 @@ class AgentTest {
     @Test fun aCorrectedTotalCountsEarlierPressesEvenWhenTheOriginalRequestSaidMore() {
         for (correction in listOf("아니 세 단계", "아니 세 단계로 정정할게", "아니 세 단계 더 크게", "두 단계 말고 세 단계 더 크게",
             "아니 총 세 단계로 해 줘", "한 단계 더 말고 세 단계 더 크게", "아니 세 개로 해 줘", "아니 세 명", "No, make it three",
-            "두 단계 말고 한 단계만 더 크게 해 줘", "아니 11단계 더 크게", "아니 열한 단계 더 크게")) {
+            "두 단계 말고 한 단계만 더 크게 해 줘", "아니 11단계 더 크게", "아니 열한 단계 더 크게", "총 셋으로 해 줘", "총 둘", "총 하나")) {
             val target = when {
                 "한 단계만" in correction -> 1
+                "총 하나" in correction -> 1
+                "총 둘" in correction -> 2
                 "열한" in correction || "11" in correction -> 11
                 else -> 3
             }
@@ -719,10 +721,11 @@ class AgentTest {
     }
 
     @Test fun oneMoreIsNotCreditedWithThePressBeforeItWasAskedFor() {
-        for (words in listOf("조금만 더", "아니 조금만 더", "아니 한 번 더", "No, one more")) oneMore(words)
+        for (words in listOf("조금만 더", "아니 조금만 더", "아니 한 번 더", "No, one more", "빨리 말고 천천히 한 번 더"))
+            for (pace in listOf("천천히 해", "빨리 말고 천천히 해 줘", "아니 세게 눌러 줘")) oneMore(words, pace)
     }
 
-    private fun oneMore(words: String) {
+    private fun oneMore(words: String, pace: String) {
         var size = 1
         val wish = Asked("글자 크게 해 줘")
         fun screen() = view("button|크게|", "item|$size|")
@@ -731,7 +734,7 @@ class AgentTest {
             "act" -> {
                 if (++size == 2) {
                     wish.change(words, "글자 조금 더 크게 해 줘")
-                    wish.change("천천히 해", "글자 조금 더 천천히 크게 해 줘")
+                    wish.change(pace, "글자 조금 더 천천히 크게 해 줘")
                 }
                 screen().put("did", 1)
             }

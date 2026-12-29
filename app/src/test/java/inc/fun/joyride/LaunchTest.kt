@@ -102,6 +102,18 @@ class LaunchTest {
         assertTrue(opened.isEmpty())
     }
 
+    @Test fun bothPossibleNamesAreReadBackBeforeSwitchingAcrossScripts() {
+        fun choose(vararg responses: String): String? {
+            val answers = responses.iterator()
+            return requestedLabel("루미로 전환해 줘", "루미로", listOf("Lumi", "Lumiro")) { answers.next() }
+        }
+        assertEquals("Lumiro", choose("?", "Lumiro", "Lumiro = 루미로"))
+        assertEquals("Lumi", choose("Lumi", "?", "Lumi = 루미"))
+        assertNull(choose("Lumi", "Lumiro", "Lumi = 루미\nLumiro = 루미로"))
+        assertNull(choose("Lumi", "Lumiro", "Lumiro = 루미로"))
+        assertNull(choose("Lumi", "Not installed"))
+    }
+
     @Test fun aSwitchRequestDoesNotMakeTheDirectionPartOfTheName() {
         catalog.put("X", "example.letter/Main")
         for (answer in listOf("APP X", "APP X로")) {

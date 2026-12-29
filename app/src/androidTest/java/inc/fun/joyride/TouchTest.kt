@@ -337,6 +337,50 @@ class TouchTest {
         assertEquals("", hits())
     }
 
+    @Test fun theListThatMovesGetsCreditForItsNewRows() {
+        for (scene in listOf("firstBanners", "middleBanners")) {
+            var view = looked(scene, "Card 0:0")
+            assertEquals("false", displayed("LAST"))
+            val across = displayed("ACROSS")
+            var list: String? = null
+            var offset = 0
+            var advances = 0
+            for (i in 1..6) {
+                view = scroll(view, "down 500,500")
+                assertEquals(view.optString("refused"), 1, view.optInt("did"))
+                val now = positions().getJSONObject("Feed").getInt("offset")
+                assertTrue("feed did not scroll", now > offset)
+                offset = now
+                val evidence = view.getJSONObject("scroll")
+                if (list == null) list = evidence.getString("list")
+                assertEquals(list, evidence.getString("list"))
+                val after = evidence.getJSONArray("after")
+                val before = evidence.getJSONArray("before")
+                // A swipe shorter than one card can move the feed without exposing a different card.
+                assertTrue("scroll not attributed to the feed: $evidence", after.length() > 2)
+                if ((0 until after.length()).any { n ->
+                        (0 until before.length()).none { before.getString(it) == after.getString(n) }
+                    }) advances++
+                assertEquals(across, displayed("ACROSS"))
+            }
+            assertTrue("only $advances swipes exposed new feed rows in $scene", advances >= 2)
+        }
+    }
+
+    @Test fun theLargestSiblingWinsAndAnExhaustedPageReportsItsEnd() {
+        val start = looked("wideGrid", "Grid 1")
+        val down = scroll(start, "down")
+        assertEquals(down.optString("refused"), 1, down.optInt("did"))
+        val positions = stopped("Grid", 1)
+        assertTrue(positions.getJSONObject("Grid").getInt("offset") > 0)
+        assertEquals(0, positions.getJSONObject("Menu").getInt("downs"))
+        val end = looked("endPage", "Inside 60")
+        val refused = scroll(end, "down")
+        assertEquals(0, refused.getInt("did"))
+        assertTrue(refused.optString("refused"), "end of the list" in refused.optString("refused"))
+        assertEquals("0", displayed("ACROSS"))
+    }
+
     @Test fun anUncertainAxisDoesNotRedirectAScrollToTheBackgroundOrHeader() {
         val sheet = looked("gridSheet", "Grid 1")
         val moved = scroll(sheet, "down 500,500")

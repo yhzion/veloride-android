@@ -65,6 +65,13 @@ class HandsTest {
             assertEquals(label, Hands.ASK, Hands.whose(label))
         for (label in listOf("3,000원 · 사 · 기", "3,000 · 원 · 사 · 기", "상품 3,000원 사 기"))
             assertEquals(label, Hands.OWNER, Hands.whose(label))
+        for (word in listOf("Buy", "Send", "Pay", "Order", "Delete", "Allow", "Accept", "Transfer")) {
+            val split = word.toList().joinToString(" · ")
+            for (label in listOf("Coupon 2x · $split", "Size M · $split", "2x · $split · L", "$split · 3x")) {
+                assertEquals(label, Hands.OWNER, Hands.whose(label))
+                assertTrue(label, Hands.protectedAction(label))
+            }
+        }
     }
 
     @Test fun actionSyllablesCannotBridgeTheBoundaryBetweenOrdinaryWords() {
