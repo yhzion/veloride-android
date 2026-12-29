@@ -79,18 +79,20 @@ internal fun tailnetState(status: JSONObject, joined: Boolean): TailnetState {
 /** Whether to connect: [job] is null before the first start, and has ended when a start failed. */
 internal fun resumes(enabled: Boolean, job: Job?) = enabled && job?.isActive != true
 
-/** This app's own device on a tailnet, independent of the Tailscale app and of Android's VPN. Main thread only. */
-internal object Tailnet {
-    private const val TAG = "Tailnet"
+/** One connection, including a possible request to open the login page for this start. Main thread only. */
+internal abstract class TailnetConnection {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    // One thread: a stop has finished before the next start touches the same directory.
-    private val native = Executors.newSingleThreadExecutor { Thread(it, "tailnet") }.asCoroutineDispatcher()
-    private val current = MutableStateFlow<TailnetState>(TailnetState.Off)
+    protected abstract val current: MutableStateFlow<TailnetState>
+    private var loginRequested = false
     private var job: Job? = null
-    val state: StateFlow<TailnetState> = current.asStateFlow()
+    val state: StateFlow<TailnetState> by lazy { current.asStateFlow() }
 
-    private fun prefs(context: Context) = context.getSharedPreferences("tailnet", Context.MODE_PRIVATE)
-    fun enabled(context: Context) = prefs(context).getBoolean("enabled", false)
+    abstract fun enabled(context: Context): Boolean
+    protected abstract fun setEnabled(context: Context, enabled: Boolean)
+    protected abstract suspend fun start(app: Context, restart: Boolean): String?
+    protected abstract suspend fun poll()
+    protected abstract suspend fun stop()
+    protected abstract suspend fun logout(): String?
 
     /** Reconnect an app that has logged in before. */
     fun resume(context: Context) {
@@ -98,26 +100,33 @@ internal object Tailnet {
     }
 
     fun logIn(context: Context) {
-        prefs(context).edit().putBoolean("enabled", true).apply()
+        setEnabled(context, true)
         run(context.applicationContext, restart = true)
+    }
+
+    fun takeLoginRequest(): Boolean {
+        if (!loginRequested || current.value !is TailnetState.NeedsLogin) return false
+        loginRequested = false
+        return true
     }
 
     /** Give up a login that was not finished. */
     fun cancel(context: Context) {
-        prefs(context).edit().putBoolean("enabled", false).apply()
+        setEnabled(context, false)
         job?.cancel()
         publish(TailnetState.Off)
-        job = scope.launch { withContext(native) { TailnetNative.stop() } }
+        job = scope.launch { stop() }
     }
 
     fun logOut(context: Context, failed: () -> Unit) {
         val app = context.applicationContext
         job?.cancel()
+        loginRequested = false
         publish(TailnetState.Starting)
         job = scope.launch {
-            val failure = withContext(native) { TailnetNative.logout() }
+            val failure = logout()
             if (failure == null) {
-                prefs(app).edit().putBoolean("enabled", false).apply()
+                setEnabled(app, false)
                 publish(TailnetState.Off)
             } else {
                 failed()
@@ -128,29 +137,55 @@ internal object Tailnet {
 
     private fun run(app: Context, restart: Boolean) {
         job?.cancel()
+        // Only logIn requests a restart. A reconnect must never open a browser by itself.
+        loginRequested = restart
         publish(TailnetState.Starting)
         job = scope.launch {
-            val failure = withContext(native) {
-                if (restart) TailnetNative.stop()
-                TailnetNative.start(File(app.noBackupFilesDir, "tailnet").path, hostname(Build.MODEL))
-            }
+            val failure = start(app, restart)
             if (failure != null) return@launch publish(TailnetState.Failed("Tailscale couldn’t start on this phone."))
-            var joined = false
-            while (true) {
-                val status = withContext(native) { TailnetNative.status() }
-                if (status != null) publish(tailnetState(JSONObject(status), joined))
-                joined = joined || current.value is TailnetState.Running
-                delay(if (current.value is TailnetState.Running) 5_000 else 1_000)
-            }
+            poll()
         }
     }
 
-    private fun publish(next: TailnetState) {
+    protected fun publish(next: TailnetState) {
+        // A stopped activity may never see this state before the next start replaces it.
+        if (next !is TailnetState.Starting && next !is TailnetState.NeedsLogin) loginRequested = false
         if (current.value == next) return
         current.value = next
         // The kind only: names and addresses stay out of the log.
-        Log.i(TAG, next.javaClass.simpleName)
+        Log.i("Tailnet", next.javaClass.simpleName)
     }
+}
+
+/** This app's own device on a tailnet, independent of the Tailscale app and of Android's VPN. */
+internal object Tailnet : TailnetConnection() {
+    override val current = MutableStateFlow<TailnetState>(TailnetState.Off)
+    // One thread: a stop has finished before the next start touches the same directory.
+    private val native = Executors.newSingleThreadExecutor { Thread(it, "tailnet") }.asCoroutineDispatcher()
+
+    private fun prefs(context: Context) = context.getSharedPreferences("tailnet", Context.MODE_PRIVATE)
+    override fun enabled(context: Context) = prefs(context).getBoolean("enabled", false)
+    override fun setEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean("enabled", enabled).apply()
+    }
+
+    override suspend fun start(app: Context, restart: Boolean) = withContext(native) {
+        if (restart) TailnetNative.stop()
+        TailnetNative.start(File(app.noBackupFilesDir, "tailnet").path, hostname(Build.MODEL))
+    }
+
+    override suspend fun poll() {
+        var joined = false
+        while (true) {
+            val status = withContext(native) { TailnetNative.status() }
+            if (status != null) publish(tailnetState(JSONObject(status), joined))
+            joined = joined || current.value is TailnetState.Running
+            delay(if (current.value is TailnetState.Running) 5_000 else 1_000)
+        }
+    }
+
+    override suspend fun stop() = withContext(native) { TailnetNative.stop() }
+    override suspend fun logout() = withContext(native) { TailnetNative.logout() }
 }
 
 internal fun hostname(model: String) =

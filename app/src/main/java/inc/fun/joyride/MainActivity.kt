@@ -33,7 +33,12 @@ import inc.`fun`.joyride.skydive.Ride
 import inc.`fun`.joyride.skydive.SkydiveWindows
 import kotlinx.coroutines.*
 
-class MainActivity : ComponentActivity() {
+open class MainActivity internal constructor(
+    private val tailnet: TailnetConnection,
+    private val openLogin: (MainActivity, TailnetState.NeedsLogin) -> Unit
+) : ComponentActivity() {
+    constructor() : this(Tailnet, MainActivity::openTailnetPage)
+
     private enum class Page { WELCOME, TAILNET, MODEL, ACCESS, HOME, UPDATES }
     private val server by lazy { ModelServer(applicationContext) }
     private val setup by lazy { getSharedPreferences("setup", MODE_PRIVATE) }
@@ -52,8 +57,6 @@ class MainActivity : ComponentActivity() {
     private val current get() = pages.getChildAt(pages.childCount - 1)
     private lateinit var page: Page
     private var unwrapped = false
-    /** Open the Tailscale login page by itself once, when the node has got it. */
-    private var openTailnetLogin = false
     private var tailnetUpdates: Job? = null
     private var versionUpdates: Job? = null
     private var openUpdates = false
@@ -84,12 +87,10 @@ class MainActivity : ComponentActivity() {
         container.addView(pages, MATCH_PARENT, MATCH_PARENT)
         setContentView(container)
         unwrapped = state?.getBoolean("unwrapped") == true
-        openTailnetLogin = state?.getBoolean("openTailnetLogin") == true
         accessStep = state?.getString("accessStep")?.let(AccessStep::valueOf) ?: AccessStep.INTRO
         pendingStart = state?.getBoolean("pendingStart") == true
         controlsWait.deadline = state?.getLong("controlsDeadline") ?: 0L
         widgetStart = state?.getBoolean("widgetStart") ?: isWidgetStart(intent)
-        Tailnet.resume(this)
         val saved = state?.getString("page")?.let(Page::valueOf)
         show(when {
             live -> Page.HOME
@@ -104,7 +105,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun nextSetupPage() = when {
-        !Tailnet.enabled(this) -> Page.TAILNET
+        !tailnet.enabled(this) -> Page.TAILNET
         !server.ready -> Page.MODEL
         !setup.getBoolean("finished", false) -> Page.ACCESS
         else -> Page.HOME
@@ -114,7 +115,6 @@ class MainActivity : ComponentActivity() {
         super.onSaveInstanceState(out)
         out.putString("page", page.name)
         out.putBoolean("unwrapped", (current as? WelcomeView)?.unwrapped ?: unwrapped)
-        out.putBoolean("openTailnetLogin", openTailnetLogin)
         out.putString("accessStep", accessStep.name)
         out.putBoolean("widgetStart", widgetStart)
         out.putBoolean("pendingStart", pendingStart)
@@ -268,17 +268,14 @@ class MainActivity : ComponentActivity() {
 
     private fun showTailnet(view: SetupView) {
         val title = getString(R.string.tailnet_title)
-        when (val state = Tailnet.state.value) {
+        when (val state = tailnet.state.value) {
             TailnetState.Off -> view.show(title, getString(R.string.tailnet_detail), getString(R.string.tailnet_login))
             TailnetState.Starting -> view.show(title, getString(R.string.tailnet_detail), getString(R.string.tailnet_connecting),
                 canSkip = true, busy = true, other = getString(android.R.string.cancel))
             is TailnetState.NeedsLogin -> {
                 view.show(title, getString(R.string.tailnet_browser), getString(R.string.tailnet_continue),
                     canSkip = true, other = getString(android.R.string.cancel))
-                if (openTailnetLogin) {
-                    openTailnetLogin = false
-                    openTailnetPage(state)
-                }
+                if (visible === this && tailnet.takeLoginRequest()) openLogin(this, state)
             }
             TailnetState.LoggedOut -> view.show(title, getString(R.string.tailnet_ended), getString(R.string.tailnet_login))
             is TailnetState.Failed -> view.show(title, state.reason, getString(R.string.tailnet_login))
@@ -295,25 +292,19 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun tailnetPrimary() {
-        when (val state = Tailnet.state.value) {
-            is TailnetState.NeedsLogin -> openTailnetPage(state)
+        when (val state = tailnet.state.value) {
+            is TailnetState.NeedsLogin -> openLogin(this, state)
             is TailnetState.Running, is TailnetState.Blocked -> show(nextSetupPage())
-            else -> {
-                openTailnetLogin = true
-                Tailnet.logIn(this)
-            }
+            else -> tailnet.logIn(this)
         }
     }
 
     private fun tailnetOther() {
-        when (Tailnet.state.value) {
-            is TailnetState.Running, is TailnetState.Blocked -> Tailnet.logOut(this) {
+        when (tailnet.state.value) {
+            is TailnetState.Running, is TailnetState.Blocked -> tailnet.logOut(this) {
                 Toast.makeText(applicationContext, R.string.tailnet_logout_failed, Toast.LENGTH_LONG).show()
             }
-            else -> {
-                openTailnetLogin = false
-                Tailnet.cancel(this)
-            }
+            else -> tailnet.cancel(this)
         }
     }
 
@@ -490,7 +481,7 @@ class MainActivity : ComponentActivity() {
         if (page != Page.HOME || live || pendingStart) return
         offerWidget = false
         message = ""
-        if (!Tailnet.enabled(this) || !server.ready) return show(nextSetupPage())
+        if (!tailnet.enabled(this) || !server.ready) return show(nextSetupPage())
         pendingStart = true
         controlsWait.begin(SystemClock.uptimeMillis())
         refresh()
@@ -544,8 +535,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         visible = this
+        tailnet.resume(this)
         if (page == Page.TAILNET) stopService(Intent(this, SignInService::class.java))
-        tailnetUpdates = lifecycleScope.launch { Tailnet.state.collect { if (page == Page.TAILNET) refresh() } }
+        tailnetUpdates = lifecycleScope.launch { tailnet.state.collect { if (page == Page.TAILNET) refresh() } }
         versionUpdates = lifecycleScope.launch { Updates.state.collect { if (page == Page.HOME || page == Page.UPDATES) refresh() } }
         refresh()
         if (openUpdates) {
