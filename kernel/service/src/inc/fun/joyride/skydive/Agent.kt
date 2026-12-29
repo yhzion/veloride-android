@@ -225,11 +225,15 @@ private fun keys(value: String, view: JSONObject): List<Int>? {
     return if (found.isEmpty() || -1 in found) null else found.map { it + 1 }
 }
 
-private fun typedValue(field: JSONObject, value: String, request: String): String {
+private val quoteWords = Regex("따옴표|더블\\s*쿼[트터]|\\b(?:quotes?|quotation marks?)\\b", RegexOption.IGNORE_CASE)
+
+private fun typedValue(field: JSONObject, value: String, turn: Asked.Revision?): String {
     if (field.getString("role") != "input" || !field.optBoolean("uri") || value.length < 3 ||
-        value.first() != '"' || value.last() != '"' || value in request) return value
+        value.first() != '"' || value.last() != '"') return value
     val address = value.substring(1, value.lastIndex)
     if (!address.startsWith("https://", true) && !address.startsWith("http://", true)) return value
+    // A rewrite can lose the owner's explicit request to include the quotation marks.
+    if (turn != null && turn.said.any { value in it || "“$address”" in it || quoteWords.containsMatchIn(it) }) return value
     return try {
         val url = URI(address)
         if (url.host != null && url.rawUserInfo == null && url.port <= 65535 && !url.rawAuthority.endsWith(':')) address else value
@@ -238,7 +242,7 @@ private fun typedValue(field: JSONObject, value: String, request: String): Strin
     }
 }
 
-internal fun understand(reply: String, view: JSONObject, request: String = ""): Reply {
+internal fun understand(reply: String, view: JSONObject, turn: Asked.Revision? = null): Reply {
     val called = names(view)
     val steps = mutableListOf<Step>()
     fun order(what: String, vararg rest: Pair<String, Any>) = JSONObject().put("do", what).apply { rest.forEach { (k, v) -> put(k, v) } }
@@ -324,7 +328,7 @@ internal fun understand(reply: String, view: JSONObject, request: String = ""): 
             }
             type -> {
                 val target = id(g[1])
-                val value = typedValue(elements[target - 1], g[2], request)
+                val value = typedValue(elements[target - 1], g[2], turn)
                 steps += Step(order("type", "id" to target, "text" to value), "type ${g[1]} $value")
             }
             scroll -> {
@@ -838,7 +842,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             record?.add("step", "app" to view.getString("app"), "screen" to describe(view).take(1500), "asked" to wish, "thinking" to thinking,
                 "model" to answer, "ms" to ms(began))
             if (current() !== turn) return@repeat
-            val proposal = understand(answer, view, wish)
+            val proposal = understand(answer, view, turn)
             // A batch must not bypass a pending count check or replay an unread press.
             val batch = proposal.steps
             val packageName = view.getString("package")

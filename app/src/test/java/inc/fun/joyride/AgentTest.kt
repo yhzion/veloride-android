@@ -123,11 +123,15 @@ class AgentTest {
         assertEquals(url, sent.single().getString("text"))
         assertTrue(agent.done().single().second.single().startsWith("type \"주소\" $url ->"))
         fun typed(value: String, name: String = "주소", request: String = "") =
-            understand("type \"$name\" $value", screen, request).steps.single().order.getString("text")
+            understand("type \"$name\" $value", screen, Asked(request).revision).steps.single().order.getString("text")
         assertEquals(url, typed(url))
         assertEquals("HTTP://example.org:8080", typed("\"HTTP://example.org:8080\""))
         assertEquals("\"$url\"", typed("\"$url\"", "메모"))
         assertEquals("\"$url\"", typed("\"$url\"", request = "\"$url\" 그대로 입력해 줘"))
+        for (request in listOf("주소창에 $url 큰따옴표까지 입력해 줘", "“$url” 그대로 입력해 줘", "Type $url in double quotes"))
+            assertEquals(request, "\"$url\"", typed("\"$url\"", request = request))
+        val correction = Asked("주소를 입력해 줘").apply { change("더블 쿼트도 넣어 줘", "주소를 입력해 줘") }
+        assertEquals("\"$url\"", understand(command, screen, correction.revision).steps.single().order.getString("text"))
         for (value in listOf("\"검색어\"", "\"https://\"", "\"https://example.org/a b\"", "\"https://example.org/%xy\"",
             "\"$url", "\"ftp://example.org\"", "\"$url\" 문서", "\"https://a:b@example.org\""))
             assertEquals(value, typed(value))
