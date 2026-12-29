@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- What Joy tells the owner during or at the end of a request, in his language. Everything else stays English: values-ko holds only these. -->
-<resources>
+<!-- What Joy tells the owner about a request, in its language, and guidance around a session, in the phone's. Everything else stays English: values-ko holds only these. -->
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="told_server_offline">Connect to Tailscale first.</string>
     <string name="told_server_outside">This address isn’t on your tailnet, so nothing was sent.</string>
     <string name="told_server_timeout">The server took too long to answer.</string>
@@ -45,4 +45,10 @@
     <string name="ended_microphone">The microphone couldn’t be opened</string>
     <string name="share_ended">Screen sharing ended</string>
     <string name="pill_timeout">Max session length hit</string>
+    <!-- The animation paints each dot independently. -->
+    <string name="told_connecting" tools:ignore="TypographyEllipsis">Connecting...</string>
+    <string name="share_failed">Could not start full-screen sharing. Tap Start to try again.</string>
+    <string name="session_active">Veloride is active</string>
+    <string name="listening_stop">Tap to stop listening and control.</string>
+    <string name="listening_channel">Voice session</string>
 </resources>

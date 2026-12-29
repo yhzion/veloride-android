@@ -36,6 +36,8 @@ internal enum class Told(val id: Int, val unanswered: Boolean = false) {
     UNREADABLE_SCREEN(R.string.told_unreadable_screen), CHECKING_REPLY(R.string.checking_reply),
     ENDED_LOCKED(R.string.ended_locked), ENDED_TAKEN(R.string.ended_taken), ENDED_MICROPHONE(R.string.ended_microphone),
     SHARE_ENDED(R.string.share_ended), PILL_TIMEOUT(R.string.pill_timeout),
+    CONNECTING(R.string.told_connecting), SHARE_FAILED(R.string.share_failed),
+    SESSION_ACTIVE(R.string.session_active), LISTENING_STOP(R.string.listening_stop), LISTENING_CHANNEL(R.string.listening_channel),
 }
 
 /** [told] with what goes into it: names, numbers or another sentence. */
@@ -117,3 +119,6 @@ private fun Context.detectLanguage(text: String): Pair<String, Float>? = runCatc
 /** For what is said about [words]; with none, in the phone's first language. */
 internal fun Context.wording(words: () -> String) = Wording(Resources.getSystem().configuration.locales[0].toLanguageTag(), words,
     ::detectLanguage, ::written) { english, language -> ModelServer(this).translate(english, language) }
+
+/** Guidance that no request tells a language of: in the phone's first one, with no detector or model. */
+internal fun Context.atOnce(told: Told) = wording { "" }.atOnce(Sentence(told))

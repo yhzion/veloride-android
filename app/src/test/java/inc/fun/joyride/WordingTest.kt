@@ -65,6 +65,13 @@ class WordingTest {
         assertTrue(translations.isEmpty())
     }
 
+    @Test fun guidanceTakesThePhonesLanguageWithoutDetectorOrModel() {
+        val connecting = Sentence(Told.CONNECTING)
+        assertEquals("연결 중...", wording("ko-KR", "please open the alarm").atOnce(connecting))
+        assertEquals("Connecting...", wording("ja-JP").atOnce(connecting))
+        assertTrue(shown.isEmpty() && translations.isEmpty())
+    }
+
     @Test fun aThirdLanguageIsTranslatedFromEnglishByTheModel() {
         assertEquals("번역", wording("ja-JP").say(Sentence(Told.APP_UNCONFIRMED, "Maps")))
         assertEquals(listOf("ja-JP" to "I couldn’t confirm that the ‘Maps’ app opened."), translations)

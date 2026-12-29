@@ -544,7 +544,7 @@ open class MainActivity internal constructor(
         if (!live) {
             message = when {
                 result != RESULT_OK || data == null -> getString(R.string.share_needed)
-                !Ride.listen(data) -> getString(R.string.share_failed)
+                !Ride.listen(data) -> atOnce(Told.SHARE_FAILED)
                 else -> ""
             }
         }

@@ -8,7 +8,6 @@ import android.util.Log
 import android.widget.Toast
 import inc.`fun`.joyride.MainActivity
 import inc.`fun`.joyride.ModelServer
-import inc.`fun`.joyride.R
 import inc.`fun`.joyride.Sentence
 import inc.`fun`.joyride.ServerFailure
 import inc.`fun`.joyride.SessionLimit
@@ -17,6 +16,7 @@ import inc.`fun`.joyride.Tailnet
 import inc.`fun`.joyride.TailnetState
 import inc.`fun`.joyride.Told
 import inc.`fun`.joyride.Wording
+import inc.`fun`.joyride.atOnce
 import inc.`fun`.joyride.wording
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -424,8 +424,8 @@ object Ride {
         close({ it.wording { words }.say(Sentence(reason)) }, timedOut)
     }
 
-    /** No session came of it: the screen he is on stays in English. */
-    internal fun shareFailed() = close({ it.getString(R.string.share_failed) })
+    /** No session came of it, and no request whose language could be told. */
+    internal fun shareFailed() = close({ it.atOnce(Told.SHARE_FAILED) })
 
     /** [why] blocks while the words are found, so they follow the end. */
     private fun close(why: ((Context) -> String)?, timedOut: Boolean = false) {

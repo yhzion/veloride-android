@@ -27,6 +27,7 @@ import android.os.Looper
 import android.util.Log
 import inc.`fun`.joyride.R
 import inc.`fun`.joyride.Told
+import inc.`fun`.joyride.atOnce
 
 /** Holds the microphone while a voice session lasts, unless he mutes it, and shows that it does. */
 class ListenService : Service() {
@@ -181,11 +182,11 @@ class ListenService : Service() {
 
     private fun note(): Notification {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL, getString(R.string.listening_channel), NotificationManager.IMPORTANCE_LOW))
+            NotificationChannel(CHANNEL, atOnce(Told.LISTENING_CHANNEL), NotificationManager.IMPORTANCE_LOW))
         val stop = PendingIntent.getService(this, session, Intent(this, javaClass).setAction(STOP)
             .putExtra(SESSION, session), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.notification_cursor)
-            .setContentTitle(getString(R.string.session_active)).setContentText(getString(R.string.listening_stop))
+            .setContentTitle(atOnce(Told.SESSION_ACTIVE)).setContentText(atOnce(Told.LISTENING_STOP))
             .setContentIntent(stop).setOngoing(true)
             .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE).build()
     }

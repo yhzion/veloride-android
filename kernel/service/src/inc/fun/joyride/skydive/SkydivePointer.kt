@@ -11,6 +11,8 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import inc.`fun`.joyride.R
 import kotlin.math.roundToInt
+import inc.`fun`.joyride.Told
+import inc.`fun`.joyride.atOnce
 
 /** The cursor tip, pulse and injected touch all share the same screen coordinate.
  * Only the images move. Gesture delivery never waits for an animation. */
@@ -188,8 +190,9 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
         val at = destination!!
         val params = bubble.layoutParams as LayoutParams
         params.leftMargin = (at.x - cursor.pivotX + cursor.width + 8*d).roundToInt()
-        val text = if (connecting) R.string.connecting else R.string.voice_greeting
-        greetingPending = !bubble.show(context.getString(text), persistent = connecting)
+        // The greeting is a brand's and stays English; that it is still connecting is guidance.
+        val text = if (connecting) context.atOnce(Told.CONNECTING) else context.getString(R.string.voice_greeting)
+        greetingPending = !bubble.show(text, persistent = connecting)
     }
 
     fun point(x: Float, y: Float, press: Boolean = false, travelMs: Long = 100) {

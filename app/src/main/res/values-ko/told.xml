@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The Korean of values/told.xml. -->
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="told_server_offline">먼저 Tailscale에 연결해 주세요.</string>
     <string name="told_server_outside">이 주소는 테일넷에 없어서 아무것도 보내지 않았어요.</string>
     <string name="told_server_timeout">서버의 응답이 너무 늦어요.</string>
@@ -45,4 +45,10 @@
     <string name="ended_microphone">마이크를 열 수 없었어요</string>
     <string name="share_ended">화면 공유가 끝났어요</string>
     <string name="pill_timeout">세션 최대 시간이 다 됐어요</string>
+    <!-- The animation paints each dot independently. -->
+    <string name="told_connecting" tools:ignore="TypographyEllipsis">연결 중...</string>
+    <string name="share_failed">전체 화면 공유를 시작하지 못했어요. Start를 눌러 다시 시도해 주세요.</string>
+    <string name="session_active">Veloride가 실행 중이에요</string>
+    <string name="listening_stop">누르면 듣기와 조작을 멈춰요.</string>
+    <string name="listening_channel">음성 세션</string>
 </resources>
