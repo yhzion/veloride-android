@@ -83,12 +83,14 @@ internal fun sort(text: String, request: String?, working: Boolean, ask: (JSONAr
     fun parse(word: String) = Heard.entries.firstOrNull { it.name == word } ?: Heard.NONE
     val examples = SORTED.map { (job, said, meaning) -> case(job, said, job != null) to meaning.name }
     val input = case(request, text, working)
+    var first = Heard.NONE
     val meaning = try {
-        val first = parse(word(SORT, examples, input, ask))
+        first = parse(word(SORT, examples, input, ask))
         if (first == Heard.STOP || (working && first == Heard.NEW))
             parse(word(INTERRUPT, INTERRUPTIONS, input, ask)) else first
     } catch (_: UnfinishedReply) {
-        return Heard.NONE
+        // A stop already heard is not lost because the second look at it was cut short.
+        if (first == Heard.STOP) Heard.STOP else Heard.NONE
     }
     return when {
         meaning == Heard.STOP && (!working || request == null) -> Heard.NONE

@@ -25,7 +25,7 @@ class HearingTest {
         }
     }
 
-    @Test fun unfinishedInterruptReplyIsIgnoredWhileWorkingAndIdle() {
+    @Test fun unfinishedInterruptReplyKeepsOnlyAStopWhileWorking() {
         for ((working, request, first) in listOf(
             Triple(true, "check a sample list", "NEW"),
             Triple(true, "check a sample list", "STOP"),
@@ -37,7 +37,7 @@ class HearingTest {
                 calls++
                 if (calls == 1) first else throw UnfinishedReply()
             }
-            assertEquals(Heard.NONE, heard)
+            assertEquals(if (working && first == "STOP") Heard.STOP else Heard.NONE, heard)
             assertEquals(2, calls)
         }
     }

@@ -2,7 +2,7 @@
 
 ## 0.5.1
 
-- People talking nearby no longer stops a request that Joy is working on.
+- Talk nearby no longer stops a request that Joy is working on just because the model's reply about it was cut short.
 
 ## 0.5.0
 
