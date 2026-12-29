@@ -29,11 +29,12 @@ internal fun addressValue(
             AddressQuotes.PRESERVE -> return value
             null -> Unit
         }
-        if (quotedLiteral.containsMatchIn(words)) return value
         if (navigate == null) navigate = navigation(words)
         if (index == 0 && navigate == true && addressDestination.containsMatchIn(words)) {
             return address
         }
+        // Quotes only delimit the address in a turn that itself asks to visit it.
+        if (quotedLiteral.containsMatchIn(words) && navigation(words) != true) return value
     }
     val shouldNavigate = navigate ?: navigation(addressWords(intent))
     return if (shouldNavigate == true) address else value

@@ -107,8 +107,6 @@ class StepProgressTest {
             assertNull(wish, progress.refusal(view(2), hiddenBack))
             assertFalse(wish, hiddenBack.single().order.has("dismissKeyboard"))
         }
-        val unconfirmed = view(1, "SHOWN").put("incomplete", true)
-        assertNotNull(StepProgress("뒤로 가 줘").veto(unconfirmed, "back"))
         assertNull(StepProgress("뒤로 가 줘").veto(view(1, "UNKNOWN"), "back"))
     }
 
@@ -116,12 +114,25 @@ class StepProgressTest {
         val progress = StepProgress("키보드 내려줘")
         for (view in listOf(view(1, "UNKNOWN"), view(1).apply { remove("keyboard") },
             view(1).apply { remove("incomplete") }, view(1).put("incomplete", true),
-            view(1, "SHOWN").put("incomplete", true),
             view(1).put("unseen", true), view(1).put("restless", true), view(1).put("error", "lost"))) {
             assertFalse(progress.dismissed(view))
             val back = steps(view, "back").single()
             assertNotNull(progress.constrainBack(view, back))
             assertFalse(back.order.has("dismissKeyboard"))
+        }
+    }
+
+    @Test fun aVisibleKeyboardCountsEvenOnAnIncompleteOrRestlessScreen() {
+        for (view in listOf(view(1, "SHOWN").put("incomplete", true), view(1, "SHOWN").put("restless", true))) {
+            val progress = StepProgress("키보드 내려줘")
+            assertFalse(progress.dismissed(view))
+            val dismiss = steps(view, "back").single()
+            assertNull(progress.constrainBack(view, dismiss))
+            assertTrue(dismiss.order.getBoolean("dismissKeyboard"))
+            val navigate = steps(view, "back").single()
+            assertNull(StepProgress("뒤로 가 줘").constrainBack(view, navigate))
+            assertFalse(navigate.order.has("dismissKeyboard"))
+            assertNotNull(StepProgress("키보드 내리지 마").veto(view, "back"))
         }
     }
 
@@ -153,9 +164,11 @@ class StepProgressTest {
         assertNull(StepProgress("뒤로 가 줘").refusal(view(1), back))
         assertFalse(back.single().order.has("dismissKeyboard"))
         val navigation = StepProgress("이전 화면으로 가 줘")
-        assertNull(navigation.refusal(view(2, "SHOWN"), back))
-        assertTrue(back.single().order.getBoolean("dismissKeyboard"))
-        assertNotNull(navigation.refusal(view(3), back))
+        for (state in listOf(view(2, "SHOWN"), view(3), view(4, "UNKNOWN"))) {
+            val plain = steps(state, "back")
+            assertNull(navigation.refusal(state, plain))
+            assertFalse(plain.single().order.has("dismissKeyboard"))
+        }
     }
 
     @Test fun showComplaintVisibilityAndKeypadPhrasesAreClassifiedAccurately() {
@@ -166,7 +179,7 @@ class StepProgressTest {
             assertNull(wish, progress.veto(view(1), "back"))
             val back = steps(view(2, "SHOWN"), "back")
             assertNull(wish, progress.refusal(view(2, "SHOWN"), back))
-            assertTrue(wish, back.single().order.getBoolean("dismissKeyboard"))
+            assertFalse(wish, back.single().order.has("dismissKeyboard"))
         }
         for (wish in listOf("키보드 안 보이게 해 줘", "키보드 안 내려가는데 내려 줘", "자판 안 보이게 해 줘")) {
             val progress = StepProgress(wish)
@@ -185,7 +198,7 @@ class StepProgressTest {
             assertNull(wish, progress.veto(view(1), "back"))
             val back = steps(view(2, "SHOWN"), "back")
             assertNull(wish, progress.refusal(view(2, "SHOWN"), back))
-            assertTrue(wish, back.single().order.getBoolean("dismissKeyboard"))
+            assertFalse(wish, back.single().order.has("dismissKeyboard"))
         }
     }
 
@@ -229,6 +242,7 @@ class StepProgressTest {
 
     @Test fun anUnobservedOrPartialTransitionDoesNotEstablishACycle() {
         for (b in listOf(view(2, "UNKNOWN"), view(2, "SHOWN").put("unseen", true),
+            view(2, "SHOWN").put("incomplete", true), view(2, "SHOWN").put("restless", true),
             view(2, "SHOWN").put("ready", JSONObject()), view(2, "SHOWN").put("refused", "moved"))) {
             val progress = StepProgress("항목 확인해 줘")
             progress.observed(view(1), "tap \"제목\"", b)

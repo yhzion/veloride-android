@@ -20,20 +20,32 @@ class HandsTest {
     private fun snapshot(vararg windows: Hands.WindowMark, version: Int = 1) =
         Hands.WindowSnapshot(version, 7, windows.toList())
 
-    @Test fun aNonfocusedInputMethodCountsOnlyOnACompleteStableScreen() {
+    @Test fun aNonfocusedInputMethodShowsOnAStableScreenAndHiddenNeedsACompleteOne() {
         val shown = snapshot(ime, app)
         val hidden = snapshot(app)
         assertEquals(KeyboardState.SHOWN, shown.keyboard(false, snapshot(ime, app), 1))
         assertEquals(KeyboardState.HIDDEN, hidden.keyboard(false, snapshot(app), 1))
-        assertEquals(KeyboardState.UNKNOWN, shown.keyboard(true, shown, 1))
+        assertEquals(KeyboardState.SHOWN, shown.keyboard(true, shown, 1))
         assertEquals(KeyboardState.UNKNOWN, hidden.keyboard(true, hidden, 1))
+        // The front window is missing, but the input method is there.
+        assertEquals(KeyboardState.SHOWN, snapshot(ime).keyboard(false, snapshot(ime), 1))
         for (invalid in listOf(
-            snapshot(), snapshot(ime), snapshot(app, app), snapshot(window(active = false)),
+            snapshot(), snapshot(app, app), snapshot(window(active = false)),
             snapshot(window(visible = false)), snapshot(window(-1), app), snapshot(window(8, 0), app),
             snapshot(window(layer = -1)), snapshot(window(8, active = true), app),
             snapshot(window(8, focused = true), app),
             snapshot(window(8, AccessibilityWindowInfo.TYPE_INPUT_METHOD, visible = false), app),
         )) assertEquals(KeyboardState.UNKNOWN, invalid.keyboard(false, invalid, 1))
+    }
+
+    @Test fun systemWindowsOfUnknownTypeDoNotMakeTheListIncomplete() {
+        val overlay = window(1, AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY, 5)
+        val left = window(2, -1, 4)
+        val right = window(3, -1, 3)
+        val shown = snapshot(overlay, left, right, ime, app)
+        val hidden = snapshot(overlay, left, right, app)
+        assertEquals(KeyboardState.SHOWN, shown.keyboard(false, shown, 1))
+        assertEquals(KeyboardState.HIDDEN, hidden.keyboard(false, hidden, 1))
     }
 
     @Test fun aChangeAcrossThePictureCannotBeMistakenForAShownOrHiddenKeyboard() {
@@ -53,7 +65,7 @@ class HandsTest {
     @Test fun dismissBackRequiresTheSameFocusedAppAndAStillVisibleKeyboard() {
         val shown = snapshot(ime, app)
         assertTrue(shown.canDismiss(KeyboardState.SHOWN, false, snapshot(ime, app), 1))
-        assertFalse(shown.canDismiss(KeyboardState.SHOWN, true, snapshot(ime, app), 1))
+        assertTrue(shown.canDismiss(KeyboardState.SHOWN, true, snapshot(ime, app), 1))
         for (prior in listOf(KeyboardState.HIDDEN, KeyboardState.UNKNOWN))
             assertFalse(shown.canDismiss(prior, false, shown, 1))
         for (live in listOf(snapshot(), snapshot(app), snapshot(ime), snapshot(ime, window(focused = false))))

@@ -34,6 +34,13 @@ class AddressValueTest {
         checkValue(url, url, "visit $url")
         val http = "http://Example.org:8080/a/../B?x=%22#Ref"
         checkValue(http, "\"$http\"", "go to $http")
+        checkValue(url, quoted, "open $quoted")
+        checkValue(url, quoted, "“$url”로 들어가")
+        checkValue(url, quoted, "${quoted}을 열어 줘")
+        checkValue(
+            "https://example.org", "\"https://example.org\"",
+            "브라우저에서 새 탭을 열고 주소창에 \"https://example.org\" 입력해서 접속해 줘"
+        )
     }
 
     @Test fun aDestinationAloneOrLiteralTaskDoesNotAuthorizeNavigation() {
@@ -41,7 +48,7 @@ class AddressValueTest {
             "", url, "${url}을", "주소창에 $url 입력해", "$url 검색해 줘",
             "주소창 열어서 $url 그대로 입력해", "주소창 열어서 $url 입력해", "type $url verbatim",
             "open the editor and type $url", "search for $url", "do not open $url", "$url 접속하지 마",
-            "open $quoted", "“$url”로 들어가", "${quoted}을 열어 줘"
+            "주소창에 $quoted 입력해", "$quoted 검색해 줘"
         )) checkValue(quoted, quoted, intent)
         checkValue(url, url, "type $quoted exactly")
         checkValue(url, url, "작은따옴표를 붙여 줘")
@@ -123,7 +130,7 @@ class AddressValueTest {
             checkValue(target, "\"$target\"", "open \"$target\"", earlier, followUp)
         }
         checkValue("\"$target\"", target, "open $target", earlier, "이제 따옴표 포함해서 그 주소로 들어가 줘")
-        checkValue("\"$target\"", "\"$target\"", "open \"$target\"", earlier, "이제 \"$target\"로 들어가 줘")
+        checkValue(target, "\"$target\"", "open \"$target\"", earlier, "이제 \"$target\"로 들어가 줘")
     }
 
     @Test fun navigationWithoutAddressDestinationKeepsEarlierQuoteDirections() {
@@ -138,6 +145,9 @@ class AddressValueTest {
         )) {
             checkValue("\"$target\"", target, "open $target", earlier, remark)
             checkValue("\"$target\"", "\"$target\"", "open \"$target\"", earlier, remark)
+        }
+        for (literal in listOf("검색해 줘", "그대로 입력해")) {
+            checkValue("\"$target\"", "\"$target\"", "open $target", "\"$target\" $literal", "크롬으로 열어 줘")
         }
     }
 

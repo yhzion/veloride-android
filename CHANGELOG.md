@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.2
+
+- On phones with extra system side panels, Joy can tell again whether the keyboard is open. Hiding the keyboard, sound-alike button names and repeat protection work there.
+- When you ask Joy to open an address written in quotes, he types it without the quotes unless you ask for them.
+
 ## 0.5.1
 
 - Talk nearby no longer stops a request that Joy is working on just because the model's reply about it was cut short.

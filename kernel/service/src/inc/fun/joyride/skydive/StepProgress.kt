@@ -18,10 +18,13 @@ internal class StepProgress(val wish: String) {
     private var returned: Move? = null
     private val adjusted = mutableSetOf<Pair<String, Int>>()
 
+    /** A visible IME is evidence by itself; only its absence needs a complete, settled look. */
     private fun keyboard(view: JSONObject): KeyboardState {
-        if (view.opt("look") !is Int || view.opt("incomplete") != false ||
-            view.optBoolean("restless") || unavailable.any(view::has)) return KeyboardState.UNKNOWN
-        return KeyboardState.entries.firstOrNull { it.name == view.opt("keyboard") } ?: KeyboardState.UNKNOWN
+        if (view.opt("look") !is Int || unavailable.any(view::has)) return KeyboardState.UNKNOWN
+        val state = KeyboardState.entries.firstOrNull { it.name == view.opt("keyboard") } ?: KeyboardState.UNKNOWN
+        if (state == KeyboardState.HIDDEN && (view.opt("incomplete") != false || view.optBoolean("restless")))
+            return KeyboardState.UNKNOWN
+        return state
     }
 
     fun dismissed(view: JSONObject) = requestsDismissal && keyboard(view) == KeyboardState.HIDDEN
@@ -31,9 +34,10 @@ internal class StepProgress(val wish: String) {
         if (step.order.optString("do") != "back") return null
         val state = keyboard(view)
         if (keepOpen && state != KeyboardState.HIDDEN) return "Back could dismiss the keyboard against the request."
+        val flagged = step.order.optBoolean("dismissKeyboard")
+        if (!requestsDismissal && !flagged) return null
         if (state == KeyboardState.SHOWN) step.order.put("dismissKeyboard", true)
-        else if (step.order.optBoolean("dismissKeyboard") || view.opt("keyboard") == "SHOWN" ||
-            requestsDismissal && (state != KeyboardState.HIDDEN || !alsoBack))
+        else if (flagged || state != KeyboardState.HIDDEN || !alsoBack)
             return "Back could leave the screen. Check the keyboard again."
         return null
     }
@@ -83,8 +87,8 @@ internal class StepProgress(val wish: String) {
 
     // Compare actual controls, values and window context. Never retain a frame or a delivery token.
     private fun scene(view: JSONObject): String? {
-        if (keyboard(view) == KeyboardState.UNKNOWN || view.opt("truncated") != false ||
-            context.any { view.isNull(it) }) return null
+        if (keyboard(view) == KeyboardState.UNKNOWN || view.opt("incomplete") != false || view.optBoolean("restless") ||
+            view.opt("truncated") != false || context.any { view.isNull(it) }) return null
         return JSONArray(context.map { view.get(it) }).toString()
     }
 
