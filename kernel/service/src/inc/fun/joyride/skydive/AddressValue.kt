@@ -33,8 +33,8 @@ internal fun addressValue(
         if (index == 0 && navigate == true && addressDestination.containsMatchIn(words)) {
             return address
         }
-        // Quotes around an address the owner wants visited only delimit it.
-        if (navigate != true && quotedLiteral.containsMatchIn(words)) return value
+        // Quotes only delimit the address in a turn that itself asks to visit it.
+        if (quotedLiteral.containsMatchIn(words) && navigation(words) != true) return value
     }
     val shouldNavigate = navigate ?: navigation(addressWords(intent))
     return if (shouldNavigate == true) address else value

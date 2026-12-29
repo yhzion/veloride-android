@@ -146,6 +146,9 @@ class AddressValueTest {
             checkValue("\"$target\"", target, "open $target", earlier, remark)
             checkValue("\"$target\"", "\"$target\"", "open \"$target\"", earlier, remark)
         }
+        for (literal in listOf("검색해 줘", "그대로 입력해")) {
+            checkValue("\"$target\"", "\"$target\"", "open $target", "\"$target\" $literal", "크롬으로 열어 줘")
+        }
     }
 
     @Test fun schemeInstructionsNeverChangeTheAddressOrTheQuoteDirection() {
