@@ -303,9 +303,14 @@ object Ride {
         var wordedFor: Asked.Revision? = null
         val feedback = ReplyNotice({ ms, show ->
             // Found out while the notice waits, so that neither it nor the check is held up; once for his request as it is.
-            if (wordedFor !== wish.revision) {
-                wordedFor = wish.revision
-                scope.launch { checking = withContext(Dispatchers.IO) { wording.say(Sentence(Told.CHECKING_REPLY)) } }
+            val revision = wish.revision
+            if (wordedFor !== revision) {
+                wordedFor = revision
+                scope.launch {
+                    val text = withContext(Dispatchers.IO) { wording.say(Sentence(Told.CHECKING_REPLY)) }
+                    // He may have spoken again while it was being worded.
+                    if (wish.revision === revision) checking = text
+                }
             }
             val timer = scope.launch { delay(ms); show() }
             return@ReplyNotice { timer.cancel() }
@@ -460,11 +465,12 @@ object Ride {
             return
         }
         changed(app)
+        val ended = sessions
         scope.launch {
             val reason = withContext(Dispatchers.IO) { why(app) }
             Record(app.noBackupFilesDir).add("session ended", "why" to reason)
-            // Another session may have started meanwhile, with a cursor of its own.
-            if (number != 0) return@launch
+            // Another session may have started meanwhile, and even ended again.
+            if (sessions != ended) return@launch
             changed(app, reason)
             if (timedOut) ax.hands.over(reason) else Toast.makeText(app, reason, Toast.LENGTH_SHORT).show()
         }

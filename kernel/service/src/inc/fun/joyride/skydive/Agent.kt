@@ -412,6 +412,8 @@ private fun same(a: JSONObject, b: JSONObject, elapsed: Long = -1): Boolean {
 private fun silent(view: JSONObject) = if (view.optBoolean("truncated") || view.getJSONArray("elements").length() > 0 || view.getJSONArray("texts").length() > 0) null
     else "${view.getString("package")} ${view.optInt("window")}"
 
+private val pressing = setOf("tap", "double", "hold")
+
 private const val NOTHING = "nothing visible changed"
 private const val REPAINTED = "done, the picture changed"
 private const val NEARBY = "done, the picture changed a little around that place"
@@ -949,12 +951,12 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             // Where he has to press himself, saying so is the end.
             if (said != null) {
                 val screen = view
-                // After a press that got no answer here, a reply that leaves it to him or gives up needs no other proof: the screen has nothing to show for it.
+                // After a press that got no answer here, giving up needs no proof: what is told instead is known. Any other reply is checked.
                 val early = if (unanswered > 0) verdict(wish, said) else null
                 if (current() !== turn) return@repeat
-                if (early == "HAND" || early == "LOST") {
+                if (early == "LOST") {
                     record?.add("verdict", "is" to early)
-                    return if (early == "HAND") said else pressYourself(unansweredName)
+                    return pressYourself(unansweredName)
                 }
                 val first = observe(wish, screen)
                 if (current() !== turn) return@repeat
@@ -1106,6 +1108,9 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 think = 1
                 return@repeat
             }
+            // Two presses went unanswered, the second while he was speaking: he is told instead of a third one being made.
+            val third = reply.steps.firstOrNull()?.order?.takeIf { unanswered >= 2 && it.getString("do") in pressing }
+            if (third != null) return pressYourself(third.optString("called"))
             val doing = reply.steps.joinToString(" ; ") { it.words }
             val screen = screenKey(view)
             val pkg = view.getString("package")
@@ -1291,7 +1296,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 if (silentWindow != null) {
                     // A window that takes no touches ignores drags, scrolls and zooms too, but only a tap or a hold counts as a press.
                     val touch = did.singleOrNull()?.order?.takeIf { it.getString("do") in setOf("tap", "double", "hold", "drag", "scroll", "zoom") }
-                    val pressed = touch?.takeIf { it.getString("do") in setOf("tap", "double", "hold") }
+                    val pressed = touch?.takeIf { it.getString("do") in pressing }
                     if (!dead) {
                         // A touch that changed something shows that this window takes them. A picture that moves by itself can hide what one did.
                         if (touch != null && change != RESTLESS) answered = true

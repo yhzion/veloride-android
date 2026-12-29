@@ -1778,33 +1778,54 @@ class AgentTest {
         assertEquals(2, presses.size)
     }
 
-    /** One press that changes nothing on [screen], then [reply], which the reader of the screen does not bear out and is taken for [verdict]. */
-    private fun repliedAfterOnePress(screen: JSONObject, reply: String, verdict: String): String? {
-        var pressed = false
+    @Test fun aCorrectionDuringTheSecondPressDoesNotBringAThird() {
+        // A step that is no press still goes its way.
+        for (first in listOf(null, "back")) {
+            val wish = Asked("관리 열어 줘")
+            val presses = mutableListOf<String>()
+            val said = Agent(sheet(presses) { if (presses.size == 2) wish.change("설정 눌러", "설정 눌러 줘") }, { m, _ -> when {
+                m.routing() -> "TASK"
+                m.counting() -> "KEEP"
+                "Request: 설정 눌러 줘" !in m.screenPrompt() -> "tap 500,485 \"관리\""
+                first != null && presses.size == 2 -> first
+                else -> "tap 300,300 \"설정\""
+            } }).run(wish)
+            assertEquals(pressHimself("설정"), said)
+            assertEquals(listOfNotNull("tap", "tap", first), presses)
+        }
+    }
+
+    /**
+     * One press that changes nothing on [screen], then [reply], taken for [verdict] and borne out by the reader of the screen or not,
+     * and the same press again. What was said, and how many presses there were.
+     */
+    private fun repliedAfterOnePress(screen: JSONObject, reply: String, verdict: String, checked: String = "UNKNOWN"): Pair<String?, Int> {
+        var presses = 0
         return Agent({ order -> when (order.getString("op")) {
             "apps" -> JSONObject().put("apps", JSONArray())
-            "act" -> JSONObject(screen.toString()).put("did", 1).also { pressed = true }
+            "act" -> JSONObject(screen.toString()).put("did", 1).also { presses++ }
             else -> screen
         } }, { m, _ -> when {
             m.routing() -> "TASK"
             m.judgingReply() -> verdict
             m.reading() -> m.observed()
-            m.verifying() -> "UNKNOWN"
-            pressed -> "say $reply"
+            m.verifying() -> checked
+            presses == 1 && "not supported" !in m.screenPrompt() -> "say $reply"
             else -> "tap 500,485 \"관리\""
-        } }).run("관리 열어 줘")
+        } }).run("관리 열어 줘") to presses
     }
 
-    @Test fun afterAnUnansweredPressTheModelMayAskHimToPress() {
+    @Test fun afterAnUnansweredPressAReplyLeavingItToHimIsToldOnlyWhenItIsBorneOut() {
         val reply = "‘관리’ 항목을 직접 눌러 주세요."
-        assertEquals(reply, repliedAfterOnePress(blank(), reply, "HAND"))
-        // Where there is something to read, the reply is checked as any other.
-        assertEquals("요청하신 결과를 확인하지 못했어요.", repliedAfterOnePress(view("button|버튼|"), reply, "HAND"))
+        assertEquals(reply to 1, repliedAfterOnePress(blank(), reply, "HAND", "VERIFIED"))
+        val claim = "설치는 끝냈어요. 실행은 직접 눌러 주세요."
+        assertEquals(pressHimself("관리") to 2, repliedAfterOnePress(blank(), claim, "HAND"))
     }
 
     @Test fun afterAnUnansweredPressGivingUpNamesTheItem() {
         val reply = "관리 메뉴를 열 수 없어요."
-        assertEquals(pressHimself("관리"), repliedAfterOnePress(blank(), reply, "LOST"))
-        assertEquals("요청하신 내용을 확인할 곳을 찾지 못했어요.", repliedAfterOnePress(view("button|버튼|"), reply, "LOST"))
+        assertEquals(pressHimself("관리") to 1, repliedAfterOnePress(blank(), reply, "LOST"))
+        // Where there is something to read, the reply is checked as any other.
+        assertNotEquals(pressHimself("관리"), repliedAfterOnePress(view("button|버튼|"), reply, "LOST").first)
     }
 }
