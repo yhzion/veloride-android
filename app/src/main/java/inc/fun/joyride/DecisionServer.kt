@@ -18,6 +18,7 @@ internal class DecisionServer private constructor(val origin: String, private va
                 post(origin + Clef.PATH, invalid, one, Clef.TIMEOUT_MS)
                 return false
             } catch (e: ServerFailure) {
+                if (e.status == 0) throw e
                 if (e.status != 401 && e.status != 403) return false
             }
         }

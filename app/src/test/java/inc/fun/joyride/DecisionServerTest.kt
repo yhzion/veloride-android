@@ -30,6 +30,17 @@ class DecisionServerTest {
         assertNull(DecisionServer.configured(chat))
     }
 
+    @Test fun anUnreachableBridgeIsNotAnAuthenticationFailure() {
+        val offline = ServerFailure("Connect to Tailscale first.")
+        val error = assertThrows(ServerFailure::class.java) {
+            bridge.test { _, key, _, _ ->
+                assertTrue(key.isEmpty())
+                throw offline
+            }
+        }
+        assertSame(offline, error)
+    }
+
     @Test fun aServerThatIgnoresAuthenticationOrAlwaysAnswersAllIsNotEnabled() {
         for (bad in listOf("missing", "invalid", "redirect", "always", "malformed", "none")) {
             val keys = mutableListOf<String>()

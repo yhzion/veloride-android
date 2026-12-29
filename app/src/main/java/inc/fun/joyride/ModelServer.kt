@@ -58,13 +58,23 @@ internal fun modelRequest(model: String, supportsDirect: Boolean, messages: JSON
 
 internal class ServerFailure(message: String, val status: Int = 0) : Exception(message)
 
+internal fun modelReply(answer: String): String {
+    val choice = try { JSONObject(answer).getJSONArray("choices").getJSONObject(0) } catch (_: JSONException) {
+        throw ServerFailure("The model server gave an answer that can’t be read.")
+    }
+    val text = choice.optJSONObject("message")?.opt("content") as? String
+    if (text.isNullOrBlank() || choice.has("finish_reason") && choice.opt("finish_reason") != "stop")
+        throw ServerFailure("The model didn’t finish its answer.", 200)
+    return text.trim()
+}
+
 /**
  * The OpenCodeX server and the model that decides. The address, the API key and the model are kept
  * encrypted, and requests go through the app's own tailnet node only.
  */
 internal class ModelServer(context: Context) {
     private val store = context.getSharedPreferences("server", Context.MODE_PRIVATE)
-    private var snapshot = store.getString("settings", null)
+    private var snapshot = synchronized(store) { store.getString("settings", null) }
     private var saved = runCatching { snapshot?.let(::read) }.getOrNull() ?: JSONObject()
 
     val origin: String get() = saved.optString("origin")
@@ -94,21 +104,22 @@ internal class ModelServer(context: Context) {
     }
 
     /** Blocks. The models of the server at [origin], which is saved once it has answered; an empty [key] keeps the saved one. */
-    fun connect(origin: String, key: String): List<String> {
+    fun connect(origin: String, key: String, active: () -> Unit): List<String> {
         val used = key.ifEmpty { if (origin == this.origin) saved.optString("key") else "" }
         val models = screenModels(request("$origin/v1/models", used, null, 15_000))
         val updated = if (origin == this.origin) JSONObject(saved.toString()) else JSONObject()
         updated.remove("decision")
-        save(updated.put("origin", origin).put("key", used))
+        save(updated.put("origin", origin).put("key", used), active)
         return models
     }
 
     /** Blocks. Saves [model] after it has shown that it can read a picture; returns how long that took in ms. */
-    fun choose(model: String): Long {
+    fun choose(model: String, active: () -> Unit): Long {
         val test = PictureTest()
         var failure: ServerFailure? = null
         // Some models take the hint to answer at once, others refuse a request that ends with it.
         for (direct in listOf(true, false)) {
+            active()
             val began = System.nanoTime()
             val reply = try { ask(model, direct, test.messages(), 60_000) } catch (e: ServerFailure) {
                 if (e.status == 401 || e.status == 0) throw e
@@ -121,7 +132,7 @@ internal class ModelServer(context: Context) {
             }
             val updated = JSONObject(saved.toString()).put("model", model).put("direct", direct)
             updated.remove("decision")
-            save(updated)
+            save(updated, active)
             return (System.nanoTime() - began) / 1_000_000
         }
         throw checkNotNull(failure)
@@ -142,11 +153,7 @@ internal class ModelServer(context: Context) {
     private fun ask(model: String, direct: Boolean, messages: JSONArray, timeoutMs: Int, think: Boolean = false): String {
         val body = modelRequest(model, direct, messages, think)
         val answer = request("$origin/v1/chat/completions", saved.optString("key"), body, timeoutMs)
-        return try {
-            JSONObject(answer).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content").trim()
-        } catch (_: JSONException) {
-            throw ServerFailure("The model server gave an answer that can’t be read.")
-        }
+        return modelReply(answer)
     }
 
     private fun request(url: String, key: String, body: JSONObject?, timeoutMs: Int): String {
@@ -182,13 +189,19 @@ internal class ModelServer(context: Context) {
         return JSONObject(String(cipher.doFinal(data, 12, data.size - 12)))
     }
 
-    private fun save(settings: JSONObject) {
+    private fun save(settings: JSONObject, active: () -> Unit = {}) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
         val data = cipher.iv + cipher.doFinal(settings.toString().toByteArray())
         val encoded = Base64.encodeToString(data, Base64.NO_WRAP)
         synchronized(store) {
-            if (snapshot != store.getString("settings", null)) throw ServerFailure("Settings changed. Reopen Veloride.")
+            active()
+            val current = store.getString("settings", null)
+            if (snapshot != current) {
+                snapshot = current
+                saved = runCatching { current?.let(::read) }.getOrNull() ?: JSONObject()
+                throw ServerFailure("Settings changed. Try again.")
+            }
             if (!store.edit().putString("settings", encoded).commit()) {
                 store.edit().putString("settings", snapshot).apply()
                 throw ServerFailure("Couldn’t save the server settings.")

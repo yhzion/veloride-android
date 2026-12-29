@@ -68,6 +68,7 @@ open class MainActivity internal constructor(
     private var popup: PopupMenu? = null
     private var dialog: AlertDialog? = null
     private var testingDecision: Job? = null
+    private var testingModel: Job? = null
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -124,6 +125,7 @@ open class MainActivity internal constructor(
 
     private fun show(next: Page, rebuild: Boolean = false) {
         if (::page.isInitialized && page == next && !rebuild) return
+        testingModel?.cancel()
         offerWidget = false
         page = next
         val intro = (current as? WelcomeView)?.takeIf {
@@ -318,9 +320,9 @@ open class MainActivity internal constructor(
         val view = current as? ModelView ?: return
         val origin = serverOrigin(typed) ?: return view.show(getString(R.string.server_wrong), failed = true)
         view.show(getString(R.string.server_connecting), busy = true)
-        lifecycleScope.launch {
+        testingModel = lifecycleScope.launch {
             try {
-                val models = withContext(Dispatchers.IO) { server.connect(origin, key.trim()) }
+                val models = withContext(Dispatchers.IO) { server.connect(origin, key.trim()) { ensureActive() } }
                 if (models.isEmpty()) return@launch view.show(getString(R.string.server_no_models), failed = true)
                 view.show("")
                 chooseModel(view, models)
@@ -337,9 +339,9 @@ open class MainActivity internal constructor(
             .setSingleChoiceItems(models.toTypedArray(), models.indexOf(server.model)) { chosen, which ->
                 chosen.dismiss()
                 view.show(getString(R.string.model_testing, models[which]), busy = true)
-                lifecycleScope.launch {
+                testingModel = lifecycleScope.launch {
                     try {
-                        val ms = withContext(Dispatchers.IO) { server.choose(models[which]) }
+                        val ms = withContext(Dispatchers.IO) { server.choose(models[which]) { ensureActive() } }
                         view.chosen(getString(R.string.model_ready, models[which], ms / 1000f))
                     } catch (e: ServerFailure) {
                         view.show(e.message.orEmpty(), failed = true)

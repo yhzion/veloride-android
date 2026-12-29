@@ -1,6 +1,7 @@
 package inc.`fun`.joyride.skydive
 
 import inc.`fun`.joyride.ServerFailure
+import inc.`fun`.joyride.modelReply
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
@@ -29,6 +30,7 @@ class ClefTest {
         var outcome: (JSONObject) -> Unit = {}
         var decision: ((JSONObject) -> String)? = { all }
         var verify: (Boolean) -> String = { "VERIFIED" }
+        var countAnswer: String? = null
         var enough = 1
         var proposal: () -> String = { "tap \"크게\"" }
 
@@ -62,7 +64,7 @@ class ClefTest {
                     rules.startsWith("Read how the owner's new turns") -> "UNCLEAR"
                     data.contains("Pressed:") -> {
                         events += "count"
-                        if (level - 5 >= enough) "ALL" else "MORE"
+                        countAnswer?.let(::modelReply) ?: if (level - 5 >= enough) "ALL" else "MORE"
                     }
                     rules.startsWith("You operate") -> proposal()
                     else -> error("unexpected prompt: ${rules.take(36)}")
@@ -89,6 +91,23 @@ class ClefTest {
         assertNull(s.run())
         assertEquals(listOf("tap:1", "decision", "verify", "look"), s.events)
         assertEquals(6, s.level)
+    }
+
+    @Test fun anExhaustedModelCannotAuthorizeAnotherPress() {
+        for ((reason, text) in listOf("length" to "MORE", "stop" to " ", "length" to "", "stop" to "MORE")) {
+            val s = Scene("두 칸 높여 줘")
+            s.decision = { more }
+            s.countAnswer = """{"choices":[{"finish_reason":"$reason","message":{"content":"$text"}}]}"""
+            s.proposal = { if (s.level == 7) "done" else "tap \"크게\"" }
+            val result = s.run()
+            if (reason == "stop" && text == "MORE") {
+                assertNull(result)
+                assertEquals(7, s.level)
+            } else {
+                assertTrue(result.orEmpty().contains("didn’t finish"))
+                assertEquals(6, s.level)
+            }
+        }
     }
 
     @Test fun aWrongAllCannotSuppressTheNormalCheckOrUseAnOldTarget() {
