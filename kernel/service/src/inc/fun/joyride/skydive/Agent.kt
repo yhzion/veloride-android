@@ -768,11 +768,12 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 "model" to answer, "ms" to ms(began))
             if (current() !== turn) return@repeat
             val proposal = understand(answer, view)
-            // A batch must not pass a corrected control without checking its count first.
+            // A batch must not bypass a pending count check or replay an unread press.
             val batch = proposal.steps
             val packageName = view.getString("package")
-            val repeatedAt = if (turn.said.size > 1 && batch.size > 1) batch.indexOfFirst { step ->
-                step.button?.let { presses[packageName to it] } != null
+            val repeatedAt = if (batch.size > 1 && presses.isNotEmpty()) batch.indexOfFirst { step ->
+                val prior = step.button?.let { presses[packageName to it] }
+                prior != null && (prior.unseen || turn.said.size > 1)
             } else -1
             val reply = if (repeatedAt < 0) proposal else Reply(batch.take(maxOf(1, repeatedAt)))
             if (think > 0) think--
@@ -860,7 +861,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 if (current() !== turn) return@repeat
                 if (!next.revise(turn, scope)) return restatePresses()
             }
-            if (next != null && next.unseen && turn.said.size > 1) return restatePresses()
+            if (next?.unseen == true) return restatePresses()
             val times = when {
                 next == null -> 0
                 next.corrected -> next.times
@@ -1006,12 +1007,15 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 for (step in did) {
                     val name = step.button
                     if (name == null) {
-                        consecutive = 0
+                        if (step.order.getString("do") !in setOf("wait", "scroll")) consecutive = 0
                         continue
                     }
                     val count = presses.getOrPut(pkg to name) { PressCount(name, turn) }
-                    consecutive = if (dead) 0 else if (count === lastPress) consecutive + 1 else 1
-                    if (!dead) count.successful++
+                    if (count !== lastPress) consecutive = 0
+                    if (!dead) {
+                        consecutive++
+                        count.successful++
+                    }
                     lastPress = count
                 }
                 // A map or a video shows another result with the same controls.

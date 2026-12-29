@@ -202,7 +202,7 @@ class AgentTest {
             JSONObject().put("did", 1).put("refused", "element moved; nothing done").put("unseen", "nothing readable in front")
         }
         assertTrue("tap \"시작\" -> FAILED: element moved" in seen[1])
-        assertEquals(2, orders.size)
+        assertEquals(1, orders.size)
     }
 
     private val stopped = view("button|시작|")
@@ -891,6 +891,66 @@ class AgentTest {
             assertEquals(1, taps)
             assertTrue(agent.finish(wish.revision, said)!!.restate)
             assertTrue("could not be read" in agent.done().single().second.single())
+        }
+    }
+
+    @Test fun missingReadbackOfASecondPressDoesNotAuthorizeAThird() {
+        for (again in listOf("tap \"크게\"", "tap \"크게\" \"크게\"")) {
+            var taps = 0
+            val wish = Asked("음량 두 칸 올려 줘")
+            fun screen() = view("button|크게|", "item|음량 $taps|")
+            val agent = Agent({ order -> when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "act" -> {
+                    taps += order.list("steps").size
+                    assertTrue("Over-pressed: $taps", taps <= 2)
+                    if (taps == 2) JSONObject().put("did", 1).put("unseen", "no picture") else screen().put("did", 1)
+                }
+                else -> screen()
+            } }, { m, _ -> when {
+                m.routing() -> "TASK"
+                m.getJSONObject(m.length() - 1).optString("content").contains("Pressed:") -> "MORE"
+                taps < 2 -> "tap \"크게\""
+                else -> again
+            } })
+            val said = agent.run(wish)
+            assertNotNull(said)
+            assertTrue(agent.finish(wish.revision, said)!!.restate)
+            assertEquals(2, taps)
+        }
+    }
+
+    @Test fun aPauseOrPaceChangeDoesNotStartANewAdjustment() {
+        for (pause in listOf("wait", "scroll down")) for (slower in listOf(false, true)) {
+            val wish = Asked("글자 두 단계 더 크게 해 줘")
+            var paused = false
+            var level = 0
+            fun screen() = view("button|크게|", "item|크기 $level|")
+            val agent = Agent({ order -> when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "act" -> {
+                    val step = order.list("steps").single().getString("do")
+                    if (step == "tap") assertTrue("Repeated after $pause", ++level <= 2) else {
+                        assertEquals(pause.substringBefore(' '), step)
+                        paused = true
+                        if (slower) wish.change("아니 천천히 눌러 줘", "글자 두 단계 더 천천히 크게 해 줘")
+                    }
+                    screen().put("did", 1)
+                }
+                else -> screen()
+            } }, { m, _ -> when {
+                m.routing() -> "TASK"
+                m.counting() -> "KEEP"
+                m.verifying() -> if (level == 2) "VERIFIED" else "MORE"
+                m.getJSONObject(m.length() - 1).optString("content").startsWith("Old request:") -> "NONE"
+                m.getJSONObject(m.length() - 1).optString("content").contains("Pressed:") ->
+                    if ("Pressed: 2 times" in m.getJSONObject(m.length() - 1).getString("content")) "ALL" else "MORE"
+                !paused && level == 1 -> pause
+                else -> "tap \"크게\""
+            } })
+            assertNull(agent.run(wish))
+            assertTrue(paused)
+            assertEquals(2, level)
         }
     }
 
