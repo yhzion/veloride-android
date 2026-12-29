@@ -24,7 +24,7 @@ import android.widget.NumberPicker;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.PopupWindow;
-import android.widget.ScrollView;
+import android.widget.HorizontalScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.FileDescriptor;
@@ -69,18 +69,28 @@ public final class Stage extends Activity {
             case "late" -> late(all);
             case "chips", "few" -> chips(all);
             case "fields" -> fields(all);
-            case "rows", "nested", "floating" -> all.post(() -> lists(all, getIntent().getStringExtra("scene")));
+            case "rows", "nested", "floating", "pager", "feed", "cards", "pages", "banners", "gridSheet", "pageList", "nestedGrid", "gridFeed",
+                    "firstBanners", "middleBanners", "wideGrid", "endPage" -> all.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                    if (r <= l || b <= t || (r - l > b - t) != getIntent().getBooleanExtra("side", false)) return;
+                    all.removeOnLayoutChangeListener(this);
+                    all.post(() -> lists(all, getIntent().getStringExtra("scene")));
+                }
+            });
             case "posts" -> posts(all);
             case "grid" -> grid(all);
             case "corners" -> corners(all);
             case "cart" -> cart(all);
             case "shop" -> shop(all);
+            case "captions" -> captions(all);
             case "submit" -> submit(all);
-            case "append", "suffix", "privateEdit", "disabledEdit", "protectedEdit" -> note(all, getIntent().getStringExtra("scene"));
+            case "append", "suffix", "movingEdit", "movingSuffix", "changedOnFocus", "wrapped", "privateEdit", "disabledEdit", "protectedEdit" -> note(all, getIntent().getStringExtra("scene"));
             case "contacts", "afterTap", "afterHold", "acrossPrice" -> contacts(all, getIntent().getStringExtra("scene"));
             case "adjust" -> controls(all);
             case "waiting" -> waiting(all);
+            case "guide" -> guide(all);
             case "unnamed" -> unnamed(all);
+            case "twins", "clock", "draft", "mapIcons", "hiddenSend" -> icons(all, getIntent().getStringExtra("scene"));
             case "limit" -> limit(all);
             case "toast" -> toast(all);
             default -> { }
@@ -100,6 +110,24 @@ public final class Stage extends Activity {
         Button b = button(name, null);
         b.setClickable(true);
         return b;
+    }
+
+    private void guide(FrameLayout all) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(40, 220, 40, 0);
+        all.addView(rows);
+        status = button("사진첩 사용 안내", null);
+        status.setClickable(false);
+        rows.addView(status);
+        rows.addView(button("다음", () -> {
+            count("next");
+            status.setText(switch (status.getText().toString()) {
+                case "사진첩 사용 안내" -> "첫 사진";
+                case "첫 사진" -> "두 번째 사진";
+                default -> "지나침";
+            });
+        }));
     }
 
     private void buttons(FrameLayout all, boolean moving) {
@@ -338,6 +366,36 @@ public final class Stage extends Activity {
     private final TextView[] cities = new TextView[2];
 
     /** The same two empty buttons, even when a row is reused for a different city. */
+    private TextView timer;
+
+    private void icons(FrameLayout all, String scene) {
+        LinearLayout row = new LinearLayout(this);
+        if (scene.equals("mapIcons")) {
+            // A themed Button would be elevated above the entire row, unlike the map surface.
+            View map = new View(this);
+            map.setOnClickListener(v -> count("map"));
+            all.addView(map);
+            LinearLayout search = new LinearLayout(this);
+            field(search, "Search", android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH, android.text.InputType.TYPE_CLASS_TEXT);
+            all.addView(search, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 150, Gravity.BOTTOM));
+        }
+        column(all).addView(row);
+        if (scene.equals("draft") || scene.equals("hiddenSend")) {
+            row.setClickable(scene.equals("hiddenSend"));
+            field(row, "Draft", android.view.inputmethod.EditorInfo.IME_ACTION_DONE, android.text.InputType.TYPE_CLASS_TEXT).setText("안녕하세요");
+        } else if (scene.equals("clock")) {
+            timer = new TextView(this);
+            timer.setText("00:12");
+            row.addView(timer, new LinearLayout.LayoutParams(0, 150, 1));
+        } else {
+            row.addView(button("", () -> count("left")), new LinearLayout.LayoutParams(0, 150, 1));
+        }
+        Button icon = button("", () -> count("right"));
+        icon.setOnLongClickListener(v -> { count("held"); return true; });
+        if (scene.equals("hiddenSend")) icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        row.addView(icon, new LinearLayout.LayoutParams(220, 150));
+    }
+
     private void unnamed(FrameLayout all) {
         LinearLayout rows = new LinearLayout(this);
         rows.setOrientation(LinearLayout.VERTICAL);
@@ -450,6 +508,39 @@ public final class Stage extends Activity {
         rows.addView(button("포장 주문하기", () -> count("order")));
         compass = button("상품 · 9,900원 · 5초", () -> count("clock"));
         rows.addView(compass);
+    }
+
+    private void captions(FrameLayout all) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(40, 160, 40, 0);
+        all.addView(rows);
+        for (String caption : new String[] {"Allow", "Alloy", "확인"}) {
+            LinearLayout word = new LinearLayout(this);
+            word.setOnClickListener(v -> count(caption));
+            for (int i = 0; i < caption.length(); i++) {
+                android.widget.TextView letter = new android.widget.TextView(this);
+                letter.setText(caption.substring(i, i + 1));
+                letter.setTextSize(26);
+                word.addView(letter);
+            }
+            rows.addView(word);
+        }
+        LinearLayout picker = new LinearLayout(this) {
+            @Override public void onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo node) {
+                super.onInitializeAccessibilityNodeInfo(node);
+                node.setClassName("android.widget.NumberPicker");
+                node.addAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
+            }
+        };
+        picker.setOnClickListener(v -> count("month"));
+        TextView value = new TextView(this) {
+            @Override public CharSequence getAccessibilityClassName() { return "android.widget.EditText"; }
+        };
+        value.setText("월");
+        value.setTextSize(26);
+        picker.addView(value);
+        rows.addView(picker);
     }
 
     /** A low row that goes on to the right, above a list that goes on downwards. */
@@ -597,6 +688,28 @@ public final class Stage extends Activity {
         return view;
     }
 
+    private final ArrayList<HorizontalScrollView> horizontal = new ArrayList<>();
+
+    private HorizontalScrollView across() {
+        HorizontalScrollView view = new HorizontalScrollView(this);
+        view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        horizontal.add(view);
+        return view;
+    }
+
+    private void directions(View row, boolean collection) {
+        row.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.removeAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT);
+                info.removeAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT);
+                info.removeAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP);
+                info.removeAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN);
+                info.setCollectionInfo(collection ? android.view.accessibility.AccessibilityNodeInfo.CollectionInfo.obtain(1, 4, false) : null);
+            }
+        });
+    }
+
     private void lists(FrameLayout all, String scene) {
         int wide = ViewGroup.LayoutParams.MATCH_PARENT;
         int height = all.getHeight() * 4 / 5;
@@ -606,17 +719,81 @@ public final class Stage extends Activity {
             pair.addView(column("Row", 200, height / 16), new LinearLayout.LayoutParams(0, height, 2));
             pair.addView(column("Other", 40, height / 10), new LinearLayout.LayoutParams(0, height, 3));
             all.addView(pair, middle);
-        } else if (scene.equals("nested")) {
+        } else if (scene.equals("wideGrid")) {
+            LinearLayout pair = new LinearLayout(this);
+            Watched grid = column("Grid", 50, height / 12);
+            directions(grid, false);
+            pair.addView(column("Menu", 50, height / 12), new LinearLayout.LayoutParams(0, height, 1));
+            pair.addView(grid, new LinearLayout.LayoutParams(0, height, 3));
+            all.addView(pair, middle);
+        } else if (scene.equals("gridSheet")) {
+            all.addView(column("Back", 50, height / 10), middle);
+            Watched grid = column("Grid", 50, height / 12);
+            directions(grid, false);
+            grid.setElevation(12);
+            all.addView(grid, new FrameLayout.LayoutParams(wide, height / 2, Gravity.CENTER));
+        } else if (scene.equals("pager") || scene.equals("pages") || scene.equals("pageList") || scene.equals("endPage")) {
+            HorizontalScrollView pager = across();
+            LinearLayout pages = new LinearLayout(this);
+            pages.setOrientation(LinearLayout.HORIZONTAL);
+            if (scene.equals("pageList") || scene.equals("endPage")) {
+                directions(pager, false);
+                LinearLayout page = new LinearLayout(this);
+                page.setOrientation(LinearLayout.VERTICAL);
+                page.addView(label("Heading"), new LinearLayout.LayoutParams(wide, height / 3));
+                Watched nested = column("Inside", 60, height / 12);
+                page.addView(nested, new LinearLayout.LayoutParams(wide, height * 2 / 3));
+                if (scene.equals("endPage")) nested.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                    if (or == ol) v.scrollTo(0, nested.getChildAt(0).getHeight() - nested.getHeight());
+                });
+                pages.addView(page, new LinearLayout.LayoutParams(all.getWidth(), height));
+            } else if (scene.equals("pages")) {
+                directions(pager, false);
+                LinearLayout page = new LinearLayout(this);
+                page.setOrientation(LinearLayout.VERTICAL);
+                for (String text : new String[] {"Heading", "Image", "More"})
+                    page.addView(label(text), new LinearLayout.LayoutParams(wide, height / 3));
+                pages.addView(page, new LinearLayout.LayoutParams(all.getWidth(), height));
+            } else pages.addView(column("Page", 80, height / 10), new LinearLayout.LayoutParams(all.getWidth(), height));
+            pages.addView(label("Next"), new LinearLayout.LayoutParams(all.getWidth(), height));
+            pager.addView(pages, new FrameLayout.LayoutParams(all.getWidth() * 2, height));
+            all.addView(pager, middle);
+        } else if (scene.equals("feed") || scene.equals("cards") || scene.equals("banners") || scene.equals("gridFeed")
+                || scene.equals("firstBanners") || scene.equals("middleBanners")) {
+            Watched outer = new Watched("Feed");
+            boolean last = scene.equals("banners") || scene.equals("gridFeed");
+            if (scene.equals("gridFeed")) directions(outer, false);
+            LinearLayout content = new LinearLayout(this);
+            content.setOrientation(LinearLayout.VERTICAL);
+            for (int i = 0; i < 32; i++) {
+                HorizontalScrollView row = across();
+                if (!scene.equals("feed")) directions(row, scene.equals("cards"));
+                LinearLayout cards = new LinearLayout(this);
+                int count = last || scene.endsWith("Banners") ? 2 : 4;
+                for (int j = 0; j < count; j++) cards.addView(label("Card " + i + ":" + j), new LinearLayout.LayoutParams(all.getWidth() * 2 / count, height / 4));
+                row.addView(cards, new FrameLayout.LayoutParams(all.getWidth() * 2, height / 4));
+                content.addView(row, new LinearLayout.LayoutParams(wide, height / 4));
+                if (last || scene.equals("middleBanners")) row.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                    if (or == ol) v.scrollTo(last ? all.getWidth() : all.getWidth() / 2, 0);
+                });
+            }
+            outer.addView(content);
+            all.addView(outer, middle);
+        } else if (scene.equals("nested") || scene.equals("nestedGrid")) {
             Watched outer = new Watched("Outer");
             LinearLayout content = new LinearLayout(this);
             content.setOrientation(LinearLayout.VERTICAL);
             content.addView(label("Outside"), new LinearLayout.LayoutParams(wide, height * 2 / 5));
             Watched inner = column("Inner", 40, height / 12);
+            if (scene.equals("nestedGrid")) directions(inner, false);
             inner.setNestedScrollingEnabled(true);
             content.addView(inner, new LinearLayout.LayoutParams(wide, height * 3 / 5));
-            content.addView(new View(this), new LinearLayout.LayoutParams(wide, height));
+            content.addView(new View(this), new LinearLayout.LayoutParams(wide, scene.equals("nestedGrid") ? height / 8 : height));
             outer.addView(content);
             all.addView(outer, middle);
+            if (scene.equals("nestedGrid")) outer.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                if (or == ol) v.scrollTo(0, height / 8);
+            });
         } else {
             all.addView(column("Back", 60, height / 12), middle);
             LinearLayout panel = new LinearLayout(this);
@@ -712,7 +889,7 @@ public final class Stage extends Activity {
         note.setInputType(android.text.InputType.TYPE_CLASS_TEXT | (scene.equals("privateEdit")
                 ? android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD : android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE));
         note.setEnabled(!scene.equals("disabledEdit"));
-        note.setText(scene.equals("suffix") ? "내일 회의 내일" : "첫 줄  \n  두 번째  ");
+        note.setText(scene.equals("suffix") || scene.equals("movingSuffix") ? "내일 회의 내일" : "첫 줄  \n  두 번째  ");
         note.setSelection(1);
         note.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
         note.setOnEditorActionListener((v, action, event) -> { count("enter"); return true; });
@@ -724,6 +901,19 @@ public final class Stage extends Activity {
             @Override public void afterTextChanged(android.text.Editable text) { }
         });
         LinearLayout column = column(all);
+        if (scene.equals("wrapped")) column.setClickable(true);
+        if (scene.startsWith("moving") || scene.equals("changedOnFocus")) {
+            column.setFocusableInTouchMode(true);
+            column.requestFocus();
+            View space = new View(this);
+            column.addView(space, new LinearLayout.LayoutParams(1, 0, 1));
+            note.setOnFocusChangeListener((v, focused) -> {
+                if (!focused) return;
+                space.setVisibility(View.GONE);
+                if (scene.equals("changedOnFocus")) note.setText("첫 줄 \n  두 번째  ");
+                v.post(() -> getSystemService(android.view.inputmethod.InputMethodManager.class).showSoftInput(v, 0));
+            });
+        }
         column.addView(note, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 360));
         column.addView(button("전송", () -> count("sent")));
     }
@@ -858,6 +1048,8 @@ public final class Stage extends Activity {
     @Override protected void onNewIntent(android.content.Intent now) {
         super.onNewIntent(now);
         switch (String.valueOf(now.getStringExtra("scene"))) {
+            case "tick" -> timer.setText("00:13");
+            case "jump" -> timer.setText("03:17");
             case "rename" -> {
                 bus.setText(renamed++ == 0 ? "341 · 5분 후" : "999 · 7분 후");
                 compass.setText("North " + renamed * 20);
@@ -925,6 +1117,10 @@ public final class Stage extends Activity {
 
     @Override public synchronized void dump(String prefix, FileDescriptor fd, PrintWriter out, String[] args) {
         out.println("STAGE " + counts);
+        out.println("ORIENTATION " + getResources().getConfiguration().orientation);
+        if (!horizontal.isEmpty()) out.println("ACROSS " + horizontal.stream().mapToInt(View::getScrollX).sum());
+        if (!horizontal.isEmpty()) out.println("SCROLLABLE " + horizontal.stream().allMatch(v -> v.canScrollHorizontally(1) || v.canScrollHorizontally(-1)));
+        if (!horizontal.isEmpty()) out.println("LAST " + horizontal.stream().allMatch(v -> !v.canScrollHorizontally(1) && v.canScrollHorizontally(-1)));
         if (!lists.isEmpty()) {
             Map<String, Object> readings = new TreeMap<>();
             lists.forEach((name, list) -> readings.put(name, list.report()));

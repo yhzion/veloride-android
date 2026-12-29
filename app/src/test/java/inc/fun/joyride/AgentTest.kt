@@ -1,5 +1,7 @@
 package inc.`fun`.joyride.skydive
 
+import inc.`fun`.joyride.ServerFailure
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -173,6 +175,7 @@ class AgentTest {
         } }, { m, _ -> when {
             m.routing() -> "TASK"
             m.verifying() -> "UNKNOWN"
+            "Before the earlier press:" in m.getJSONObject(m.length() - 1).optString("content") -> "SAME"
             "\nPressed: " in m.getJSONObject(m.length() - 1).get("content").toString() -> "MORE"
             else -> { seen += m.screenPrompt(); replies[minOf(seen.size, replies.size) - 1] }
         } }).run("시작해 줘")
@@ -200,7 +203,7 @@ class AgentTest {
             JSONObject().put("did", 1).put("refused", "element moved; nothing done").put("unseen", "nothing readable in front")
         }
         assertTrue("tap \"시작\" -> FAILED: element moved" in seen[1])
-        assertEquals(2, orders.size)
+        assertEquals(1, orders.size)
     }
 
     private val stopped = view("button|시작|")
@@ -210,6 +213,9 @@ class AgentTest {
     private fun JSONArray.observed() = "OBSERVED: " + screenPrompt().substringAfter("App in front: ")
     private fun JSONArray.verifying() = getJSONObject(0).optString("content").startsWith("Independently check")
     private fun JSONArray.routing() = getJSONObject(0).optString("content").startsWith("Decide what the owner wants")
+    private fun JSONArray.judgingReply() = getJSONObject(length() - 1).optString("content").startsWith("Request to a phone assistant:")
+    private fun JSONArray.counting() = getJSONObject(0).optString("content").startsWith("Read how the owner's new turns affect")
+    private fun JSONArray.countTurns() = JSONObject(getJSONObject(length() - 1).getString("content")).getJSONArray("turns")
     private fun JSONArray.screenPrompt() = getJSONObject(length() - 1).getJSONArray("content").getJSONObject(1).getString("text")
 
     /** Gives [replies] one after the other, and finds that what is not on a screen is no answer. */
@@ -222,8 +228,8 @@ class AgentTest {
                 messages.reading() -> messages.observed()
                 messages.verifying() -> "VERIFIED"
                 asked.startsWith("Request: ") && "\nPressed: " in asked -> "MORE"
-                !asked.startsWith("Request to a phone assistant") -> { thought += think; left.removeAt(0) }
-                "화면에 없" in asked.substringAfter("\nIts reply: ").substringBefore("\nFACT:") -> "LOST"
+                !messages.judgingReply() -> { thought += think; left.removeAt(0) }
+                "화면에 없" in asked.substringAfter("\nIts reply: ") -> "LOST"
                 else -> "FACT"
             }
         }
@@ -312,7 +318,7 @@ class AgentTest {
                     "UNKNOWN"
                 } else "MORE"
             }
-            m.length() == 1 -> "FACT"
+            m.judgingReply() -> "FACT"
             else -> if (decisions++ == 0) "say 노래를 껐어요." else "done"
         } })
         assertEquals("요청하신 결과를 확인하지 못했어요.", agent.run("노래 꺼 줘"))
@@ -440,7 +446,7 @@ class AgentTest {
         } }, { m, _ -> when {
             m.routing() -> "TASK"
             m.reading() -> m.observed()
-            m.length() == 1 -> "LOST"
+            m.judgingReply() -> "LOST"
             m.verifying() -> if (screensVisited == 2 && "안내 중" in m.screenPrompt()) "VERIFIED" else "MORE"
             else -> plan.removeFirst().also {
                 if (it.startsWith("open")) assertTrue("check saved information" in m.toString())
@@ -459,7 +465,7 @@ class AgentTest {
 
     @Test fun searchEndsWhenTheThingIsNowhere() {
         assertEquals("요청하신 내용을 확인할 곳을 찾지 못했어요.", Agent(settings(), { messages, _ ->
-            if (messages.routing()) "TASK" else if (messages.reading()) messages.observed() else if (messages.length() == 1) "LOST" else "say 이 화면에 없어요."
+            if (messages.routing()) "TASK" else if (messages.reading()) messages.observed() else if (messages.judgingReply()) "LOST" else "say 이 화면에 없어요."
         }).run("버전이 뭐야?"))
         // In and out of the same section is no search either.
         assertEquals("여러 곳을 찾아봤지만 못 찾았어요. 찾아본 곳: 설정, 일반", Agent(settings(), { messages, _ ->
@@ -485,7 +491,7 @@ class AgentTest {
                 messages.routing() -> "TASK"
                 messages.reading() -> messages.observed()
                 messages.verifying() -> "VERIFIED"
-                messages.length() == 1 -> "WAIT"
+                messages.judgingReply() -> "WAIT"
                 else -> replies.removeAt(0)
             }
         }).run("휴대전화 정보로 가 줘")
@@ -517,7 +523,7 @@ class AgentTest {
                 if (asked.size == 2) wish.change("아니 휴대전화 정보로", "휴대전화 정보로 가 줘")
                 replies.removeAt(0)
             }
-        }).run { wish.words })
+        }).run(wish))
         // The press that was chosen before he said it is not carried out.
         assertEquals(2, orders.size)
         assertTrue("\nRequest: 휴대전화 정보로 가 줘\n(Made for his old request and not wanted any more: 일반 화면." in asked[2])
@@ -550,7 +556,7 @@ class AgentTest {
                 "tap \"조명\""
             }
         } })
-        assertNull(agent.run { wish.words })
+        assertNull(agent.run(wish))
         assertTrue(offeredCorrection)
         assertEquals(3, attempts)
     }
@@ -668,39 +674,800 @@ class AgentTest {
                 val asked = m.getJSONObject(m.length() - 1).get("content").toString()
                 when {
                     m.routing() -> "TASK"
+                    m.counting() -> {
+                        assertEquals("아니 네 명", m.countTurns().getString(0))
+                        "TOTAL"
+                    }
                     m.verifying() -> if (adults == 4) "VERIFIED" else "MORE"
                     asked.startsWith("Old request: ") -> "NONE"
                     "\nPressed: " in asked -> {
                         // What was pressed before he corrected himself counts as well.
-                        if (corrected && adults == 3) wish.change("아니 네 명", "성인 네 명으로 해 줘")
+                        if (corrected && adults == 3 && wish.said.size == 1) wish.change("아니 네 명", "성인 네 명으로 해 줘")
                         if ("Pressed: 3 times" in asked) "ALL" else "MORE"
                     }
                     else -> "tap \"더하기\""
                 }
-            }).run { wish.words })
+            }).run(wish))
             assertEquals(4, adults)
         }
     }
 
+    @Test fun aCorrectedTotalCountsEarlierPressesEvenWhenTheOriginalRequestSaidMore() {
+        for (correction in listOf("아니 세 단계", "아니 세 단계로 정정할게", "아니 세 단계 더 크게", "두 단계 말고 세 단계 더 크게",
+            "아니 총 세 단계로 해 줘", "한 단계 더 말고 세 단계 더 크게", "아니 세 개로 해 줘", "아니 세 명", "No, make it three",
+            "두 단계 말고 한 단계만 더 크게 해 줘", "아니 11단계 더 크게", "아니 열한 단계 더 크게", "총 셋으로 해 줘", "총 둘", "총 하나",
+            "조금 더 말고 세 단계로 해 줘", "그거 말고 세 단계로 해 줘", "Instead of one more, make it three",
+            "아니 3도 올려 줘", "아니 3분으로 해 줘", "아니 셋이요", "No, make it fifteen")) {
+            val target = when {
+                "한 단계만" in correction -> 1
+                "총 하나" in correction -> 1
+                "총 둘" in correction -> 2
+                "열한" in correction || "11" in correction -> 11
+                "fifteen" in correction -> 15
+                else -> 3
+            }
+            val start = if ("make it fifteen" in correction) 12 else 0
+            val pressesNeeded = target - start
+            val revised = if (start == 0) "글자 $target 단계 더 크게 해 줘" else "글자 크기를 $target 로 맞춰 줘"
+            var presses = 0
+            val wish = Asked("글자 두 단계 더 크게 해 줘")
+            fun screen() = view("button|크게|", "item|${start + presses}|")
+            val agent = Agent({ order -> when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "act" -> {
+                    if (++presses == 1) {
+                        wish.change("하나 더", "글자 한 단계 더 크게 해 줘")
+                        wish.change(correction, revised)
+                    }
+                    screen().put("did", 1)
+                }
+                else -> screen()
+            } }, { m, _ -> when {
+                m.routing() -> "TASK"
+                m.counting() -> {
+                    val turns = m.countTurns()
+                    assertEquals(2, turns.length())
+                    assertEquals("하나 더", turns.getString(0))
+                    assertEquals(correction, turns.getString(1))
+                    "TOTAL"
+                }
+                m.verifying() -> if (start + presses == target) "VERIFIED" else "MORE"
+                m.getJSONObject(m.length() - 1).optString("content").startsWith("Old request:") -> "NONE"
+                m.getJSONObject(m.length() - 1).optString("content").contains("Pressed:") ->
+                    if ("Pressed: $pressesNeeded time" in m.getJSONObject(m.length() - 1).getString("content")) "ALL" else "MORE"
+                else -> "tap \"크게\""
+            } })
+            assertNull(correction, agent.run(wish))
+            assertEquals(correction, target, start + presses)
+        }
+    }
+
     @Test fun oneMoreIsNotCreditedWithThePressBeforeItWasAskedFor() {
+        for (words in listOf("조금만 더", "아니 조금만 더", "아니 한 번 더", "No, one more", "빨리 말고 천천히 한 번 더"))
+            for (pace in listOf("천천히 해", "빨리 말고 천천히 해 줘", "아니 세게 눌러 줘", "아니 이번에는 천천히 눌러 줘", "아니 이 버튼 천천히")) {
+                oneMore(words, pace, queued = true)
+                oneMore(words, pace, queued = false)
+            }
+    }
+
+    private fun oneMore(words: String, pace: String, queued: Boolean) {
         var size = 1
+        var keptPace = queued
+        var interpretedExtra = false
         val wish = Asked("글자 크게 해 줘")
         fun screen() = view("button|크게|", "item|$size|")
         assertNull(Agent({ order -> when (order.getString("op")) {
             "apps" -> JSONObject().put("apps", JSONArray())
             "act" -> {
-                if (++size == 2) wish.change("조금만 더", "글자 조금 더 크게 해 줘")
+                if (++size == 2) {
+                    wish.change(words, "글자 조금 더 크게 해 줘")
+                    if (queued) wish.change(pace, "글자 조금 더 천천히 크게 해 줘")
+                }
                 screen().put("did", 1)
             }
             else -> screen()
         } }, { m, _ -> when {
             m.routing() -> "TASK"
+            m.counting() -> {
+                val turns = m.countTurns()
+                if (interpretedExtra) {
+                    assertEquals(listOf(pace), List(turns.length()) { turns.getString(it) })
+                    "KEEP"
+                } else {
+                    assertEquals(if (queued) listOf(words, pace) else listOf(words), List(turns.length()) { turns.getString(it) })
+                    interpretedExtra = true
+                    "EXTRA"
+                }
+            }
             m.verifying() -> "VERIFIED"
             m.getJSONObject(m.length() - 1).optString("content").startsWith("Old request:") -> "NONE"
             m.getJSONObject(m.length() - 1).optString("content").contains("Pressed:") -> "ALL"
-            else -> "tap \"크게\""
-        } }).run { wish.words })
+            else -> {
+                if (interpretedExtra && !keptPace) {
+                    keptPace = true
+                    wish.change(pace, "글자 조금 더 천천히 크게 해 줘")
+                }
+                "tap \"크게\""
+            }
+        } }).run(wish))
         assertEquals(3, size)
+    }
+
+    @Test fun anUnresolvedCountRevisionCannotAuthorizeAnotherPress() {
+        for (failure in listOf("UNCLEAR", "EXTRA or TOTAL", "", "route unavailable", "scope unavailable", "next step unavailable", "completion unavailable", "cancelled")) {
+            val wish = Asked("글자 두 단계 더 크게 해 줘")
+            var presses = 0
+            fun screen() = view("button|크게|", "item|$presses|")
+            val cancelled = CancellationException("stopped")
+            fun revise() = wish.change("아니 두 번 더", "글자 두 번 더 크게 해 줘")
+            val agent = Agent({ order -> when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "act" -> {
+                    assertEquals(1, ++presses)
+                    if (failure !in setOf("next step unavailable", "completion unavailable")) revise()
+                    screen().put("did", 1)
+                }
+                else -> screen()
+            } }, { m, _ -> when {
+                m.routing() -> {
+                    if (presses != 0 && failure == "route unavailable") throw ServerFailure("offline")
+                    "TASK"
+                }
+                m.counting() -> {
+                    if (failure == "scope unavailable") throw ServerFailure("timeout")
+                    if (failure == "cancelled") throw cancelled
+                    failure
+                }
+                m.verifying() -> {
+                    assertEquals("completion unavailable", failure)
+                    revise()
+                    throw ServerFailure("offline")
+                }
+                presses == 1 && failure == "next step unavailable" -> {
+                    revise()
+                    throw ServerFailure("offline")
+                }
+                presses == 1 && failure == "completion unavailable" -> "done"
+                else -> "tap \"크게\""
+            } })
+            if (failure == "cancelled") {
+                assertSame(cancelled, assertThrows(CancellationException::class.java) { agent.run(wish) })
+                assertEquals(1, presses)
+                continue
+            }
+            val said = agent.run(wish)
+            assertEquals(failure, 1, presses)
+            assertTrue(agent.done().single().second.single().startsWith("tap \"크게\" -> done"))
+            val expected = if (failure.endsWith("unavailable")) "${if (failure == "scope unavailable") "timeout" else "offline"} 현재 상태에서 할 일을 다시 말씀해 주세요."
+                else "어느 횟수인지 확인하지 못해 멈췄어요. 현재 상태에서 더 할 횟수와 대상을 다시 말씀해 주세요."
+            assertEquals(Agent.Finish(expected, restate = true), agent.finish(wish.revision, said))
+        }
+    }
+
+    @Test fun aLateCorrectionDoesNotRestartAfterAVerifiedPressButCanStartIfNothingWasPressed() {
+        for (alreadyPressed in listOf(true, false)) {
+            val wish = Asked("글자 한 단계 더 크게 해 줘")
+            var presses = 0
+            fun screen() = view("button|크게|", "item|$presses|")
+            val agent = Agent({ order -> when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "act" -> { ++presses; screen().put("did", 1) }
+                else -> screen()
+            } }, { m, _ -> when {
+                m.routing() -> "TASK"
+                m.verifying() -> "VERIFIED"
+                alreadyPressed && presses == 0 -> "tap \"크게\""
+                else -> "done"
+            } })
+            assertNull(agent.run(wish))
+            wish.change("아니 세 단계", "글자 세 단계 더 크게 해 줘")
+            val end = agent.finish(wish.revision, null)
+            if (alreadyPressed) assertEquals(Agent.Finish("바뀐 요청을 이어서 처리하지 못했어요. 현재 상태에서 할 일을 다시 말씀해 주세요.", restate = true), end)
+            else assertNull(end)
+            assertEquals(if (alreadyPressed) 1 else 0, presses)
+        }
+    }
+
+    @Test fun anUnreadPressIsNeitherCountedAsSuccessNorRepeatedAfterACorrection() {
+        for (decision in listOf("TOTAL", "UNCLEAR", "KEEP", "offline")) {
+            val wish = Asked("글자 두 단계 더 크게 해 줘")
+            var taps = 0
+            fun revise() = wish.change("아니 세 단계", "글자 세 단계 더 크게 해 줘")
+            val agent = Agent({ order -> when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "act" -> {
+                    assertEquals(1, ++taps)
+                    if (decision != "offline") revise()
+                    JSONObject().put("did", 1).put("unseen", "no picture")
+                }
+                else -> view("button|크게|")
+            } }, { m, _ -> when {
+                m.routing() -> "TASK"
+                m.counting() -> decision
+                taps == 1 && decision == "offline" -> { revise(); throw ServerFailure("offline") }
+                m.getJSONObject(m.length() - 1).optString("content").startsWith("Old request:") -> "NONE"
+                else -> "tap \"크게\""
+            } })
+            val said = agent.run(wish)
+            assertEquals(1, taps)
+            assertTrue(agent.finish(wish.revision, said)!!.restate)
+            assertTrue("could not be read" in agent.done().single().second.single())
+        }
+    }
+
+    @Test fun missingReadbackOfASecondPressDoesNotAuthorizeAThird() {
+        for (again in listOf("tap \"크게\"", "tap \"크게\" \"크게\"")) {
+            var taps = 0
+            val wish = Asked("음량 두 칸 올려 줘")
+            fun screen() = view("button|크게|", "item|음량 $taps|")
+            val agent = Agent({ order -> when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "act" -> {
+                    taps += order.list("steps").size
+                    assertTrue("Over-pressed: $taps", taps <= 2)
+                    if (taps == 2) JSONObject().put("did", 1).put("unseen", "no picture") else screen().put("did", 1)
+                }
+                else -> screen()
+            } }, { m, _ -> when {
+                m.routing() -> "TASK"
+                m.getJSONObject(m.length() - 1).optString("content").contains("Pressed:") -> "MORE"
+                taps < 2 -> "tap \"크게\""
+                else -> again
+            } })
+            val said = agent.run(wish)
+            assertNotNull(said)
+            assertTrue(agent.finish(wish.revision, said)!!.restate)
+            assertEquals(2, taps)
+        }
+    }
+
+    @Test fun aPauseOrPaceChangeDoesNotStartANewAdjustment() {
+        for (pause in listOf("wait", "scroll down")) for (slower in listOf(false, true)) {
+            val wish = Asked("글자 두 단계 더 크게 해 줘")
+            var paused = false
+            var level = 0
+            fun screen() = view("button|크게|", "item|크기 $level|")
+            val agent = Agent({ order -> when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "act" -> {
+                    val step = order.list("steps").single().getString("do")
+                    if (step == "tap") assertTrue("Repeated after $pause", ++level <= 2) else {
+                        assertEquals(pause.substringBefore(' '), step)
+                        paused = true
+                        if (slower) wish.change("아니 천천히 눌러 줘", "글자 두 단계 더 천천히 크게 해 줘")
+                    }
+                    screen().put("did", 1)
+                }
+                else -> screen()
+            } }, { m, _ -> when {
+                m.routing() -> "TASK"
+                m.counting() -> "KEEP"
+                m.verifying() -> if (level == 2) "VERIFIED" else "MORE"
+                m.getJSONObject(m.length() - 1).optString("content").startsWith("Old request:") -> "NONE"
+                m.getJSONObject(m.length() - 1).optString("content").contains("Pressed:") ->
+                    if ("Pressed: 2 times" in m.getJSONObject(m.length() - 1).getString("content")) "ALL" else "MORE"
+                !paused && level == 1 -> pause
+                else -> "tap \"크게\""
+            } })
+            assertNull(agent.run(wish))
+            assertTrue(paused)
+            assertEquals(2, level)
+        }
+    }
+
+    @Test fun interveningActionsDoNotResetACorrectedTotal() {
+        for (between in listOf("wait", "scroll down", "tap \"메뉴\"", "tap \"크게\"")) {
+            val wish = Asked("글자 두 단계 더 크게 해 줘")
+            var deliveries = 0
+            var changes = 0
+            fun screen() = view("button|크게|", "button|메뉴|", "item|$changes|")
+            val agent = Agent({ order -> when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "act" -> {
+                    val step = order.list("steps").single()
+                    if (++deliveries == 2) {
+                        assertEquals(between.substringBefore(' '), step.getString("do"))
+                        if (between.startsWith("tap")) assertEquals(if ("메뉴" in between) 2 else 1, step.getInt("id"))
+                        wish.change("아니 세 단계", "글자 세 단계 더 크게 해 줘")
+                    } else {
+                        assertEquals(1, step.getInt("id"))
+                        assertTrue(++changes <= 3)
+                    }
+                    screen().put("did", 1)
+                }
+                else -> screen()
+            } }, { m, _ -> when {
+                m.routing() -> "TASK"
+                m.counting() -> if ("메뉴" in m.getJSONObject(m.length() - 1).getString("content")) "KEEP" else "TOTAL"
+                m.verifying() -> if (changes == 3) "VERIFIED" else "MORE"
+                m.getJSONObject(m.length() - 1).optString("content").startsWith("Old request:") -> "NONE"
+                m.getJSONObject(m.length() - 1).optString("content").contains("Pressed:") ->
+                    if ("Pressed: 3 times" in m.getJSONObject(m.length() - 1).getString("content")) "ALL" else "MORE"
+                deliveries == 1 -> between
+                deliveries > 1 -> "tap \"크게\" \"크게\""
+                else -> "tap \"크게\""
+            } })
+            assertNull(between, agent.run(wish))
+            assertEquals(between, 3, changes)
+        }
+    }
+
+    @Test fun anEarlierScreenDoesNotUseUpThePressOnTheNextOne() {
+        val screens = listOf(view("button|다음|", "item|안내|"), view("button|시작하기|"),
+            view("button|다음|", "item|첫 사진|"), view("button|다음|", "item|두 번째 사진|"))
+        var at = 0
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> screens[++at].put("did", 1)
+            else -> screens[at]
+        } }, { m, _ -> when {
+            m.routing() -> "TASK"
+            m.verifying() -> if (at == 3) "VERIFIED" else "MORE"
+            m.getJSONObject(m.length() - 1).optString("content").contains("Pressed:") -> "ALL"
+            at == 1 -> "tap \"시작하기\""
+            at == 3 -> "done"
+            else -> "tap \"다음\""
+        } })
+        assertNull(agent.run("다음 사진 보여 줘"))
+        assertEquals(3, at)
+    }
+
+    @Test fun waitingOrScrollingBetweenScreensDoesNotSpendTheRequestedPress() {
+        for (pause in listOf("wait", "scroll down")) nextPhoto(pause, unread = false)
+    }
+
+    @Test fun afterAnUnreadPressASeparateStepStillGetsItsOwnTurn() {
+        for (pause in listOf(null, "wait", "scroll down")) nextPhoto(pause, unread = true)
+    }
+
+    private fun nextPhoto(pause: String?, unread: Boolean) {
+        var taps = 0
+        var waiting = false
+        var checks = 0
+        fun screen() = when {
+            waiting -> view("item|불러오는 중|")
+            taps == 0 -> view("button|다음|", "item|안내|")
+            else -> view("button|다음|", if (taps == 1) "item|첫 사진|" else "item|두 번째 사진|")
+        }
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                val step = order.list("steps").single()
+                if (waiting) {
+                    assertEquals(pause!!.substringBefore(' '), step.getString("do"))
+                    waiting = false
+                    screen().put("did", 1)
+                } else {
+                    assertEquals(1, step.getInt("id"))
+                    assertTrue("Passed the requested photo", ++taps <= 2)
+                    waiting = taps == 1 && pause != null
+                    if (taps == 1 && unread) JSONObject().put("did", 1).put("unseen", "no picture") else screen().put("did", 1)
+                }
+            }
+            else -> screen()
+        } }, { m, _ ->
+            val data = m.getJSONObject(m.length() - 1).optString("content")
+            when {
+                m.routing() -> "TASK"
+                m.verifying() -> {
+                    assertEquals("The introduction is not a photo", 2, taps)
+                    assertTrue("successful changes from pressing 다음: 1" in m.screenPrompt())
+                    checks++
+                    "VERIFIED"
+                }
+                "Before the earlier press:" in data -> if ("안내" in data && "첫 사진" in data) "DISTINCT" else "SAME"
+                "Pressed:" in data -> "ALL"
+                waiting -> pause!!
+                taps == 1 -> "tap \"다음\" \"다음\""
+                else -> "tap \"다음\""
+            }
+        })
+        assertNull("$pause, unread=$unread", agent.run("다음 사진 보여 줘"))
+        assertEquals(2, taps)
+        assertEquals(1, checks)
+    }
+
+    @Test fun changedWordsAloneNeverMakeAnUnreadAdjustmentSafeToRepeat() {
+        for (decision in listOf("SAME", "DISTINCT or SAME", "", "offline", "correction", "truncated")) {
+            var taps = 0
+            val wish = Asked("바람을 한 단계 올려 줘")
+            val agent = Agent({ order -> when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "act" -> {
+                    assertEquals(1, ++taps)
+                    JSONObject().put("did", 1).put("unseen", "no picture")
+                }
+                else -> view("button|올리기|", if (taps == 0) "item|약풍|" else "item|중풍|").put("truncated", decision == "truncated")
+            } }, { m, _ -> when {
+                m.routing() -> "TASK"
+                m.counting() -> "KEEP"
+                "Before the earlier press:" in m.getJSONObject(m.length() - 1).optString("content") -> when (decision) {
+                    "truncated" -> error("Cannot distinguish incomplete screens")
+                    "offline" -> throw ServerFailure("offline")
+                    "correction" -> if (wish.said.size == 1) {
+                        wish.change("천천히", "바람을 한 단계 천천히 올려 줘")
+                        "DISTINCT"
+                    } else "SAME"
+                    else -> decision
+                }
+                m.getJSONObject(m.length() - 1).optString("content").startsWith("Old request:") -> "NONE"
+                else -> "tap \"올리기\""
+            } })
+            val said = agent.run(wish)
+            if (decision == "offline") assertEquals("offline", said) else assertTrue(agent.finish(wish.revision, said)!!.restate)
+            assertEquals(1, taps)
+        }
+    }
+
+    @Test fun anUnreadBatchCannotBeMistakenForOneStepOfNavigation() {
+        for (second in listOf("다음", "열기")) {
+            var deliveries = 0
+            val wish = Asked("다음 사진 보여 줘")
+            val agent = Agent({ order -> when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "act" -> {
+                    assertEquals(0, deliveries)
+                    deliveries = order.list("steps").size
+                    JSONObject().put("did", deliveries).put("unseen", "no picture")
+                }
+                "start" -> view("button|다음|", "button|열기|", "item|안내|")
+                else -> view("button|다음|", "item|두 번째 사진|")
+            } }, { m, _ -> when {
+                m.routing() -> "TASK"
+                "Before the earlier press:" in m.getJSONObject(m.length() - 1).optString("content") -> "DISTINCT"
+                deliveries == 0 -> "tap \"다음\" \"$second\""
+                else -> "tap \"다음\""
+            } })
+            val said = agent.run(wish)
+            assertTrue(agent.finish(wish.revision, said)!!.restate)
+            assertEquals(2, deliveries)
+        }
+    }
+
+    @Test fun anObservedSelectionAndNextBelongToTheGuideNotThePhoto() {
+        val screens = listOf(view("button|밝게|", "button|다음|", "item|안내|"),
+            view("button|다음|", "item|첫 사진|"), view("button|다음|", "item|두 번째 사진|"))
+        val deliveries = mutableListOf<List<Int>>()
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                val ids = order.list("steps").map { it.getInt("id") }
+                deliveries += ids
+                screens[deliveries.size].put("did", ids.size)
+            }
+            else -> screens[deliveries.size]
+        } }, { m, _ ->
+            val data = m.getJSONObject(m.length() - 1).optString("content")
+            when {
+                m.routing() -> "TASK"
+                m.verifying() -> if ("두 번째 사진" in m.screenPrompt()) "VERIFIED" else "MORE"
+                "Before the earlier press:" in data -> if ("안내" in data && "첫 사진" in data) "DISTINCT" else "SAME"
+                "Pressed:" in data -> "ALL"
+                deliveries.isEmpty() -> "tap \"밝게\" \"다음\""
+                else -> "tap \"다음\""
+            }
+        })
+        assertNull(agent.run("밝게 설정하고 다음 사진 보여 줘"))
+        assertEquals(listOf(listOf(1, 2), listOf(1)), deliveries)
+    }
+
+    @Test fun aLaterButtonInABatchCanStartANewStage() {
+        val screens = listOf(view("button|다음|", "item|안내 1쪽|"),
+            view("button|다음|", "item|안내 2쪽|", "button|밝게|"),
+            view("button|다음|", "item|안내 2쪽|", "button|밝게|selected"),
+            view("button|다음|", "item|첫 사진|"), view("button|다음|", "item|두 번째 사진|"))
+        val delivered = mutableListOf<Int>()
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                val ids = order.list("steps").map { it.getInt("id") }
+                delivered += ids
+                screens[delivered.size].put("did", ids.size)
+            }
+            else -> screens[delivered.size]
+        } }, { m, _ ->
+            val data = m.getJSONObject(m.length() - 1).optString("content")
+            when {
+                m.routing() -> "TASK"
+                m.verifying() -> if ("두 번째 사진" in m.screenPrompt()) "VERIFIED" else "MORE"
+                "Before the earlier press:" in data -> if ("안내" in data) "DISTINCT" else "SAME"
+                "Pressed:" in data -> "ALL"
+                delivered.size == 1 -> "tap \"밝게\" \"다음\""
+                else -> "tap \"다음\""
+            }
+        })
+        assertNull(agent.run("밝게 설정하고 다음 사진 보여 줘"))
+        assertEquals(listOf(1, 3, 1, 1), delivered)
+    }
+
+    @Test fun aSelectionBetweenStagesDoesNotSpendTheNextStagesPress() {
+        val screens = listOf(view("button|다음|", "item|안내 1쪽|"),
+            view("button|다음|", "button|밝게|", "item|표시 설정|"),
+            view("button|다음|", "button|밝게|selected", "item|표시 설정|"),
+            view("button|다음|", "item|설정 미리보기|"), view("item|설정 완료|"))
+        val delivered = mutableListOf<Int>()
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                delivered += order.list("steps").single().getInt("id")
+                if (delivered.size == 3) JSONObject().put("did", 1).put("unseen", "no picture")
+                else screens[delivered.size].put("did", 1)
+            }
+            else -> screens[delivered.size]
+        } }, { m, _ -> when {
+            m.routing() -> "TASK"
+            m.verifying() -> if ("설정 완료" in m.screenPrompt()) "VERIFIED" else "MORE"
+            "Before the earlier press:" in m.getJSONObject(m.length() - 1).optString("content") -> "DISTINCT"
+            delivered.size == 1 -> "tap \"밝게\""
+            delivered.size == 4 -> "done"
+            else -> "tap \"다음\""
+        } })
+        assertNull(agent.run("밝은 화면을 선택하고 설정 마법사를 끝까지 진행해 줘"))
+        assertEquals(listOf(1, 2, 1, 1), delivered)
+    }
+
+    @Test fun separateGuidePagesCanProgressPastTheRepeatLimit() {
+        for (sameName in listOf(false, true)) finishGuide(sameName)
+    }
+
+    private fun finishGuide(sameName: Boolean) {
+        var page = 1
+        var chosen = false
+        val choices = mutableListOf<Int>()
+        fun label() = if (sameName) "사용" else "옵션 $page"
+        fun screen() = if (page == 13) view("item|설정 완료|") else
+            view("button|다음|", "button|${label()}|${if (chosen) "selected" else ""}", "item|설정 $page 단계|")
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                val steps = order.list("steps")
+                for (step in steps) {
+                    if (step.getInt("id") == 2) {
+                        assertFalse(chosen)
+                        choices += page
+                        chosen = true
+                    } else {
+                        assertTrue(chosen)
+                        page++
+                        chosen = false
+                    }
+                }
+                screen().put("did", steps.size)
+            }
+            else -> screen()
+        } }, { m, _ ->
+            val data = m.getJSONObject(m.length() - 1).optString("content")
+            when {
+                m.routing() -> "TASK"
+                m.verifying() -> if ("설정 완료" in m.screenPrompt()) "VERIFIED" else "MORE"
+                "Before the earlier press:" in data -> "DISTINCT"
+                "Pressed:" in data -> "MORE"
+                page == 13 -> "done"
+                chosen -> "tap \"다음\""
+                else -> "tap \"${label()}\" \"다음\""
+            }
+        })
+        assertNull(agent.run("각 단계의 옵션을 선택하고 설정 마법사를 끝까지 진행해 줘"))
+        assertEquals((1..12).toList(), choices)
+        assertEquals(13, page)
+    }
+
+    @Test fun aCorrectionCanStartTheGuideOverWithoutInheritingItsVisitedPages() {
+        val wish = Asked("안내를 끝까지 넘겨 줘")
+        var page = 1
+        var restarted = false
+        val pages = mutableListOf<Int>()
+        fun screen() = view("button|다음|", "button|처음으로|", "item|안내 $page 쪽|")
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                if (order.list("steps").single().getInt("id") == 2) {
+                    assertFalse(restarted)
+                    restarted = true
+                    page = 1
+                } else {
+                    pages += page++
+                    if (!restarted && page == 13) wish.change("처음부터 다시 보여 줘", "안내를 처음부터 끝까지 다시 넘겨 줘")
+                }
+                screen().put("did", 1)
+            }
+            else -> screen()
+        } }, { m, _ ->
+            val data = m.getJSONObject(m.length() - 1).optString("content")
+            when {
+                m.routing() -> "TASK"
+                m.counting() -> "KEEP"
+                m.verifying() -> if (restarted && page == 13) "VERIFIED" else "MORE"
+                data.startsWith("Old request:") -> "NONE"
+                "Before the earlier press:" in data -> "DISTINCT"
+                "Pressed:" in data -> "MORE"
+                page < 13 -> "tap \"다음\""
+                !restarted -> "tap \"처음으로\""
+                else -> "done"
+            }
+        })
+        assertNull(agent.run(wish))
+        assertEquals((1..12).toList() + (1..12), pages)
+    }
+
+    @Test fun returningToAnEarlierPageWithATickingClockDoesNotBuyMorePresses() {
+        var taps = 0
+        fun screen() = view("button|다음|", "item|안내 ${1 + taps % 2}쪽|", "item|00:${10 + taps}|")
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                assertEquals(1, order.list("steps").single().getInt("id"))
+                taps++
+                screen().put("did", 1)
+            }
+            else -> screen()
+        } }, { m, _ -> when {
+            m.routing() -> "TASK"
+            "Before the earlier press:" in m.getJSONObject(m.length() - 1).optString("content") -> "DISTINCT"
+            else -> "tap \"다음\""
+        } })
+        assertNotNull(agent.run("사용 안내를 끝까지 넘겨 줘"))
+        assertEquals("Continued around the same two pages", 10, taps)
+    }
+
+    @Test fun aLongAdjustmentCanFinishInABatchAfterOnePress() {
+        var level = 0
+        fun screen() = view("button|크게|", "item|음량 $level|")
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                val steps = order.list("steps")
+                assertTrue(steps.all { it.getInt("id") == 1 })
+                level += steps.size
+                assertTrue(level <= 12)
+                screen().put("did", steps.size)
+            }
+            else -> screen()
+        } }, { m, _ ->
+            val data = m.getJSONObject(m.length() - 1).optString("content")
+            when {
+                m.routing() -> "TASK"
+                m.verifying() -> if (level == 12) "VERIFIED" else "MORE"
+                "Before the earlier press:" in data -> "SAME"
+                "Pressed:" in data -> if (level == 12) "ALL" else "MORE"
+                level == 0 || level == 12 -> "tap \"크게\""
+                else -> "tap" + " \"크게\"".repeat(12 - level)
+            }
+        })
+        assertNull(agent.run("음량 12칸 올려 줘"))
+        assertEquals(12, level)
+    }
+
+    @Test fun pressesBeforeAnOppositeChangeCannotProveTheNetResult() {
+        val wish = Asked("음량 두 칸 올려 줘")
+        var level = 0
+        var deliveries = 0
+        var checks = 0
+        fun screen() = view("button|크게|", "button|작게|", "item|음량 $level|")
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                level += if (order.list("steps").single().getInt("id") == 1) 1 else -1
+                when (++deliveries) {
+                    2 -> wish.change("아니 한 칸만", "음량 한 칸만 올려 줘")
+                    3 -> wish.change("아니 두 칸", "음량 두 칸 올려 줘")
+                    4 -> fail("Do not try another press while the count and outcome disagree")
+                }
+                screen().put("did", 1)
+            }
+            else -> screen()
+        } }, { m, _ -> when {
+            m.routing() -> "TASK"
+            m.counting() -> "TOTAL"
+            m.verifying() -> {
+                checks++
+                assertFalse("successful changes from pressing" in m.screenPrompt())
+                "MORE"
+            }
+            m.getJSONObject(m.length() - 1).optString("content").startsWith("Old request:") -> "NONE"
+            m.getJSONObject(m.length() - 1).optString("content").contains("Pressed:") -> if (deliveries >= 2) "ALL" else "MORE"
+            deliveries == 2 -> "tap \"작게\""
+            else -> "tap \"크게\""
+        } })
+        val said = agent.run(wish)
+        assertTrue(agent.finish(wish.revision, said)!!.restate)
+        assertEquals(1, checks)
+        assertEquals(1, level)
+        assertEquals(3, deliveries)
+    }
+
+    @Test fun aCorrectedNumberIsEnteredAsAWholeEvenWhenItSharesKeysWithTheOldOne() {
+        val wish = Asked("300 눌러 줘")
+        val events = mutableListOf<List<Int>>()
+        var displayed = ""
+        fun screen() = view("button|0|", "button|3|", "button|5|", "button|지움|", "item|$displayed|")
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                val ids = order.list("steps").map { it.getInt("id") }
+                events += ids
+                for (key in ids) displayed = if (key == 4) "" else displayed + "035"[key - 1]
+                if (events.size == 1) wish.change("아니 500", "500 눌러 줘")
+                screen().put("did", ids.size)
+            }
+            else -> screen()
+        } }, { m, _ -> when {
+            m.routing() -> "TASK"
+            m.verifying() -> if (displayed == "500") "VERIFIED" else "MORE"
+            m.counting() -> error("Keys in dial are digits, not adjustments")
+            m.getJSONObject(m.length() - 1).optString("content").startsWith("Old request:") -> "NONE"
+            events.isEmpty() -> "dial 300"
+            events.size == 1 -> "tap \"지움\"\ndial 500"
+            else -> "done"
+        } })
+        assertNull(agent.run(wish))
+        assertEquals(listOf(listOf(2, 1, 1), listOf(4, 3, 1, 1)), events)
+        assertEquals("500", displayed)
+    }
+
+    @Test fun aSecondLaunchCorrectionRetiresTheOldPressCount() {
+        for (duringSelection in listOf(true, false)) {
+            val wish = Asked("내 일정 보여 줘")
+            val opened = mutableListOf<String>()
+            var taps = 0
+            fun change() = wish.change("아니 하늘", "하늘 열어 줘")
+            fun phone(order: JSONObject) = when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "act" -> {
+                    assertEquals(1, ++taps)
+                    wish.change("아니 누리 열어 줘", "누리 열어 줘")
+                    view("item|오늘|").put("did", 1)
+                }
+                "launchers" -> {
+                    if (duringSelection && wish.words == "누리 열어 줘") change()
+                    JSONObject().put("launchers", JSONObject().put("누리", "example.one/Main").put("하늘", "example.two/Main"))
+                }
+                "launch" -> {
+                    opened += order.getString("name")
+                    if (!duringSelection && opened.last() == "누리") change()
+                    JSONObject().put("package", order.getString("component").substringBefore('/'))
+                }
+                else -> view("button|메뉴|")
+            }
+            val answer: (JSONArray, Boolean) -> String = { m, _ -> when {
+                !m.routing() -> "tap \"메뉴\""
+                taps == 0 -> "TASK"
+                else -> "APP ${wish.words.substringBefore(' ')}"
+            } }
+            val first = Agent(::phone, answer)
+            val said = first.run(wish)
+            assertNull(first.finish(wish.revision, said))
+            val last = Agent(::phone, answer, before = first.done())
+            assertNull(last.run(wish))
+            assertEquals(if (duringSelection) listOf("하늘") else listOf("누리", "하늘"), opened)
+            assertEquals(1, taps)
+        }
+    }
+
+    @Test fun aServerFailureWithoutACorrectionKeepsTheCauseAndFollowUp() {
+        for (reason in listOf("Connect to Tailscale first.", "The server didn’t accept the API key.", "The server took too long to answer.")) {
+            val wish = Asked("내 일정 보여 줘")
+            var taps = 0
+            val agent = Agent({ order -> when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "act" -> view("item|오늘|").put("did", ++taps)
+                else -> view("button|메뉴|")
+            } }, { m, _ -> when {
+                m.routing() -> "TASK"
+                taps == 0 -> "tap \"메뉴\""
+                else -> throw ServerFailure(reason)
+            } })
+            val message = agent.run(wish)
+            val end = agent.finish(wish.revision, message)!!
+            assertFalse(end.restate)
+            wish.end(end.message)
+            assertEquals(reason, wish.reply)
+            assertEquals(1, taps)
+            assertEquals(wish.first, joined("다시 해 봐", wish) { m ->
+                assertTrue("Answer: $reason" in m.getJSONObject(m.length() - 1).getString("content"))
+                wish.first
+            })
+        }
     }
 
     @Test fun aCorrectionDuringAPriceCheckSupersedesThePendingPress() {
@@ -723,7 +1490,7 @@ class AgentTest {
             }
             touched.isNotEmpty() -> "done"
             else -> if (wish.words == wish.first) "tap \"우유\"" else "tap \"두유\""
-        } }).run { wish.words })
+        } }).run(wish))
         assertEquals(listOf(2), touched)
         for (reply in listOf("OPENS or DOES", "OPENS? No, DOES.", "OPENS\nDOES", "", "DOES"))
             assertFalse(reply, harmless("우유 2,500원") { reply })
@@ -825,7 +1592,7 @@ class AgentTest {
         fun agent(vararg replies: String): Agent {
             val answers = model(*replies, thought = thought)
             return Agent({ order -> orders += order.getString("op"); phone(order) }, { messages, think ->
-                if (messages.length() == 1) "NAME" else answers(messages, think)
+                if (messages.judgingReply()) "NAME" else answers(messages, think)
             })
         }
         assertEquals("어느 앱을 열까요?", agent("say 헬로라는 앱이 없어요.", "say 어느 앱을 열까요?").run("헬로 실행해 줘"))

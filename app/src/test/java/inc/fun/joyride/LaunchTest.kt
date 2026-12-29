@@ -79,6 +79,67 @@ class LaunchTest {
         assertEquals(listOf("example.moon/Main"), opened)
     }
 
+    @Test fun theObjectParticleAndAppNounDoNotHideASingleLetterLauncher() {
+        catalog.put("X", "example.letter/Main")
+        for (request in listOf("X를 열어 줘", "X앱 켜 줘", "X앱을 실행해 줘")) {
+            opened.clear()
+            assertNull(Agent(::phone, replies("APP X")).run(request))
+            assertEquals(listOf("example.letter/Main"), opened)
+        }
+    }
+
+    @Test fun switchingKeepsTheFullInstalledNameAndNeverChoosesBetweenTwoReadings() {
+        catalog.put("솔로", "example.word/Main")
+        for (answer in listOf("APP 솔로", "APP 솔")) {
+            opened.clear()
+            assertNull(Agent(::phone, replies(answer)).run("솔로 전환해 줘"))
+            assertEquals(listOf("example.word/Main"), opened)
+        }
+        catalog.put("솔", "example.short/Main")
+        opened.clear()
+        for (answer in listOf("APP 솔로", "APP 솔"))
+            assertNotNull(Agent(::phone, replies(answer)).run("솔로 전환해 줘"))
+        assertTrue(opened.isEmpty())
+    }
+
+    @Test fun bothPossibleNamesAreReadBackBeforeSwitchingAcrossScripts() {
+        fun choose(vararg responses: String): String? {
+            val answers = responses.iterator()
+            return requestedLabel("루미로 전환해 줘", "루미로", listOf("Lumi", "Lumiro")) { answers.next() }
+        }
+        assertEquals("Lumiro", choose("?", "Lumiro", "Lumiro = 루미로"))
+        assertEquals("Lumi", choose("Lumi", "?", "Lumi = 루미"))
+        assertNull(choose("Lumi", "Lumiro", "Lumi = 루미\nLumiro = 루미로"))
+        assertNull(choose("Lumi", "Lumiro", "Lumiro = 루미로"))
+        assertNull(choose("Lumi", "Not installed"))
+    }
+
+    @Test fun aSwitchRequestDoesNotMakeTheDirectionPartOfTheName() {
+        catalog.put("X", "example.letter/Main")
+        for (answer in listOf("APP X", "APP X로")) {
+            opened.clear()
+            assertNull(Agent(::phone, replies(answer)).run("X로 전환해 줘"))
+            assertEquals(listOf("example.letter/Main"), opened)
+        }
+        catalog.put("솔로", "example.word/Main").put("솔", "example.short/Main")
+        for (answer in listOf("APP 솔로", "APP 솔로로")) {
+            opened.clear()
+            assertNull(Agent(::phone, replies(answer)).run("솔로로 전환해 줘"))
+            assertEquals(listOf("example.word/Main"), opened)
+        }
+    }
+
+    @Test fun aSingleLetterCannotBeSubstitutedForAMixedScriptWord() {
+        catalog.put("R", "example.letter/Main").put("R로", "example.word/Main")
+        assertNotNull(Agent(::phone, replies("APP R")).run("R로 실행해줘."))
+        assertTrue(opened.isEmpty())
+        catalog.put("솔", "example.short/Main")
+        assertNotNull(Agent(::phone, replies("APP 솔")).run("솔로 실행해줘."))
+        assertTrue(opened.isEmpty())
+        assertNull(Agent(::phone, replies("APP R로")).run("R로 실행해줘."))
+        assertEquals(listOf("example.word/Main"), opened)
+    }
+
     @Test fun neverLaunchAnInventedNameAPrefixOrAnAmbiguousReading() {
         catalog.put("Tory", "example.third/Main")
         for (answers in listOf(
@@ -99,7 +160,7 @@ class LaunchTest {
         val agent = Agent(::phone, { messages, think -> model(messages, think).also {
             if (it == "Tori = 토리") wish.change("아니 다른 거")
         } })
-        agent.run { wish.words }
+        agent.run(wish)
         assertTrue(opened.isEmpty())
         assertNotEquals(wish.words, agent.heard)
     }

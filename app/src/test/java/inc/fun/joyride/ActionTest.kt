@@ -82,7 +82,7 @@ class ActionTest {
     }
 
     @Test fun aFilterOrBareConfirmationThatAllowsAnOrdinaryTapDoesNotClearAPreciseAction() {
-        for (name in listOf("확인", "포장주문", "Confirm", "Slide to confirm", "밀어서 확정", "승인", "제출", "Payment", "OK")) {
+        for (name in listOf("확인", "포장주문", "Confirm", "Con\u00adfirm", "확\u2060인", "확 · 인", "확\u200b인", "Co · nfirm", "In · stall", "Slide to confirm", "밀어서 확정", "승인", "제출", "Payment", "OK")) {
             if (name == "포장주문") assertEquals(name, Hands.JOY, Hands.whose(name))
             assertTrue(name, Hands.protectedAction(name))
         }
@@ -109,6 +109,29 @@ class ActionTest {
         assertEquals(10, understand("double \"사진\"#2 (next to 둘째 30)", view).steps.single().order.getInt("id"))
         for (wrong in listOf("첫째 15", "둘째 31", "둘째"))
             assertNotNull(wrong, understand("double \"사진\"#2 (next to $wrong)", view).wrong)
+    }
+
+    @Test fun aCorrectionDuringReadbackCannotRepeatAnUnconfirmedEdit() {
+        val wish = Asked(actionCases.first().request)
+        var edits = 0
+        var history = ""
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                assertEquals(1, ++edits)
+                wish.change("아니 그 뒤에 한 줄 더", "메모 끝에 우유도 사기라고 붙이고 한 줄 더 써 줘")
+                JSONObject().put("did", 1).put("unseen", "no picture")
+            }
+            else -> screen
+        } }, { m, _ -> when {
+            m.getJSONObject(0).optString("content").startsWith("Decide what the owner wants") -> "TASK"
+            m.getJSONObject(m.length() - 1).optString("content").startsWith("Old request:") -> { history = m.toString(); "NONE" }
+            else -> actionCases.first().command
+        } })
+        assertNotNull(agent.run(wish))
+        assertEquals(1, edits)
+        assertTrue("delivered, unconfirmed" in history)
+        assertTrue("우유도 사기" in agent.done().single().second.single())
     }
 
     @Test fun anUnverifiedChangeCannotJustifyAnotherEditOrCompletion() {

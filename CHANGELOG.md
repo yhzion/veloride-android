@@ -9,6 +9,10 @@
 - Joy can use filters such as "포장주문". He checks whether a card with a price only opens or selects something. Buttons that name a payment, order or message submission stay yours, as does Enter in a message field.
 - Joy keeps the shared picture available when the screen turns.
 - Joy distinguishes asking to close an app from asking to open it.
+- Point out which list Joy should scroll. He slows down before lifting his finger so you can follow the rows, even when the list sits inside another one.
+- Joy can add text at the end of a field or remove an exact ending without rewriting the rest. He can also double-tap, hold and drag, adjust a slider, turn a wheel one step, or wait up to five seconds for something to appear or disappear.
+- Joy checks his answer against a separate reading of the screen. He can tell when Android left controls out of a long list and notice a brief message after a press.
+- If Tailscale failed to start, Veloride tries again when you return to the app. It no longer opens an old sign-in page after a failed attempt.
 
 ## 0.4.1
 

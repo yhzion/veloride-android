@@ -38,6 +38,59 @@ class HandsTest {
         for ((before, after) in listOf("1" to "7", "나침반. 방위 5도" to "축척 5도")) assertFalse(Hands.renumbered(before, after))
     }
 
+    @Test fun onlyPlausibleElapsedTimeCanChangeBesideAnUnnamedButton() {
+        for ((old, now) in listOf("00:12" to "00:13", "5초 후" to "4초 후", "녹음 0:59" to "녹음 1:00"))
+            assertTrue(old, Hands.sameContext(old, now, 1000))
+        for ((old, now) in listOf("50%" to "51%", "2" to "3", "서울 00:12" to "부산 00:13", "00:12" to "00:27", "2호 3초" to "3호 2초", "0" to "00:00"))
+            assertFalse(old, Hands.sameContext(old, now, 1000))
+    }
+
+    @Test fun actionsStayProtectedEvenWithoutAPriceOrWhenSplitAcrossChildren() {
+        for (name in listOf("지금 지불", "보내", "예약하기", "바로 사기", "밀어서 확인", "Slide to confirm", "예약 · 하 · 기", "지금 · 사 · 기", "지금 납부"))
+            assertEquals(name, Hands.OWNER, Hands.whose(name))
+        for (name in listOf("전송", "결제", "구매", "주문하기", "지불", "삭제", "동의", "보내기", "송금", "이체")) {
+            for (separator in listOf(" · ", " ", "\u200b", "·")) {
+                val split = name.toList().joinToString(separator)
+                assertEquals(split, Hands.OWNER, Hands.whose(split))
+            }
+        }
+        assertNotEquals(Hands.JOY, Hands.whose("선물 사기"))
+        for (label in listOf("결 · 제하기", "보 · 내기", "전 송하세요", "구 · 매하기", "전 · 송", "S · e · n · d"))
+            assertEquals(label, Hands.OWNER, Hands.whose(label))
+        for (action in listOf("결 재", "결 · 재", "결 · 재하기", "쿠폰 · 사 · 기")) {
+            assertNotEquals(action, Hands.JOY, Hands.whose(action))
+            assertEquals(action, Hands.OWNER, Hands.whose("$action · 3,000원"))
+        }
+        for (label in listOf("쿠폰 2장 · 사 · 기", "쿠폰 한 · 개 · 사 · 기", "1매 사 기"))
+            assertEquals(label, Hands.ASK, Hands.whose(label))
+        for (label in listOf("3,000원 · 사 · 기", "3,000 · 원 · 사 · 기", "상품 3,000원 사 기"))
+            assertEquals(label, Hands.OWNER, Hands.whose(label))
+        for (word in listOf("Buy", "Send", "Pay", "Order", "Delete", "Allow", "Accept", "Transfer", "Checkout", "Logout", "Signout")) {
+            val split = word.toList().joinToString(" · ")
+            for (label in listOf("Coupon 2x · $split", "Size M · $split", "2x · $split · L", "$split · 3x")) {
+                assertEquals(label, Hands.OWNER, Hands.whose(label))
+                assertTrue(label, Hands.protectedAction(label))
+            }
+        }
+        for (label in listOf("S · end", "Ch · eckout", "Sub\u00adscribe", "Sub\u200dscribe", "Sub\ufeffscribe", "Log\u2060out", "로그\u200b아웃", "Pay\u00ad now")) {
+            assertEquals(label, Hands.OWNER, Hands.whose(label))
+            assertTrue(label, Hands.protectedAction(label))
+        }
+    }
+
+    @Test fun actionSyllablesCannotBridgeTheBoundaryBetweenOrdinaryWords() {
+        for (label in listOf("아동 의류", "운동 의류", "가구 매장", "광주 문화센터", "제주 문화", "정보 내용", "가게 시간", "국제 출발", "최신 청바지")) {
+            assertEquals(label, Hands.JOY, Hands.whose(label))
+            assertEquals(label, Hands.JOY, Hands.whose(label.replace(" ", " · ")))
+        }
+        for (label in listOf("At World's End", "Summer’s End", "Vitamin C · All", "We're Set", "아동\u200b의류"))
+            assertEquals(label, Hands.JOY, Hands.whose(label))
+        for (label in listOf("어린이 체험", "아동 의류 · 29,900원", "지불 내역", "전자결재", "결재 문서", "전세 사기"))
+            assertEquals(label, Hands.ASK, Hands.whose(label))
+        assertEquals(Hands.OWNER, Hands.whose("아동 의류 · 결 · 제"))
+        assertEquals(Hands.OWNER, Hands.whose("결 · 제 내역 · 삭 · 제"))
+    }
+
     @Test fun whatPaysOrdersOrSendsIsLeftToTheOwner() {
         for (words in listOf("결제하기", "12,000원 결제하기", "바로구매", "구매", "주문하기", "포장 주문하기", "배달주문 하기", "32,000원 배달 주문하기", "주문", "주문 완료", "포장주문 접수", "포장주문 확인",
             "주문하고 결제", "바로 주문", "예약 주문", "사전주문", "보내기", "전송", "3명에게 보내기", "송금", "이체하기", "전화 걸기", "공유", "게시", "동의하고 계속", "앱 사용 중에만 허용",

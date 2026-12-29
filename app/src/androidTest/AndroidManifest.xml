@@ -2,6 +2,7 @@
     <application>
         <!-- Another app, in a process of its own: Joy refuses to operate Veloride itself. -->
         <activity android:name="inc.fun.joyride.touch.Stage" android:exported="true" android:label="Stage"
+            android:screenOrientation="portrait"
             android:theme="@android:style/Theme.Material.Light.NoActionBar"/>
     </application>
 </manifest>
