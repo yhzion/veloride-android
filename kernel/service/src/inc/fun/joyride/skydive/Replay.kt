@@ -1,6 +1,8 @@
 package inc.`fun`.joyride.skydive
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -385,6 +387,12 @@ internal class Replay(
 
 /** A job that opened or holds [trace] lets go of it when it is over, also one cancelled before it began. */
 internal fun Job.releasing(trace: Replay.Trace?): Job = apply { if (trace != null) invokeOnCompletion { trace.release() } }
+
+/** Runs [work] for the request of [trace] beside its job. Until it is over, what it sends and what a check finds still count. */
+internal fun CoroutineScope.holding(trace: Replay.Trace?, work: suspend CoroutineScope.() -> Unit): Job {
+    trace?.hold()
+    return launch(block = work).releasing(trace)
+}
 
 private fun sha256(bytes: ByteArray, start: Int, end: Int): String {
     val digest = MessageDigest.getInstance("SHA-256")

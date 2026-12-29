@@ -411,6 +411,35 @@ class ReplayTest {
         assertNowhere("spoiled-content")
     }
 
+    /** A sentence for him may still be on its way to the model when the request's own job is over. */
+    @Test fun worded() = runBlocking {
+        for (password in listOf(false, true)) {
+            folder.deleteRecursively()
+            val replay = store()
+            val trace = replay.open()!!.apply { say("made-up request") }
+            val answered = CompletableDeferred<Unit>()
+            val wording = holding(trace) {
+                answered.await()
+                trace.say("made-up sentence", "made-up translation")
+            }
+            trace.release()
+            assertTrue("written before the translation came", files().isEmpty())
+            if (password) spoils.last()("password")
+            answered.complete(Unit)
+            wording.join()
+            val about = about(files().first { it.name.endsWith(".json") }.name.removeSuffix(".json"))
+            if (password) {
+                assertEquals("password", about.getString("reason"))
+                assertTrue(zips().isEmpty())
+                assertNowhere("made-up request")
+                assertNowhere("made-up sentence")
+            } else {
+                val entries = entries(File(folder, "${zips().single()}.zip"))
+                assertEquals(listOf("made-up request", "made-up sentence"), events(entries).map { String(body(entries, it)) })
+            }
+        }
+    }
+
     @Test fun disk() {
         var operations = 0
         scenario(store(changing = { operations++ }))

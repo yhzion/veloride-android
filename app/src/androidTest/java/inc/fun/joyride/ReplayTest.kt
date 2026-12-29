@@ -21,6 +21,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import inc.`fun`.joyride.MainActivity
 import inc.`fun`.joyride.R
 import inc.`fun`.joyride.Recordings
+import inc.`fun`.joyride.Sentence
+import inc.`fun`.joyride.Told
+import inc.`fun`.joyride.wording
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -192,6 +195,24 @@ class ReplayTest {
     private fun read(name: String) = app.contentResolver.openInputStream(Uri.parse("$authority/$name"))!!.use { it.readBytes() }
 
     private fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    /** The app's own wording for a request in another language than the phone's: with no server here, the call still goes in. */
+    @Test fun aTranslationGoesIntoItsRequest() {
+        // The model call really goes to the native node, and a Go library crashes an x86 emulator that translates ARM.
+        assumeTrue("the native node would run translated",
+            !Build.SUPPORTED_ABIS[0].startsWith("x86") || "x86" in app.applicationInfo.nativeLibraryDir)
+        recording()
+        val name = made { trace -> app.wording(trace) { "アラームを止めて、今日の天気を教えてください" }.say(Sentence(Told.WHICH_APP)) }
+        val parts = ZipInputStream(File(folder, "$name.zip").inputStream()).use { zip ->
+            generateSequence { zip.nextEntry }.associate { it.name to zip.readBytes() }
+        }
+        val bodies = String(parts.getValue("events.jsonl")).lines().filter { it.isNotBlank() }.map { line ->
+            val names = org.json.JSONObject(line).getJSONArray("body")
+            (0 until names.length()).joinToString("") { String(parts.getValue("parts/${names.getString(it)}")) }
+        }
+        assertEquals(2, bodies.size)
+        assertTrue(bodies[1], "Language: Japanese" in bodies[1] && "Which app should I open?" in bodies[1])
+    }
 
     @Test fun export() {
         recording()

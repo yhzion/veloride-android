@@ -198,8 +198,7 @@ object Ride {
             asked = null
             outcome = "stopped"
         }
-        trace?.hold()
-        job = scope.launch { tell(ax, worded(ax, trace, words) { failure?.let(::say) ?: say(Sentence(Told.MISHEARD)) }) }.releasing(trace)
+        job = scope.holding(trace) { tell(ax, worded(ax, trace, words) { failure?.let(::say) ?: say(Sentence(Told.MISHEARD)) }) }
     }
 
     private suspend fun attend(ax: SkydiveWindows, sound: ShortArray, mine: Int, earlier: Job?, ended: Long, trace: Replay.Trace?) {
@@ -275,10 +274,7 @@ object Ride {
             val wish = try {
                 withContext(Dispatchers.IO) { ModelServer(ax, trace).let { server -> followUp(text, about) { server.ask(it, false) } } }
             } catch (e: ServerFailure) {
-                if (mine == number) {
-                    trace?.hold()
-                    job = scope.launch { tell(ax, worded(ax, trace, text) { say(e) }) }.releasing(trace)
-                }
+                if (mine == number) job = scope.holding(trace) { tell(ax, worded(ax, trace, text) { say(e) }) }
                 return
             }
             if (wish == null) {
@@ -322,12 +318,11 @@ object Ride {
             val revision = wish.revision
             if (wordedFor !== revision) {
                 wordedFor = revision
-                wish.trace?.hold()
-                scope.launch {
+                scope.holding(wish.trace) {
                     val text = withContext(Dispatchers.IO) { wording.say(Sentence(Told.CHECKING_REPLY)) }
                     // He may have spoken again while it was being worded.
                     if (wish.revision === revision) checking = text
-                }.releasing(wish.trace)
+                }
             }
             val timer = scope.launch { delay(ms); show() }
             return@ReplyNotice { timer.cancel() }
