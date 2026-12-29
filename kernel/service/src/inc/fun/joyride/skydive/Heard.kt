@@ -1,5 +1,6 @@
 package inc.`fun`.joyride.skydive
 
+import inc.`fun`.joyride.UnfinishedReply
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
@@ -82,9 +83,13 @@ internal fun sort(text: String, request: String?, working: Boolean, ask: (JSONAr
     fun parse(word: String) = Heard.entries.firstOrNull { it.name == word } ?: Heard.NONE
     val examples = SORTED.map { (job, said, meaning) -> case(job, said, job != null) to meaning.name }
     val input = case(request, text, working)
-    val first = parse(word(SORT, examples, input, ask))
-    val meaning = if (first == Heard.STOP || (working && first == Heard.NEW))
-        parse(word(INTERRUPT, INTERRUPTIONS, input, ask)) else first
+    val meaning = try {
+        val first = parse(word(SORT, examples, input, ask))
+        if (first == Heard.STOP || (working && first == Heard.NEW))
+            parse(word(INTERRUPT, INTERRUPTIONS, input, ask)) else first
+    } catch (_: UnfinishedReply) {
+        return Heard.NONE
+    }
     return when {
         meaning == Heard.STOP && (!working || request == null) -> Heard.NONE
         meaning == Heard.MORE && request == null -> Heard.NEW

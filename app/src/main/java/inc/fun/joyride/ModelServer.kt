@@ -56,7 +56,9 @@ internal fun modelRequest(model: String, supportsDirect: Boolean, messages: JSON
     return body
 }
 
-internal class ServerFailure(message: String, val status: Int = 0) : Exception(message)
+internal open class ServerFailure(message: String, val status: Int = 0) : Exception(message)
+
+internal class UnfinishedReply : ServerFailure("The model didn’t finish its answer.", 200)
 
 internal fun modelReply(answer: String): String {
     val choice = try { JSONObject(answer).getJSONArray("choices").getJSONObject(0) } catch (_: JSONException) {
@@ -64,7 +66,7 @@ internal fun modelReply(answer: String): String {
     }
     val text = choice.optJSONObject("message")?.opt("content") as? String
     if (text.isNullOrBlank() || choice.has("finish_reason") && choice.opt("finish_reason") != "stop")
-        throw ServerFailure("The model didn’t finish its answer.", 200)
+        throw UnfinishedReply()
     return text.trim()
 }
 

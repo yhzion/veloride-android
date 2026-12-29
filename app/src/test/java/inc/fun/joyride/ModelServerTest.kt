@@ -44,4 +44,35 @@ class ModelServerTest {
         val answer = """{"data":[${model("a/cloud", "text", "image")},${model("local/text", "text")},{"id":"b/unknown"},${model("local/eyes", "image")},${model("coralbricks/clef-2", "image")}]}"""
         assertEquals(listOf("local/eyes", "a/cloud"), screenModels(answer))
     }
+
+    @Test fun unfinishedModelRepliesThrowDedicatedSubclass() {
+        for (answer in listOf(
+            """{"choices":[{"finish_reason":"length","message":{"content":"NEW"}}]}""",
+            """{"choices":[{"finish_reason":"stop","message":{"content":""}}]}""",
+            """{"choices":[{"finish_reason":"stop","message":{"content":"   "}}]}""",
+            """{"choices":[{"finish_reason":"stop","message":{}}]}""",
+        )) {
+            val failure = try {
+                modelReply(answer)
+                throw AssertionError("Expected UnfinishedReply for $answer")
+            } catch (e: UnfinishedReply) {
+                e
+            }
+            assertEquals("The model didn’t finish its answer.", failure.message)
+            assertEquals(200, failure.status)
+        }
+    }
+
+    @Test fun finishedAndUnreadableModelRepliesKeepExistingBehavior() {
+        assertEquals("NEW", modelReply("""{"choices":[{"finish_reason":"stop","message":{"content":" NEW "}}]}"""))
+        val failure = try {
+            modelReply("{}")
+            throw AssertionError("Expected ServerFailure")
+        } catch (e: ServerFailure) {
+            e
+        }
+        assertFalse(failure is UnfinishedReply)
+        assertEquals("The model server gave an answer that can’t be read.", failure.message)
+        assertEquals(0, failure.status)
+    }
 }

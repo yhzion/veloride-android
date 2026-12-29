@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1
+
+- People talking nearby no longer stops a request that Joy is working on.
+
 ## 0.5.0
 
 - If Joy mishears a button name, he can match it by sound when only one supported button on the current screen fits. This works only for spoken Korean.
