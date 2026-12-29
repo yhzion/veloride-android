@@ -1459,29 +1459,50 @@ final class Hands implements AutoCloseable {
         if (limit >= 0 && expected.length() > limit) throw new Refused("the exact addition would not fit");
         InputMethod method = ax.getInputMethod();
         if (method == null) throw new Refused("input connection unavailable");
-        stale = e.node.isFocused() ? null : method.getCurrentInputEditorInfo();
-        if (!e.node.isFocused() && !e.node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) throw new Moved();
-        long until = SystemClock.elapsedRealtime() + 1000;
-        EditorInfo field;
-        while ((field = method.getCurrentInputEditorInfo()) == null || field == stale || !method.getCurrentInputStarted()) {
+        boolean focus = !e.node.isFocused();
+        stale = focus ? method.getCurrentInputEditorInfo() : null;
+        long began = SystemClock.elapsedRealtime();
+        if (focus) {
+            if (!e.node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) throw new Moved();
+            // Focus brings up a keyboard and may restart the input connection while the window is moving.
+            settle(began, SystemClock.elapsedRealtime(), began + 800);
+        }
+        int end = before.length();
+        int relevant = InputType.TYPE_MASK_CLASS | InputType.TYPE_MASK_VARIATION | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
+        long until = SystemClock.elapsedRealtime() + 1500;
+        InputMethod.AccessibilityInputConnection connection;
+        EditorInfo selected = null;
+        while (true) {
             shared();
-            if (SystemClock.elapsedRealtime() >= until) throw new Refused("no active editor");
+            if (SystemClock.elapsedRealtime() >= until) throw new Refused("editor did not confirm the end of the unchanged text");
+            EditorInfo field = method.getCurrentInputEditorInfo();
+            if (field == null || field == stale || !method.getCurrentInputStarted()) {
+                SystemClock.sleep(25);
+                continue;
+            }
+            if (!on.app.equals(field.packageName) || sensitive(field.inputType) || ((field.inputType ^ was.node.getInputType()) & relevant) != 0) throw new Moved();
+            reserve(field.actionLabel);
+            e = control(on, was);
+            if (!e.node.isFocused() || !e.node.equals(ax.findFocus(AccessibilityNodeInfo.FOCUS_INPUT))) throw new Moved();
+            connection = method.getCurrentInputConnection();
+            if (connection == null || method.getCurrentInputEditorInfo() != field) {
+                SystemClock.sleep(25);
+                continue;
+            }
+            // setSelection is asynchronous. Move once per connection, then observe both ends before writing anything.
+            if (selected != field) {
+                connection.setSelection(end, end);
+                selected = field;
+            }
+            SurroundingText read = connection.getSurroundingText(end + 1, 1, 0);
+            if (read != null && read.getSelectionStart() == end && read.getSelectionEnd() == end
+                    && e.node.getTextSelectionStart() == end && e.node.getTextSelectionEnd() == end
+                    && method.getCurrentInputEditorInfo() == field) {
+                if (read.getOffset() != 0 || !before.contentEquals(read.getText())) throw new Moved();
+                break;
+            }
             SystemClock.sleep(25);
         }
-        if (!on.app.equals(field.packageName) || sensitive(field.inputType)) throw new Moved();
-        reserve(field.actionLabel);
-        InputMethod.AccessibilityInputConnection connection = method.getCurrentInputConnection();
-        e = control(on, was);
-        if (connection == null || !e.node.isFocused() || method.getCurrentInputEditorInfo() != field) throw new Moved();
-        int end = before.length();
-        connection.setSelection(end, end);
-        SurroundingText read = connection.getSurroundingText(end + 1, 1, 0);
-        if (read == null || read.getOffset() != 0 || read.getSelectionStart() != end || read.getSelectionEnd() != end
-                || !before.contentEquals(read.getText())) throw new Moved();
-        e = control(on, was);
-        if (!e.node.isFocused() || !e.node.equals(ax.findFocus(AccessibilityNodeInfo.FOCUS_INPUT))
-                || e.node.getTextSelectionStart() != end || e.node.getTextSelectionEnd() != end
-                || method.getCurrentInputEditorInfo() != field) throw new Moved();
         shared();
         if (action.equals("append")) connection.commitText(text, 1, null);
         else connection.deleteSurroundingText(text.length(), 0);
