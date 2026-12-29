@@ -12,14 +12,15 @@ import java.util.Locale
 
 /**
  * A sentence Veloride itself tells its owner; res/values/told.xml has it in English and res/values-ko/told.xml in Korean.
- * [unanswered]: it tells that the server does not answer, so no model is asked to put it into another language.
+ * [unanswered]: it tells that the server does not serve, so no model there is asked to put it into another language.
  */
 internal enum class Told(val id: Int, val unanswered: Boolean = false) {
     SERVER_OFFLINE(R.string.told_server_offline, unanswered = true),
     SERVER_OUTSIDE(R.string.told_server_outside, unanswered = true),
     SERVER_TIMEOUT(R.string.told_server_timeout, unanswered = true),
-    SERVER_UNREACHABLE(R.string.told_server_unreachable, unanswered = true), SERVER_KEY(R.string.told_server_key),
-    SERVER_ERROR(R.string.told_server_error), UNFINISHED_ANSWER(R.string.told_unfinished_answer),
+    SERVER_UNREACHABLE(R.string.told_server_unreachable, unanswered = true),
+    SERVER_KEY(R.string.told_server_key, unanswered = true), SERVER_ERROR(R.string.told_server_error, unanswered = true),
+    UNFINISHED_ANSWER(R.string.told_unfinished_answer),
     UNREADABLE_ANSWER(R.string.told_unreadable_answer), UNREADABLE_SPEECH(R.string.told_unreadable_speech),
     TAILNET_DOWN(R.string.told_tailnet_down, unanswered = true), WENT_WRONG(R.string.told_went_wrong), ECHO(R.string.told_echo),
     MISHEARD(R.string.told_misheard), CHANGE_DROPPED(R.string.told_change_dropped), ASK_AGAIN_HERE(R.string.told_ask_again_here),

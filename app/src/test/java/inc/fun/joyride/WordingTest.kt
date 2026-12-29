@@ -84,6 +84,9 @@ class WordingTest {
         assertEquals("Connect to Tailscale first.", wording("ja-JP").say(ServerFailure(Sentence(Told.SERVER_OFFLINE))))
         assertEquals("The server took too long to answer. Tell me again what to do from here.",
             wording("ja-JP").say(Sentence(Told.ASK_AGAIN_HERE, Sentence(Told.SERVER_TIMEOUT))))
+        // Nor when it refuses the key or fails: it would have to translate that itself.
+        assertEquals("The server didn’t accept the API key.", wording("ja-JP").say(ServerFailure(Sentence(Told.SERVER_KEY), 401)))
+        assertEquals("The server answered with an error (HTTP 500).", wording("ja-JP").say(ServerFailure(Sentence(Told.SERVER_ERROR, 500), 500)))
         assertEquals(1, translations.size)
     }
 
