@@ -32,7 +32,7 @@ internal class Adjustment private constructor(private val id: Int, private val l
         fun unchanged(seen: JSONObject, fresh: JSONObject) = !fresh.has("error") && !fresh.optBoolean("repainted") &&
             comparable(seen, fresh) && seen.getJSONArray("elements").toString() == fresh.getJSONArray("elements").toString()
 
-        fun observed(step: Step, before: JSONObject, after: JSONObject): Adjustment? {
+        fun observed(step: Step, before: JSONObject, after: JSONObject, allowAsk: Boolean = false): Adjustment? {
             if (step.button == null || !step.order.has("id") || step.order.has("again") || after.optInt("did") != 1 ||
                 !comparable(before, after)) return null
             val id = step.order.getInt("id")
@@ -41,8 +41,12 @@ internal class Adjustment private constructor(private val id: Int, private val l
             val button = old[id - 1]
             val label = button.getString("head")
             if (old.size != now.size || button.getString("role") != "button" || button.optString("state").isNotEmpty() ||
-                label.isBlank() || label.length > 50 || button.getString("label") != label || button.optString("doubt").isNotEmpty() ||
-                old.count { it.getString("head").take(50) == label } != 1 || Hands.whose(label) != Hands.JOY) return null
+                label.isBlank() || label.length > 50 || button.getString("label") != label ||
+                old.count { it.getString("head").take(50) == label } != 1) return null
+            val whose = Hands.whose(label)
+            val doubt = button.optString("doubt")
+            if (whose != Hands.JOY && !(allowAsk && whose == Hands.ASK)) return null
+            if (doubt.isNotEmpty() && !(allowAsk && whose == Hands.ASK && doubt == label)) return null
             val slider = old.indices.singleOrNull { old[it].getString("role") == "slider" } ?: return null
             for (i in old.indices) {
                 val a = old[i]

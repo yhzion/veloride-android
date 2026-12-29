@@ -131,6 +131,8 @@ final class Hands implements AutoCloseable {
     private long lastMotion;
     private volatile int motionChanges;
     private volatile int windowChanges;
+    // A nonfocused IME can appear, move or disappear without changing the active window.
+    private volatile int windowListChanges;
     private volatile long lastWindowAt;
     private long frameAfterAction;
     /** Only armed at input dispatch, never while planning, validating a target or waiting. */
@@ -233,6 +235,48 @@ final class Hands implements AutoCloseable {
     /** A window can be covered by another app, the keyboard or a system window, none of which is a target. */
     private record Layer(AccessibilityNodeInfo root, Region covers, Region exposed) {}
 
+    /** Values copied from all interactive windows, including those outside the target app. */
+    record WindowMark(int id, int type, int layer, boolean active, boolean focused, boolean visible, Region covers) {}
+
+    record WindowSnapshot(int version, int front, List<WindowMark> entries) {
+        boolean changed(WindowSnapshot paired, int currentVersion) {
+            return version != currentVersion || !equals(paired);
+        }
+
+        KeyboardState keyboard(boolean incomplete, WindowSnapshot paired, int currentVersion) {
+            boolean found = false, ime = false;
+            boolean complete = !incomplete && !entries.isEmpty();
+            Set<Integer> ids = new HashSet<>();
+            int focused = 0;
+            for (WindowMark w : entries) {
+                if (w.id < 0 || w.type <= 0 || w.layer < 0 || !ids.add(w.id) || !w.visible || w.active != (w.id == front)) complete = false;
+                if (w.focused && ++focused > 1) complete = false;
+                if (w.id == front && w.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD) found = true;
+                if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD && w.visible) ime = true;
+            }
+            return KeyboardState.observed(found, complete, ime, changed(paired, currentVersion));
+        }
+
+        boolean canDismiss(KeyboardState seen, boolean incomplete, WindowSnapshot live, int currentVersion) {
+            return seen == KeyboardState.SHOWN && live.entries.stream().anyMatch(w -> w.id == front && w.focused)
+                    && live.keyboard(incomplete, this, currentVersion) == KeyboardState.SHOWN;
+        }
+    }
+
+    static final class KeyboardRereads {
+        private int count;
+        private boolean stable;
+
+        boolean next(KeyboardState seen, WindowSnapshot before, WindowSnapshot after, int currentVersion) {
+            if (seen != KeyboardState.UNKNOWN || count >= 3) return false;
+            boolean changed = before.changed(after, currentVersion);
+            if (!changed && stable) return false;
+            count++;
+            if (!changed) stable = true;
+            return true;
+        }
+    }
+
     /** Keep the list even at its end. Only words in this list, not in a list inside it, tell how far it got. */
     private static final class Pane {
         final AccessibilityNodeInfo node;
@@ -298,6 +342,8 @@ final class Hands implements AutoCloseable {
         int window;
         int motion;
         int windowVersion;
+        WindowSnapshot snapshot;
+        KeyboardState keyboard = KeyboardState.UNKNOWN;
         boolean systemPanel;
         boolean notificationPanel;
         boolean truncated;
@@ -311,6 +357,7 @@ final class Hands implements AutoCloseable {
         final List<Pane> panes = new ArrayList<>();
         final List<Integer> windows = new ArrayList<>();
         boolean incomplete;
+        boolean partialWindows;
         long deadline;
         final List<Element> elements = new ArrayList<>();
         final Set<String> texts = new LinkedHashSet<>();
@@ -402,10 +449,17 @@ final class Hands implements AutoCloseable {
                 motionChanges++;
             }
             if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-                    event.getEventType() == AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
-                        (event.getWindowChanges() & (AccessibilityEvent.WINDOWS_CHANGE_ACTIVE | AccessibilityEvent.WINDOWS_CHANGE_FOCUSED)) != 0) {
-                lastWindowAt = lastEvent;
-                windowChanges++;
+                    event.getEventType() == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+                int changes = event.getWindowChanges();
+                if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                        (changes & (AccessibilityEvent.WINDOWS_CHANGE_ACTIVE | AccessibilityEvent.WINDOWS_CHANGE_FOCUSED)) != 0) {
+                    windowChanges++;
+                    lastWindowAt = lastEvent;
+                } else if ((changes & (AccessibilityEvent.WINDOWS_CHANGE_ADDED | AccessibilityEvent.WINDOWS_CHANGE_REMOVED
+                        | AccessibilityEvent.WINDOWS_CHANGE_BOUNDS | AccessibilityEvent.WINDOWS_CHANGE_LAYER)) != 0) {
+                    lastWindowAt = lastEvent;
+                }
+                windowListChanges++;
             }
             changed.notifyAll();
         }
@@ -419,6 +473,10 @@ final class Hands implements AutoCloseable {
 
     /** Joy shakes his head: he heard something and takes it for nothing that was said to him. */
     void pass() { main.post(() -> { if (overlays != null) overlays.pass(); }); }
+
+    void checking(boolean show) {
+        if (overlays != null && (!show || !stopped)) overlays.checking(show);
+    }
 
     /** The end of the session: the cursor goes too. */
     void stop() {
@@ -644,17 +702,26 @@ final class Hands implements AutoCloseable {
 
     private void look(JSONObject out, Look observed) throws Exception {
         // While one screen follows another, the words and the picture do not fit together for a moment.
+        KeyboardRereads rereads = new KeyboardRereads();
         for (long until = SystemClock.elapsedRealtime() + 4000; ; SystemClock.sleep(50)) {
             SharedScreen capture = shared();
             Look now = observed == null ? read(MAX_ELEMENTS) : observed;
             now.capture = capture;
             now.frameAfter = Math.max(lastWindowAt, frameAfterAction);
             Picture shot = picture(capture, now.area, now.frameAfter);
+            if (observed == null) ax.clearCache();
             AccessibilityNodeInfo live = observed == null ? front() : currentRoot(observed);
-            if (shot == null || live.getWindowId() != now.window || now.windowVersion != windowChanges || !area().equals(now.area)) {
+            WindowSnapshot after = snapshot(windowListChanges, live.getWindowId(), now.area, listedWindows());
+            if (shot == null || live.getWindowId() != now.window || !now.app.equals(String.valueOf(live.getPackageName()))
+                    || now.windowVersion != windowChanges || !area().equals(now.area)) {
                 if (observed == null && SystemClock.elapsedRealtime() < until) continue;
                 throw new Refused(shot == null ? "no matching shared screen frame" : "screen changed while looking");
             }
+            int listVersion = windowListChanges;
+            now.keyboard = now.snapshot.keyboard(now.incomplete || now.partialWindows || !live.isVisibleToUser(), after, listVersion);
+            // A condition must return the very observation that met it. Never replace it with a later one.
+            if (observed == null && now.keyboard == KeyboardState.UNKNOWN && SystemClock.elapsedRealtime() < until
+                    && rereads.next(now.keyboard, now.snapshot, after, listVersion)) continue;
             now.grey = shot.grey;
             seen = now;
             shared();
@@ -734,13 +801,17 @@ final class Hands implements AutoCloseable {
         JSONArray elements = new JSONArray();
         Map<Element, String> besides = besides(look);
         for (Element e : look.elements) {
-            elements.put(new JSONObject().put("beside", besides.getOrDefault(e, "")).put("doubt", whose(e.label()) == ASK ? e.label() : "").put("role", e.role).put("label", cut(e.label(), 90)).put("head", e.head()).put("state", e.state)
+            JSONObject element = new JSONObject().put("beside", besides.getOrDefault(e, "")).put("doubt", whose(e.label()) == ASK ? e.label() : "").put("role", e.role).put("label", cut(e.label(), 90)).put("head", e.head()).put("state", e.state)
                     .put("x", per(e.box.centerX(), look.area.left, look.area.width()))
-                    .put("y", per(e.box.centerY(), look.area.top, look.area.height())));
+                    .put("y", per(e.box.centerY(), look.area.top, look.area.height()));
+            if (uriInput(e.node.isEditable(), e.node.isPassword(), e.node.getInputType())) element.put("uri", true);
+            elements.put(element);
         }
         JSONArray texts = new JSONArray();
         for (String s : look.texts) texts.put(cut(s, 200));
-        return out.put("elements", elements).put("texts", texts).put("truncated", look.truncated);
+        return out.put("elements", elements).put("texts", texts).put("truncated", look.truncated)
+                .put("keyboard", look.keyboard.name()).put("incomplete", look.incomplete)
+                .put("scrollable", look.panes.stream().anyMatch(p -> !p.exposed.isEmpty()));
     }
 
     private record Picture(String jpeg, int[] thumb, Grey grey) {}
@@ -847,24 +918,48 @@ final class Hands implements AutoCloseable {
         return pixels;
     }
 
+    private List<AccessibilityWindowInfo> listedWindows() {
+        try {
+            List<AccessibilityWindowInfo> list = ax.getWindows();
+            if (list != null && list.stream().noneMatch(w -> w == null)) return list;
+        } catch (IllegalStateException | SecurityException unavailable) {
+            // A failed query cannot establish absence of an input method.
+        }
+        return List.of();
+    }
+
+    private static WindowSnapshot snapshot(int version, int front, Rect area, List<AccessibilityWindowInfo> windows) {
+        List<WindowMark> entries = new ArrayList<>(windows.size());
+        for (AccessibilityWindowInfo w : windows) {
+            Region covers = new Region();
+            w.getRegionInScreen(covers);
+            boolean visible = new Region(covers).op(area, Region.Op.INTERSECT);
+            entries.add(new WindowMark(w.getId(), w.getType(), w.getLayer(), w.isActive(), w.isFocused(), visible, covers));
+        }
+        return new WindowSnapshot(version, front, entries);
+    }
+
     /**
      * The windows of the app in front, from the top down. A sheet, a menu or a pop-up is often one of its own, and does
      * not have to take the focus. Android leaves out what a dialog makes unreachable.
      */
-    private List<Layer> layers(AccessibilityNodeInfo front, Look now) {
+    private List<Layer> layers(AccessibilityNodeInfo front, Look now, int version) {
         List<Layer> all = new ArrayList<>();
         Region above = new Region();
         boolean found = false;
-        for (AccessibilityWindowInfo w : ax.getWindows()) {
-            Region covers = new Region();
-            w.getRegionInScreen(covers);
+        List<AccessibilityWindowInfo> windows = listedWindows();
+        now.snapshot = snapshot(version, now.window, now.area, windows);
+        for (int i = 0; i < windows.size(); i++) {
+            AccessibilityWindowInfo w = windows.get(i);
+            Region covers = now.snapshot.entries.get(i).covers;
             AccessibilityNodeInfo layer = null;
             if (w.getId() == front.getWindowId()) {
                 layer = front;
                 found = true;
             } else if (!now.systemPanel && w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) {
                 AccessibilityNodeInfo root = w.getRoot(AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_HYBRID);
-                if (root != null && now.app.equals(String.valueOf(root.getPackageName()))) layer = root;
+                if (root == null || root.getWindowId() != w.getId()) now.partialWindows = true;
+                else if (now.app.equals(String.valueOf(root.getPackageName()))) layer = root;
             }
             if (layer != null) {
                 Region exposed = new Region(covers);
@@ -876,6 +971,7 @@ final class Hands implements AutoCloseable {
         }
         // The active window may not be in this snapshot yet. Read it, but do not drag through unknown windows.
         if (!found) {
+            now.partialWindows = true;
             for (Layer layer : all) layer.exposed.setEmpty();
             all.add(0, new Layer(front, new Region(now.area), new Region()));
         }
@@ -884,11 +980,13 @@ final class Hands implements AutoCloseable {
 
     /** What is on the screen: up to {@code most} elements of each window. What another window of the app covers is left out. */
     private Look read(int most) throws Refused {
-        ax.clearCache();
-        return read(most, front(), 0);
+        return read(most, null, 0);
     }
 
-    private Look read(int most, AccessibilityNodeInfo root, long deadline) throws Refused {
+    private Look read(int most, Look expected, long deadline) throws Refused {
+        int version = windowListChanges;
+        if (expected == null) ax.clearCache();
+        AccessibilityNodeInfo root = expected == null ? front() : currentRoot(expected);
         Look now = new Look();
         now.deadline = deadline;
         now.serial = ++serial;
@@ -900,13 +998,14 @@ final class Hands implements AutoCloseable {
         now.notificationPanel = now.systemPanel && SkydiveWindowsKt.notificationPanel(root);
         now.area = area();
         Region above = new Region();
-        for (Layer layer : layers(root, now)) {
+        for (Layer layer : layers(root, now, version)) {
             now.windows.add(layer.root.getWindowId());
             if (layer.root.getWindow() == null || !layer.root.isVisibleToUser()) now.incomplete = true;
             now.layers.add(layer);
             walk(layer.root, null, null, null, null, now, above, (int) Math.min(Integer.MAX_VALUE, (long) now.elements.size() + most));
             above.op(layer.covers, Region.Op.UNION);
         }
+        now.keyboard = now.snapshot.keyboard(now.incomplete || now.partialWindows, now.snapshot, windowListChanges);
         return now;
     }
 
@@ -1101,13 +1200,16 @@ final class Hands implements AutoCloseable {
                 if (thumb != null) moving = changed(thumb, now);
                 thumb = now;
             }
-            if (lastEvent > on.at) out.put("ready", tell(read(MAX_ELEMENTS), new JSONObject()));
+            if (lastEvent > on.at) {
+                boolean strict = steps.length() > 0 && dismissBack(steps.getJSONObject(0));
+                out.put("ready", tell(read(MAX_ELEMENTS, strict ? on : null, 0), new JSONObject()));
+            }
             for (; did < steps.length(); did++) {
                 toast = null; // A batch reports only the last step, never an earlier press.
-                AccessibilityNodeInfo root = front();
+                JSONObject action = steps.getJSONObject(did);
+                AccessibilityNodeInfo root = dismissBack(action) ? currentRoot(on) : front();
                 if (on.capture != shared()) throw new Refused("screen sharing changed");
                 if (root.getWindowId() != on.window || !area().equals(on.area)) throw new Refused("screen changed before the step");
-                JSONObject action = steps.getJSONObject(did);
                 if (on.systemPanel && (action.has("x") || "enter".equals(action.getString("do")) || "type".equals(action.getString("do"))))
                     throw new Refused("use a named control on the system panel");
                 // A scroll names the list, not whichever row happens to be under the point. Recheck that list in scroll().
@@ -1177,6 +1279,10 @@ final class Hands implements AutoCloseable {
         return last != null && last[2] == on.window && Math.abs(last[0] - x) < dp(24) && Math.abs(last[1] - y) < dp(24);
     }
 
+    private static boolean dismissBack(JSONObject step) {
+        return "back".equals(step.optString("do")) && step.optBoolean("dismissKeyboard");
+    }
+
     private void step(Look on, JSONObject step) throws Exception {
         shared();
         switch (step.getString("do")) {
@@ -1204,6 +1310,15 @@ final class Hands implements AutoCloseable {
             }
             case "back", "home" -> {
                 int action = "back".equals(step.getString("do")) ? AccessibilityService.GLOBAL_ACTION_BACK : AccessibilityService.GLOBAL_ACTION_HOME;
+                if (dismissBack(step)) {
+                    // Back would navigate away if the IME closed while the order was in flight.
+                    Look now = live(on);
+                    AccessibilityNodeInfo root = currentRoot(on);
+                    WindowSnapshot live = snapshot(windowListChanges, root.getWindowId(), on.area, listedWindows());
+                    if (shared() != on.capture || on.windowVersion != windowChanges
+                            || !now.snapshot.canDismiss(on.keyboard, now.incomplete || now.partialWindows || !root.isVisibleToUser(), live, windowListChanges))
+                        throw new Refused("keyboard is no longer confirmed shown");
+                }
                 dispatched();
                 if (!ax.performGlobalAction(action)) throw new Refused("Android did not accept the navigation action");
             }
@@ -1314,7 +1429,7 @@ final class Hands implements AutoCloseable {
     }
 
     private Look live(Look on, long deadline) throws Refused {
-        Look now = read(Integer.MAX_VALUE, currentRoot(on), deadline);
+        Look now = read(Integer.MAX_VALUE, on, deadline);
         if (on.incomplete || now.incomplete || !now.windows.equals(on.windows) || now.windowVersion != windowChanges || shared() != on.capture) throw new Moved();
         return now;
     }
@@ -2063,6 +2178,11 @@ final class Hands implements AutoCloseable {
             throw new Refused(LEFT + "unnamed control beside a text field");
     }
 
+    static boolean uriInput(boolean editable, boolean password, int type) {
+        return editable && !password && (type & (InputType.TYPE_MASK_CLASS | InputType.TYPE_MASK_VARIATION))
+                == (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+    }
+
     /** Whether the enter key of this field gives what is typed to somebody, as in a chat. */
     private boolean sends(AccessibilityNodeInfo input) throws Refused {
         int type = input.getInputType();
@@ -2082,8 +2202,7 @@ final class Hands implements AutoCloseable {
         if (field == null || field.actionLabel != null && (SENDS.matcher(caption(field.actionLabel.toString())).find() || whose(field.actionLabel.toString()) != JOY)) return true;
         int key = field.imeOptions & EditorInfo.IME_MASK_ACTION;
         if (key == EditorInfo.IME_ACTION_SEND) return true;
-        boolean address = (type & (InputType.TYPE_MASK_CLASS | InputType.TYPE_MASK_VARIATION)) == (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        if (address && key == EditorInfo.IME_ACTION_GO) return false;
+        if (uriInput(input.isEditable(), input.isPassword(), type) && key == EditorInfo.IME_ACTION_GO) return false;
         // In a field of several lines it is a new line or, in a chat, the message; nothing tells which.
         if (input.isMultiLine()) return true;
         // Others do not say so either, and Android itself then calls it "next" or "done". There the button that does it stands beside the field or right under it.

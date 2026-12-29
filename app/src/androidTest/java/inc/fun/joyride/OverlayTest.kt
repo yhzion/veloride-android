@@ -13,6 +13,7 @@ import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import inc.`fun`.joyride.MainActivity
+import inc.`fun`.joyride.R
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -390,6 +391,38 @@ class OverlayTest {
                 assertEquals(0, Color.alpha(bitmap.getPixel(120, 600)))
                 bitmap.recycle()
             }
+        }
+    }
+
+    @Test fun checkingReplyOutlastsTheTimeoutUntilDismissedOrReplaced() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var banner: SkydiveAnnouncement
+            val elapsed = CountDownLatch(1)
+            val expired = CountDownLatch(1)
+            scenario.onActivity { activity ->
+                banner = SkydiveAnnouncement(activity, 50L)
+                activity.addContentView(banner, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+                assertTrue(banner.show(activity.getString(R.string.checking_reply), persistent = true))
+                banner.postDelayed({ elapsed.countDown() }, 250L)
+            }
+            assertTrue(elapsed.await(3, TimeUnit.SECONDS))
+            scenario.onActivity { activity ->
+                val words = banner.getChildAt(0) as TextView
+                val checking = activity.getString(R.string.checking_reply)
+                assertTrue(words.isShown && banner.alpha > 0f)
+                assertEquals(checking, words.text.toString())
+                banner.dismiss()
+                assertFalse(banner.isShown)
+                assertTrue(words.text.isEmpty())
+
+                assertTrue(banner.show(checking, persistent = true))
+                assertTrue(banner.show("Stopwatch ready"))
+                assertTrue(banner.isShown)
+                assertEquals("Stopwatch ready", words.text.toString())
+                banner.postDelayed({ expired.countDown() }, 250L)
+            }
+            assertTrue(expired.await(3, TimeUnit.SECONDS))
+            scenario.onActivity { assertFalse(banner.isShown) }
         }
     }
 

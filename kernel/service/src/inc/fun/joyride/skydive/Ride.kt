@@ -55,6 +55,7 @@ object Ride {
     private var listening = Listening()
     /** When Joy last showed that a sentence was not for him. */
     private var passedAt = 0L
+    private var notice: ReplyNotice? = null
 
     fun start(request: String): Boolean {
         val ax = SkydiveWindows.instance ?: return false
@@ -173,6 +174,7 @@ object Ride {
 
     private fun misunderstood(ax: SkydiveWindows, message: String?) {
         if (job?.isActive == true) {
+            notice?.cancel()
             ax.hands.halt()
             job?.cancel()
             asked = null
@@ -226,6 +228,7 @@ object Ride {
             }
             return
         }
+        notice?.cancel()
         if (decision == Heard.MORE && about != null) {
             if (job?.isActive == true && !about.ended) {
                 val whole = try {
@@ -234,28 +237,28 @@ object Ride {
                     if (mine == number) misunderstood(ax, e.message)
                     return
                 }
-                if (whole.isBlank()) {
-                    if (mine == number) misunderstood(ax, null)
-                    return
-                }
-                if (mine != number) return
+                if (mine != number || asked !== about) return
                 // Unless it came to its end while the server took its time: then it is a request of its own.
-                if (!about.ended) {
+                if (job?.isActive == true && !about.ended) {
+                    if (whole.isBlank()) {
+                        misunderstood(ax, null)
+                        return
+                    }
                     about.change(text, whole)
                     Record(ax.noBackupFilesDir).add("changed", "to" to about.words)
                     return
                 }
             }
-            val whole = try {
-                withContext(Dispatchers.IO) { ModelServer(ax).let { server -> joined(text, about) { server.ask(it, false) } } }
+            val wish = try {
+                withContext(Dispatchers.IO) { ModelServer(ax).let { server -> followUp(text, about) { server.ask(it, false) } } }
             } catch (e: ServerFailure) {
                 if (mine == number) job = scope.launch { tell(ax, e.message) }
                 return
             }
-            if (mine != number) return
+            if (mine != number || asked !== about) return
             // Only the last message about the finished request may still be on its way.
             job?.cancel()
-            val wish = Asked(whole).also { asked = it }
+            asked = wish
             job = scope.launch { carryOut(ax, wish) }
             return
         }
@@ -268,7 +271,7 @@ object Ride {
         // A request that was stopped is over: nothing said later is about it.
         asked = null
         if (decision == Heard.NEW) {
-            val wish = Asked(text).also { asked = it }
+            val wish = Asked(text, rawSpeech = text).also { asked = it }
             job = scope.launch { carryOut(ax, wish) }
         }
     }
@@ -276,6 +279,26 @@ object Ride {
     /** Does what was asked and says what there is to say, and once more if he added something too late to count. */
     private suspend fun carryOut(ax: SkydiveWindows, wish: Asked) {
         val pending = listening
+        val session = number
+        val owner = currentCoroutineContext().job
+        val feedback = ReplyNotice({ ms, show ->
+            val timer = scope.launch { delay(ms); show() }
+            return@ReplyNotice { timer.cancel() }
+        }, { turn ->
+            owner.isActive && session == number && asked === wish && wish.revision === turn && !wish.ended &&
+                SkydiveWindows.instance === ax
+        }, ax.hands::checking)
+        notice?.cancel()
+        notice = feedback
+        try {
+            respond(ax, wish, pending, feedback)
+        } finally {
+            feedback.cancel()
+            if (notice === feedback) notice = null
+        }
+    }
+
+    private suspend fun respond(ax: SkydiveWindows, wish: Asked, pending: Listening, feedback: ReplyNotice) {
         // What was done for it before he said something else.
         var before = emptyList<Pair<String, List<String>>>()
         while (true) {
@@ -298,7 +321,13 @@ object Ride {
                             if (!active) ax.hands.stop()
                         }
                     }, { messages, think -> ensureActive(); server.ask(messages, think).also { ensureActive() } }, record, before,
-                        decide = decision?.let { send -> { body -> ensureActive(); send(body).also { ensureActive() } } }
+                        decide = decision?.let { send -> { body -> ensureActive(); send(body).also { ensureActive() } } },
+                        checking = { turn, start ->
+                            // The next screen read must not race a queued banner dismissal.
+                            runBlocking(Dispatchers.Main.immediate) {
+                                if (start) feedback.begin(turn) else feedback.finish(turn)
+                            }
+                        }
                     ) { Log.i(TAG, it) }
                     running = agent
                     val work = currentCoroutineContext().job
@@ -353,6 +382,8 @@ object Ride {
      */
     fun end(reason: String? = null, timedOut: Boolean = false, cursor: Boolean = true) {
         if (!active) return
+        notice?.cancel()
+        notice = null
         val ax = SkydiveWindows.instance
         val talked = voice
         number = 0
