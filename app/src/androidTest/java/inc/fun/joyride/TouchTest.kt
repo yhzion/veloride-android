@@ -533,4 +533,201 @@ class TouchTest {
         }
         assertEquals("drawn=5", hits())
     }
+
+    /** Only the model's line is supplied. Resolution, validation, delivery and the next look are the product's. */
+    private fun perform(view: JSONObject, line: String): JSONObject {
+        val parsed = understand(line, view)
+        assertNull(line, parsed.wrong)
+        return ask("act", "look" to view.getInt("look"), "steps" to JSONArray().put(parsed.steps.single().order),
+            "cleared" to JSONArray(names(view))) // Not even a caller clearing every displayed name can grant authority.
+    }
+
+    private fun delivered(view: JSONObject, line: String): JSONObject {
+        val result = perform(view, line)
+        val failure = listOf("refused", "unseen", "error").joinToString { result.optString(it) }
+        assertEquals(failure, 1, result.optInt("did"))
+        assertFalse(failure, result.has("unseen") || result.has("refused") || result.has("error"))
+        assertTrue(result.getInt("look") > view.getInt("look"))
+        return result
+    }
+
+    private fun rejected(view: JSONObject, line: String, because: String) {
+        val result = perform(view, line)
+        assertEquals(result.optString("error"), 0, result.getInt("did"))
+        assertTrue(result.optString("refused"), because in result.optString("refused"))
+    }
+
+    private fun displayed(what: String): String {
+        val dump = command("dumpsys activity ${driver.context.packageName}/inc.fun.joyride.touch.Stage")
+        return dump.lineSequence().map { it.trimStart() }.single { it.startsWith("$what ") }.removePrefix("$what ")
+    }
+
+    @Test fun exactEditsLeaveThePrefixAndDoNotSendOrRewriteIt() {
+        val before = "첫 줄  \n  두 번째  "
+        val tail = " 우유도 사기\n\"두 팩\"  "
+        val note = looked("append", "첫 줄 두 번째")
+        assertEquals(JSONObject.quote(before), displayed("NOTE"))
+        val changed = delivered(note, "append \"첫 줄 두 번째\" ${JSONObject.quote(tail)}")
+        assertTrue(changed.has("checked"))
+        assertEquals(JSONObject.quote(before + tail), displayed("NOTE"))
+        assertEquals("edit at ${before.length} remove 0 add ${tail.length}=1", hits())
+
+        val twice = looked("suffix", "내일 회의 내일")
+        assertEquals(JSONObject.quote("내일 회의 내일"), displayed("NOTE"))
+        val trimmed = delivered(twice, "delete \"내일 회의 내일\" \"내일\"")
+        assertTrue(trimmed.has("checked"))
+        assertEquals(JSONObject.quote("내일 회의 "), displayed("NOTE"))
+        assertEquals("edit at 6 remove 2 add 0=1", hits())
+    }
+
+    @Test fun protectedOrChangedFieldsDoNotGetAnEdit() {
+        for ((scene, name, reason) in listOf(Triple("privateEdit", "(password)", "private"), Triple("disabledEdit", "첫 줄 두 번째", "disabled"),
+            Triple("protectedEdit", "첫 줄 두 번째", "own hand"))) {
+            rejected(looked(scene, name), "append \"$name\" \"abc\"", reason)
+            assertEquals("", hits())
+        }
+        val note = looked("append", "첫 줄 두 번째")
+        then("space") // Identical normalized label, different raw text.
+        val writes = hits()
+        rejected(note, "append \"첫 줄 두 번째\" \"abc\"", "nothing done")
+        assertEquals(writes, hits())
+        assertEquals(JSONObject.quote("첫 줄 \n  두 번째  "), displayed("NOTE"))
+        val old = looked("suffix", "내일 회의 내일")
+        then("differentSuffix")
+        val edited = hits()
+        rejected(old, "delete \"내일 회의 내일\" \"내일\"", "nothing done")
+        rejected(ask("look"), "delete \"내일 회의 오늘\" \"내일\"", "suffix")
+        assertEquals(edited, hits())
+        assertEquals(JSONObject.quote("내일 회의 오늘"), displayed("NOTE"))
+    }
+
+    @Test fun theAppRecognizesOneDoubleTapAndOneContinuousHoldDrag() {
+        val zoomed = delivered(looked("contacts", "사진"), "double \"사진\"")
+        SystemClock.sleep(android.view.ViewConfiguration.getDoubleTapTimeout().toLong() + 100)
+        assertTrue("확대한 사진" in names(zoomed))
+        assertEquals("double=1, down=2, up=2", hits())
+        val list = looked("contacts", "C")
+        assertEquals("A,B,C", displayed("ITEMS"))
+        val moved = delivered(list, "hold-drag \"C\" \"A\"")
+        assertEquals("down=1, drop=1, hold=1, move after hold=1, up=1", hits())
+        assertEquals("C,A,B", displayed("ITEMS"))
+        assertEquals(listOf("C", "A", "B"), names(moved).filter { it in listOf("A", "B", "C") })
+    }
+
+    @Test fun noSecondContactOrMotionAfterAProtectedChange() {
+        val once = looked("afterTap", "사진")
+        rejected(once, "double \"사진\"", "own hand")
+        SystemClock.sleep(android.view.ViewConfiguration.getDoubleTapTimeout().toLong() + 100)
+        assertTrue("전송" in names(ask("look")))
+        assertEquals("down=1, single=1, up=1", hits())
+        val held = looked("afterHold", "C")
+        rejected(held, "hold-drag \"C\" \"A\"", "own hand")
+        assertEquals("A,주문하기,C", displayed("ITEMS"))
+        assertEquals("down=1, hold=1, up=1", hits())
+    }
+
+    @Test fun aProtectedStartPathOrDestinationIsNeverTouched() {
+        val drag = "hold-drag \"C\" \"A\""
+        rejected(looked("acrossPrice", "12,000원"), drag, "own hand")
+        rejected(ask("look"), "hold-drag \"C\" \"12,000원\"", "own hand")
+        rejected(ask("look"), "hold-drag \"12,000원\" \"A\"", "own hand")
+        assertEquals("", hits())
+        val safe = looked("contacts", "B")
+        then("confirmInstead")
+        rejected(safe, drag, "own hand")
+        val old = ask("look")
+        then("sendInstead")
+        rejected(old, "double \"사진\"", "own hand")
+        rejected(ask("look"), "double \"전송\"", "own hand")
+        assertEquals("", hits())
+    }
+
+    private fun minute(view: JSONObject): String {
+        val index = view.list("elements").indexOfFirst { it.getString("role") == "wheel" && it.getString("state").endsWith("value 29") }
+        assertTrue("no minute wheel: ${names(view)}", index >= 0)
+        return inc.`fun`.joyride.skydive.names(view)[index]
+    }
+
+    @Test fun percentageAndOneWheelStepOnlyChangeTheirNamedControls() {
+        val start = looked("adjust", "밝기")
+        assertEquals("25,40,8,29,0", displayed("CONTROLS"))
+        assertTrue("range 10.0..110.0, value 25.0" in describe(start))
+        val set = delivered(start, "slider \"밝기\" 60%")
+        assertTrue("range 10.0..110.0, value 70.0" in describe(set))
+        assertEquals("70,40,8,29,0", displayed("CONTROLS"))
+        val turned = delivered(set, "wheel ${minute(set)} forward")
+        assertTrue(turned.list("elements").any { it.getString("role") == "wheel" && it.getString("state").endsWith("value 30") })
+        assertEquals("70,40,8,30,0", displayed("CONTROLS"))
+        assertEquals("밝기=1, 분=1", hits())
+    }
+
+    @Test fun neitherAChangedValueNorAPaymentControlIsAdjusted() {
+        rejected(looked("adjust", "밀어서 결제"), "slider \"밀어서 결제\" 100%", "own hand")
+        assertEquals("", hits())
+        val slider = ask("look")
+        then("changedSlider")
+        rejected(slider, "slider \"밝기\" 60%", "nothing done")
+        val wheel = ask("look")
+        val old = minute(wheel)
+        then("changedWheel")
+        val writes = hits()
+        rejected(wheel, "wheel $old forward", "nothing done")
+        assertEquals(writes, hits())
+        assertEquals("26,40,8,31,0", displayed("CONTROLS"))
+    }
+
+    @Test fun aReplacementWithAnotherHarmlessLabelGetsNeitherTap() {
+        val before = looked("contacts", "사진")
+        then("otherPhoto")
+        rejected(before, "double \"사진\"", "nothing done")
+        assertTrue("다른 사진" in names(ask("look")))
+        assertEquals("", hits())
+    }
+
+    @Test fun aWheelDoesNotOverrideAnOrderConfirmationAroundIt() {
+        val before = looked("adjust", "밝기")
+        val old = minute(before)
+        then("protectedWheel")
+        rejected(before, "wheel $old forward", "own hand")
+        assertEquals("25,40,8,29,0", displayed("CONTROLS"))
+        assertEquals("", hits())
+    }
+
+    @Test fun waitsObserveTheExactTransitionOnTheOriginalScreen() {
+        for (line in listOf("wait appear \"다운로드 완료\"", "wait gone \"불러오는 중\"")) {
+            looked("waiting", "불러오는 중")
+            then("later")
+            val before = ask("look")
+            assertTrue("불러오는 중" in names(before) && "다운로드 완료" !in names(before))
+            val after = delivered(before, line)
+            assertTrue(after.getJSONObject("ms").getLong("act") in 750L..5000L)
+            assertTrue("다운로드 완료" in names(after) && "불러오는 중" !in names(after))
+            assertEquals("다운로드 완료", displayed("STATUS"))
+            assertEquals("changed=1", hits())
+        }
+        for (change in listOf("otherWindow", "unreadable")) {
+            looked("waiting", "불러오는 중")
+            then(change)
+            val initial = ask("look")
+            assertTrue("불러오는 중" in names(initial))
+            val result = perform(initial, "wait gone \"불러오는 중\"")
+            assertTrue(result.has("error"))
+            assertFalse("timed out" in result.getString("error"))
+            assertEquals("changed=1", hits())
+            assertEquals("불러오는 중", displayed("STATUS"))
+        }
+    }
+
+    @Test fun waitsExpireOrStopWithoutAnyContact() {
+        val view = looked("waiting", "불러오는 중")
+        val never = perform(view, "wait appear \"다운로드 완료\"")
+        assertTrue("timed out" in never.getString("error"))
+        assertTrue(never.getJSONObject("ms").getLong("device_total") in 5000L..6000L)
+        val current = ask("look")
+        val stop = Thread { SystemClock.sleep(250); SkydiveWindows.instance!!.hands.halt() }.apply { start() }
+        val cancelled = try { perform(current, "wait gone \"불러오는 중\"") } finally { stop.join() }
+        assertTrue("stopped" in cancelled.getString("error"))
+        assertTrue(cancelled.getJSONObject("ms").getLong("device_total") < 2000)
+        assertEquals("", hits())
+    }
 }

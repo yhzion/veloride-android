@@ -29,6 +29,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction;
 import android.view.accessibility.AccessibilityWindowInfo;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.SurroundingText;
 import android.widget.Toast;
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
@@ -95,6 +96,9 @@ final class Hands implements AutoCloseable {
     static final int JOY = 0, ASK = 1, OWNER = 2;
     /** Beside a field, these give what is typed there to somebody. */
     private static final Pattern SENDS = Pattern.compile("보내|전송|발송|등록|답장|답글|댓글|작성 ?완료|남기기|게시|올리기|제출|공유|신청|주문(?! ?제작)|결제|구매|송금|이체|\\b(?:send|reply|comment|submit|post|publish|share|pay|order|buy|transfer)\\b", Pattern.CASE_INSENSITIVE);
+    /** These actions are not ordinary taps. Even a bare confirmation or an ambiguous price stays with the owner. */
+    private static final Pattern CONFIRMS = Pattern.compile("확인|확정|승인|완료|제출|보내|지불|납부|체크아웃|\\b(?:confirm(?:ation)?|submit|payment|check ?out|ok|yes|done|approve|authorize)\\b", Pattern.CASE_INSENSITIVE);
+    private static final long WAIT_MS = 5000;
     private static final String LEFT = "left to the user's own hand: ";
 
     /** Goes on by itself once pressed; a second press would start it for something else. */
@@ -171,6 +175,7 @@ final class Hands implements AutoCloseable {
         final Spot spot;
         final Set<String> words = new LinkedHashSet<>();
         String state = "";
+        String wheelValue;
 
         Element(AccessibilityNodeInfo node, Rect box, String role, int layer, Element around, Spot spot) {
             this.node = node;
@@ -259,6 +264,9 @@ final class Hands implements AutoCloseable {
         /** What each window of the app covers, from the top down. */
         final List<Layer> layers = new ArrayList<>();
         final List<Pane> panes = new ArrayList<>();
+        final List<Integer> windows = new ArrayList<>();
+        boolean incomplete;
+        long deadline;
         final List<Element> elements = new ArrayList<>();
         final Set<String> texts = new LinkedHashSet<>();
         final List<Loose> loose = new ArrayList<>();
@@ -347,7 +355,10 @@ final class Hands implements AutoCloseable {
                     case "launch" -> out.put("package", open(in.getString("name"), in.getString("component")));
                     case "look" -> look(out);
                     case "act" -> {
+                        Look before = seen;
                         Pane scrolled = act(out, in);
+                        // A conditional wait returned the very observation that met the condition.
+                        if (out.has("look")) break;
                         if (out.getInt("did") > 0 && own()) out.put("self", true);
                         else try {
                             look(out);
@@ -356,6 +367,7 @@ final class Hands implements AutoCloseable {
                                         .put("before", new JSONArray(scrolled.rows)).put("after", new JSONArray(next.rows)));
                                 break;
                             }
+                            if (out.getInt("did") == 1) checkResult(before, seen, in.getJSONArray("steps").getJSONObject(0), out);
                         } catch (Exception e) {
                             // What was done stays done, also when nobody saw what came of it.
                             if (out.getInt("did") == 0) throw e;
@@ -507,16 +519,20 @@ final class Hands implements AutoCloseable {
     }
 
     private void look(JSONObject out) throws Exception {
+        look(out, null);
+    }
+
+    private void look(JSONObject out, Look observed) throws Exception {
         // While one screen follows another, the words and the picture do not fit together for a moment.
         for (long until = SystemClock.elapsedRealtime() + 4000; ; SystemClock.sleep(50)) {
             SharedScreen capture = shared();
-            Look now = read(MAX_ELEMENTS);
+            Look now = observed == null ? read(MAX_ELEMENTS) : observed;
             now.capture = capture;
             now.frameAfter = Math.max(lastWindowAt, frameAfterAction);
             Picture shot = picture(capture, now.area, now.frameAfter);
-            AccessibilityNodeInfo live = front();
+            AccessibilityNodeInfo live = observed == null ? front() : currentRoot(observed);
             if (shot == null || live.getWindowId() != now.window || now.windowVersion != windowChanges || !area().equals(now.area)) {
-                if (SystemClock.elapsedRealtime() < until) continue;
+                if (observed == null && SystemClock.elapsedRealtime() < until) continue;
                 throw new Refused(shot == null ? "no matching shared screen frame" : "screen changed while looking");
             }
             now.grey = shot.grey;
@@ -742,8 +758,12 @@ final class Hands implements AutoCloseable {
     /** What is on the screen: up to {@code most} elements of each window. What another window of the app covers is left out. */
     private Look read(int most) throws Refused {
         ax.clearCache();
-        AccessibilityNodeInfo root = front();
+        return read(most, front(), 0);
+    }
+
+    private Look read(int most, AccessibilityNodeInfo root, long deadline) throws Refused {
         Look now = new Look();
+        now.deadline = deadline;
         now.serial = ++serial;
         now.motion = motionChanges;
         now.window = root.getWindowId();
@@ -754,6 +774,8 @@ final class Hands implements AutoCloseable {
         now.area = area();
         Region above = new Region();
         for (Layer layer : layers(root, now)) {
+            now.windows.add(layer.root.getWindowId());
+            if (layer.root.getWindow() == null || !layer.root.isVisibleToUser()) now.incomplete = true;
             now.layers.add(layer);
             walk(layer.root, null, null, null, null, now, above, (int) Math.min(Integer.MAX_VALUE, (long) now.elements.size() + most));
             above.op(layer.covers, Region.Op.UNION);
@@ -773,10 +795,21 @@ final class Hands implements AutoCloseable {
         String state = n.isCheckable() ? n.isChecked() ? "on" : "off" : "";
         if (n.isSelected()) state += " selected";
         if (!n.isEnabled()) state += " disabled";
+        AccessibilityNodeInfo.RangeInfo range = n.getRangeInfo();
+        if (range != null && !n.isPassword() && !sensitive(n.getInputType()))
+            state += " range " + range.getMin() + ".." + range.getMax() + ", value " + range.getCurrent();
+        if (n.isEditable() && !n.isPassword() && !sensitive(n.getInputType())) {
+            String raw = fieldText(n);
+            if (!raw.isEmpty() && (!raw.equals(words(n)) || raw.length() > 50)) state += " ends with " + JSONObject.quote(raw.substring(Math.max(0, raw.length() - 80)));
+        }
         return state.trim();
     }
 
-    private void walk(AccessibilityNodeInfo n, Element owner, Element around, Spot parent, Pane pane, Look look, Region above, int most) {
+    private void walk(AccessibilityNodeInfo n, Element owner, Element around, Spot parent, Pane pane, Look look, Region above, int most) throws Refused {
+        if (look.deadline != 0) {
+            if (stopped) throw new Refused("stopped by the user");
+            if (SystemClock.elapsedRealtime() >= look.deadline) throw new Refused("condition timed out");
+        }
         if (!n.isVisibleToUser()) return;
         Spot spot = new Spot(parent, parent == null ? 0 : parent.depth + 1, n.getDrawingOrder());
         Rect box = new Rect();
@@ -788,7 +821,7 @@ final class Hands implements AutoCloseable {
         Element here = owner;
         boolean covered = !above.isEmpty() && !new Region(box).op(above, Region.Op.DIFFERENCE);
         if (n.isCheckable() && !n.isClickable() && owner != null) owner.state = n.isChecked() ? "on" : "off";
-        else if (n.isClickable() || n.isLongClickable() || n.isCheckable() || n.isEditable() || n.getRangeInfo() != null) {
+        else if (n.isClickable() || n.isLongClickable() || n.isCheckable() || n.isEditable() || n.getRangeInfo() != null || picker(n)) {
             here = null;
             // A web page also reports what is scrolled away, with no height left.
             if (!covered && box.intersect(look.area) && !box.isEmpty() && look.elements.size() < most) {
@@ -801,6 +834,12 @@ final class Hands implements AutoCloseable {
             here = null;
         }
         String words = words(n);
+        // A native picker reports its selected value on the editable child, between the two adjacent options.
+        if (owner != null && owner.role.equals("wheel") && (n.isEditable() || String.valueOf(n.getClassName()).endsWith("EditText")) && !words.isEmpty()) {
+            owner.wheelValue = words;
+            if (owner.words.isEmpty()) owner.words.add(words);
+            owner.state = (owner.state + " value " + words).trim();
+        }
         if (!words.isEmpty()) {
             if (pane != null && n != pane.node && !box.isEmpty() && !pane.exposed.quickReject(box)
                     && (pane.exposed.isRect() || new Region(box).op(pane.exposed, Region.Op.INTERSECT))
@@ -814,6 +853,7 @@ final class Hands implements AutoCloseable {
         for (int i = 0; i < n.getChildCount(); i++) {
             AccessibilityNodeInfo child = n.getChild(i);
             if (child != null) walk(child, here, around, spot, pane, look, above, most);
+            else look.incomplete = true;
         }
     }
 
@@ -833,17 +873,26 @@ final class Hands implements AutoCloseable {
     }
 
     private static String words(AccessibilityNodeInfo n) {
-        if (n.isPassword()) return "(password)";
+        if (n.isPassword() || sensitive(n.getInputType())) return "(password)";
         for (CharSequence s : new CharSequence[] {n.getText(), n.getContentDescription(), n.getHintText(), n.getStateDescription()}) {
             if (s != null && !s.toString().isBlank()) return s.toString().strip().replaceAll("\\s+", " ");
         }
         return "";
     }
 
+    private static boolean picker(AccessibilityNodeInfo n) {
+        if (n.getRangeInfo() != null) return false;
+        String kind = String.valueOf(n.getClassName());
+        if (!kind.endsWith("Picker") && !kind.endsWith("WheelView")) return false;
+        return n.isScrollable() || n.getActionList().contains(AccessibilityAction.ACTION_SCROLL_FORWARD)
+                || n.getActionList().contains(AccessibilityAction.ACTION_SCROLL_BACKWARD);
+    }
+
     private static String role(AccessibilityNodeInfo n) {
         String c = String.valueOf(n.getClassName());
         if (n.isEditable()) return "input";
         if (n.getRangeInfo() != null) return "slider";
+        if (picker(n)) return "wheel";
         if (n.isCheckable()) return "switch";
         return c.endsWith("Button") ? "button" : c.contains("Image") ? "icon" : "item";
     }
@@ -888,6 +937,17 @@ final class Hands implements AutoCloseable {
         if (on == null || in.getInt("look") != on.serial) throw new Refused("not the screen that was looked at");
         if (on.capture != shared()) throw new Refused("screen sharing changed");
         JSONArray steps = in.getJSONArray("steps");
+        for (int i = 0; i < steps.length(); i++) {
+            JSONObject step = steps.getJSONObject(i);
+            String action = step.getString("do");
+            if (action.equals("wait") && step.has("condition")) {
+                if (steps.length() != 1) throw new Refused("wait for one condition alone");
+                await(on, step, out);
+                return null;
+            }
+            if (precise(action) && (steps.length() != 1 || on.systemPanel || step.has("x")))
+                throw new Refused("use one named action in the app");
+        }
         JSONArray harmless = in.optJSONArray("cleared");
         cleared.clear();
         for (int i = 0; harmless != null && i < harmless.length(); i++) cleared.add(harmless.getString(i));
@@ -931,6 +991,7 @@ final class Hands implements AutoCloseable {
             out.put("refused", e.getMessage());
             if (e instanceof Doubt d) out.put("doubt", d.words);
         } catch (TimeoutException e) {
+            if (precise(steps.getJSONObject(did).getString("do"))) out.put("unseen", "touch completion was not confirmed");
             // The finger is on its way, only the word of it is late: told as a failure, it would be done a second time.
             did++;
             frameAfterAction = finished = SystemClock.elapsedRealtime();
@@ -988,6 +1049,9 @@ final class Hands implements AutoCloseable {
         switch (step.getString("do")) {
             case "tap" -> tap(on, step, false);
             case "hold" -> tap(on, step, true);
+            case "append", "delete" -> editEnd(on, step);
+            case "double", "hold-drag" -> namedGesture(on, step);
+            case "slider", "wheel" -> adjust(on, step);
             case "drag" -> {
                 int[] from = point(on, step, "x", "y");
                 int[] to = point(on, step, "x2", "y2");
@@ -1020,7 +1084,13 @@ final class Hands implements AutoCloseable {
                 throw new Refused("the notification panel did not become readable");
             }
             case "open" -> open(step.getString("name"), null);
-            case "wait" -> SystemClock.sleep(500);
+            case "wait" -> {
+                long until = SystemClock.elapsedRealtime() + 500;
+                synchronized (changed) {
+                    for (long left; !stopped && (left = until - SystemClock.elapsedRealtime()) > 0; ) changed.wait(left);
+                }
+                shared();
+            }
             default -> throw new Refused("unknown action");
         }
     }
@@ -1034,7 +1104,7 @@ final class Hands implements AutoCloseable {
             while (true) {
                 long now = SystemClock.elapsedRealtime();
                 long rest = (lastMotion >= begun ? lastMotion + 120 : finished + (lastEvent >= begun ? 200 : 400)) - now;
-                if (rest <= 0 || now >= until) return;
+                if (stopped || rest <= 0 || now >= until) return;
                 changed.wait(Math.min(rest, until - now));
             }
         }
@@ -1080,6 +1150,382 @@ final class Hands implements AutoCloseable {
         }
         e.box.set(box);
         return e;
+    }
+
+    private static boolean precise(String action) {
+        return switch (action) {
+            case "append", "delete", "double", "hold-drag", "slider", "wheel" -> true;
+            default -> false;
+        };
+    }
+
+    /** No retry through a missing window, an intervening prompt, or this assistant's own screen. */
+    private AccessibilityNodeInfo currentRoot(Look on) throws Refused {
+        if (shared() != on.capture || ax.getSystemService(KeyguardManager.class).isKeyguardLocked()) throw new Moved();
+        ax.clearCache();
+        AccessibilityNodeInfo root = ax.getRootInActiveWindow(AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_HYBRID);
+        AccessibilityWindowInfo window = root == null ? null : root.getWindow();
+        if (window == null || root.getWindowId() != on.window || !on.app.equals(String.valueOf(root.getPackageName()))
+                || !SkydiveWindowsKt.navigationAllowed(window.getType(), on.app, root) || !area().equals(on.area)) throw new Moved();
+        return root;
+    }
+
+    private Look live(Look on) throws Refused {
+        return live(on, 0);
+    }
+
+    private Look live(Look on, long deadline) throws Refused {
+        Look now = read(Integer.MAX_VALUE, currentRoot(on), deadline);
+        if (on.incomplete || now.incomplete || !now.windows.equals(on.windows) || now.windowVersion != windowChanges || shared() != on.capture) throw new Moved();
+        return now;
+    }
+
+    private static boolean shows(Look view, String text) {
+        if (view.texts.contains(text)) return true;
+        for (Element e : view.elements) if (e.words.contains(text)) return true;
+        return false;
+    }
+
+    /** The deadline is checked after reading, even when the last read found what was wanted. */
+    enum Waiting { MORE, MET, EXPIRED, STOPPED, INVALID }
+    static Waiting waiting(String condition, boolean initially, boolean present, long elapsed, boolean stopped) {
+        if (stopped) return Waiting.STOPPED;
+        if (elapsed >= WAIT_MS) return Waiting.EXPIRED;
+        return switch (condition) {
+            case "appear" -> present ? Waiting.MET : Waiting.MORE;
+            case "gone" -> !initially ? Waiting.INVALID : present ? Waiting.MORE : Waiting.MET;
+            default -> Waiting.INVALID;
+        };
+    }
+
+    private void await(Look on, JSONObject step, JSONObject out) throws Exception {
+        long began = SystemClock.elapsedRealtime();
+        String condition = step.getString("condition");
+        String text = step.getString("text");
+        if (text.isBlank() || on.incomplete) throw new Refused("no readable wait target");
+        boolean initially = shows(on, text);
+        boolean missing = false;
+        while (true) {
+            Look now = live(on, began + WAIT_MS);
+            if (now.windowVersion != on.windowVersion || now.elements.isEmpty() && now.texts.isEmpty())
+                throw new Refused("window changed or became unreadable while waiting");
+            long elapsed = SystemClock.elapsedRealtime() - began;
+            boolean present = shows(now, text);
+            // An intermediate layout can temporarily omit a label. Demand another readable observation for absence.
+            Waiting state = waiting(condition, initially, present, elapsed, stopped);
+            if (state == Waiting.MET && !present && !missing) state = Waiting.MORE;
+            missing = !present;
+            switch (state) {
+                case STOPPED -> throw new Refused("stopped by the user");
+                case EXPIRED -> throw new Refused("condition timed out");
+                case INVALID -> throw new Refused("no such visible condition to wait for");
+                case MET -> {
+                    // No settling delay or second, potentially different observation after meeting the condition.
+                    around = null;
+                    moving = 0;
+                    look(out, now);
+                    if (shared() != on.capture) throw new Refused("screen sharing changed");
+                    if (SystemClock.elapsedRealtime() - began >= WAIT_MS) throw new Refused("condition timed out");
+                    out.put("did", 1).put("checked", "done, condition observed on the same screen");
+                    spent("act", began);
+                    return;
+                }
+                case MORE -> {
+                    synchronized (changed) {
+                        if (!stopped) changed.wait(Math.min(100, WAIT_MS - elapsed));
+                    }
+                    if (SystemClock.elapsedRealtime() - began >= WAIT_MS) throw new Refused("condition timed out");
+                }
+            }
+        }
+    }
+
+    static boolean protectedAction(String words) {
+        return whose(words) != JOY || SENDS.matcher(words).find() || CONFIRMS.matcher(words).find() || ONCE.matcher(words).find();
+    }
+
+    private static void reserve(CharSequence words) throws Refused {
+        if (words != null && words.length() != 0 && protectedAction(words.toString()))
+            throw new Refused(LEFT + "protected control");
+    }
+
+    /** A safe-looking child or a value must not hide its parent's name, hint or custom action label. No 'cleared' override. */
+    private static void safe(Element target) throws Refused {
+        for (Element e = target; e != null; e = e.around) {
+            AccessibilityNodeInfo n = e.node;
+            if (!n.isEnabled() || n.isPassword() || sensitive(n.getInputType())) throw new Refused("disabled or private control");
+            reserve(e.label());
+            reserve(n.getContentDescription());
+            reserve(n.getHintText());
+            reserve(n.getStateDescription());
+            for (AccessibilityAction a : n.getActionList()) reserve(a.getLabel());
+        }
+    }
+
+    private static Element named(Look on, int id) throws Refused {
+        if (id < 1 || id > on.elements.size()) throw new Moved();
+        Element e = on.elements.get(id - 1);
+        if (e.head().isBlank()) throw new Refused("a listed name is required");
+        safe(e);
+        return e;
+    }
+
+    private static Element sameNode(Look now, Element before) throws Refused {
+        for (Element e : now.elements) if (e.node.equals(before.node)) {
+            if (!e.node.isEnabled() || e.node.isPassword() || sensitive(e.node.getInputType())) throw new Refused("disabled or private control");
+            if (!e.role.equals(before.role) || !android.text.TextUtils.equals(e.node.getClassName(), before.node.getClassName())) throw new Moved();
+            return e;
+        }
+        throw new Moved();
+    }
+
+    /** Unlike an ordinary tap there is no allowance for ticking numbers or a second try at the same place. */
+    private static Element unchanged(Look on, Look now, Element was) throws Refused {
+        Element e = sameNode(now, was);
+        safe(e);
+        AccessibilityNodeInfo label = e.node.getLabeledBy();
+        if (label != null) {
+            reserve(label.getText());
+            reserve(label.getContentDescription());
+        }
+        if (!e.box.equals(was.box) || !e.state.equals(was.state) || !e.words.equals(was.words)
+                || e.node.getInputType() != was.node.getInputType()
+                || e.node.isShowingHintText() != was.node.isShowingHintText()
+                || !android.text.TextUtils.equals(e.node.getText(), was.node.getText())
+                || !android.text.TextUtils.equals(e.node.getContentDescription(), was.node.getContentDescription())
+                || !android.text.TextUtils.equals(e.node.getHintText(), was.node.getHintText())
+                || !android.text.TextUtils.equals(e.node.getStateDescription(), was.node.getStateDescription())) throw new Moved();
+        if (e.box.width() * 2 < now.area.width() || on.elements.stream().anyMatch(o -> o != was && o.head().equals(was.head()))
+                || now.elements.stream().anyMatch(o -> o != e && o.head().equals(e.head()))) {
+            String beside = besides(now).get(e);
+            reserve(beside);
+            if (!java.util.Objects.equals(besides(on).get(was), beside)) throw new Moved();
+        }
+        return e;
+    }
+
+    /** Check the whole contact envelope, including thin labels between the two ends and controls around them. */
+    private static void safeArea(Look view, Rect area) throws Refused {
+        for (Element e : view.elements) if (Rect.intersects(area, e.box)) safe(e);
+        for (Loose l : view.loose) if (Rect.intersects(area, l.box)) reserve(l.words);
+    }
+
+    private Element control(Look on, Element was) throws Refused {
+        Look now = live(on);
+        Element e = unchanged(on, now, was);
+        safeArea(now, e.box);
+        // A slide-to-confirm label can be beside the track rather than inside the slider's accessibility node.
+        if (e.role.equals("slider") || e.role.equals("wheel")) {
+            for (Loose l : now.loose) if (l.layer == e.layer && inRow(l.box, e.box)) reserve(l.words);
+        }
+        if (now.layerAt(e.box.centerX(), e.box.centerY()) != e.layer || now.windowVersion != windowChanges || shared() != on.capture) throw new Moved();
+        return e;
+    }
+
+    private void contact(Look on, Element start, Element end) throws Refused {
+        Look now = live(on);
+        Element from = unchanged(on, now, start);
+        Element to = end == start ? from : unchanged(on, now, end);
+        Rect area = new Rect(from.box);
+        area.union(to.box);
+        safeArea(on, area);
+        safeArea(now, area);
+        if (from.layer != to.layer || on.windowVersion != now.windowVersion) throw new Moved();
+        Region over = new Region();
+        boolean found = false;
+        for (AccessibilityWindowInfo window : ax.getWindows()) {
+            if (window.getId() == from.node.getWindowId()) { found = true; break; }
+            window.getRegionInScreen(over);
+            if (!over.quickReject(area)) throw new Moved();
+        }
+        if (!found) throw new Moved();
+        for (Element e : from == to ? List.of(from) : List.of(from, to)) {
+            int[] at = exposed(now, e);
+            if (at == null || at[0] != e.box.centerX() || at[1] != e.box.centerY()) throw new Moved();
+        }
+        if (now.windowVersion != windowChanges || shared() != on.capture) throw new Moved();
+    }
+
+    private void namedGesture(Look on, JSONObject in) throws Exception {
+        Element start = named(on, in.getInt("id"));
+        boolean twice = in.getString("do").equals("double");
+        Element end = twice ? start : named(on, in.getInt("id2"));
+        int x = start.box.centerX(), y = start.box.centerY();
+        if (!twice && x == end.box.centerX() && y == end.box.centerY()) throw new Refused("no distance to drag");
+        contact(on, start, end);
+        point(x, y, true, 100);
+        if (twice) {
+            long first = SystemClock.uptimeMillis();
+            gesture(stroke(x, y, x, y, 45));
+            // The first UP may have replaced the target. Never schedule both taps in one dispatch.
+            SystemClock.sleep(55);
+            contact(on, start, end);
+            if (SystemClock.uptimeMillis() - first >= ViewConfiguration.getDoubleTapTimeout()) throw new Refused("too late for a double tap");
+            point(x, y, true, 0);
+            gesture(stroke(x, y, x, y, 45));
+            pressed = new int[] {x, y};
+            pressedAt = SystemClock.elapsedRealtime();
+        } else {
+            Path down = new Path();
+            down.moveTo(x, y);
+            GestureDescription.StrokeDescription held = new GestureDescription.StrokeDescription(down, 0, ViewConfiguration.getLongPressTimeout() + 180L, true);
+            long heldUntil = SystemClock.uptimeMillis() + held.getDuration();
+            gesture(held);
+            // A stationary continuing stroke may report completion at DOWN, before the long press has fired.
+            SystemClock.sleep(Math.max(0, heldUntil - SystemClock.uptimeMillis()));
+            // The long press can expose another surface. Continue the original contact only on the checked route.
+            try {
+                contact(on, start, end);
+            } catch (Refused blocked) {
+                // Never drag through a newly protected route. Lift in place only if that contact is still safe.
+                contact(on, start, start);
+                gesture(held.continueStroke(down, 0, 32, false));
+                throw blocked;
+            }
+            Path path = new Path();
+            path.moveTo(x, y);
+            path.lineTo(end.box.centerX(), end.box.centerY());
+            gesture(held.continueStroke(path, 0, 450, false));
+        }
+    }
+
+    static float progress(float min, float max, double percent, boolean integral) {
+        if (!Float.isFinite(min) || !Float.isFinite(max) || !(max > min) || !(percent >= 0 && percent <= 100)) return Float.NaN;
+        double value = min + ((double) max - min) * percent / 100;
+        return integral ? (float) Math.round(value) : (float) value;
+    }
+
+    private static float setting(AccessibilityNodeInfo n, double percent) throws Refused {
+        AccessibilityNodeInfo.RangeInfo range = n.getRangeInfo();
+        if (range == null) throw new Refused("not a slider");
+        float value = progress(range.getMin(), range.getMax(), percent, range.getType() == AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_INT);
+        if (!Float.isFinite(value) || !(range.getCurrent() >= range.getMin() && range.getCurrent() <= range.getMax())) throw new Refused("invalid slider range or percentage");
+        return value;
+    }
+
+    private void adjust(Look on, JSONObject in) throws Exception {
+        Element was = named(on, in.getInt("id"));
+        safeArea(on, was.box);
+        Element e = control(on, was);
+        AccessibilityAction action;
+        Bundle args = new Bundle();
+        if (in.getString("do").equals("slider")) {
+            if (!e.role.equals("slider")) throw new Refused("not a slider");
+            action = AccessibilityAction.ACTION_SET_PROGRESS;
+            args.putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, setting(e.node, in.getDouble("percent")));
+        } else {
+            if (!e.role.equals("wheel") || e.wheelValue == null) throw new Refused("not a readable wheel");
+            action = switch (in.getString("way")) {
+                case "forward" -> AccessibilityAction.ACTION_SCROLL_FORWARD;
+                case "backward" -> AccessibilityAction.ACTION_SCROLL_BACKWARD;
+                default -> throw new Refused("unknown wheel direction");
+            };
+        }
+        if (!e.node.getActionList().contains(action) || !e.node.performAction(action.getId(), args)) throw new Refused("control did not accept the change");
+        if (e.role.equals("wheel")) {
+            // A picker may animate before publishing the selected value. Observe, never turn again to find out.
+            long until = SystemClock.elapsedRealtime() + 1000;
+            do {
+                SystemClock.sleep(50);
+                String value = sameNode(live(on), was).wheelValue;
+                if (value != null && !value.equals(was.wheelValue)) break;
+            } while (SystemClock.elapsedRealtime() < until);
+        }
+    }
+
+    private static String fieldText(AccessibilityNodeInfo n) {
+        return n.isShowingHintText() || n.getText() == null ? "" : n.getText().toString();
+    }
+
+    static String edited(String action, String before, String current, String text) {
+        if (text.isEmpty() || !before.equals(current)) return null;
+        if (action.equals("append")) return before + text;
+        if (!action.equals("delete") || !before.endsWith(text)) return null;
+        return before.substring(0, before.length() - text.length());
+    }
+
+    /** Keep the caret collapsed: selecting a suffix can open a toolbar of unrelated actions, including Share. */
+    private void editEnd(Look on, JSONObject in) throws Exception {
+        Element was = named(on, in.getInt("id"));
+        if (!was.node.isEditable()) throw new Refused("not a text field");
+        safeArea(on, was.box);
+        String action = in.getString("do"), text = in.getString("text"), before = fieldText(was.node);
+        if (action.equals("append") && !was.node.isMultiLine() && (text.indexOf('\n') >= 0 || text.indexOf('\r') >= 0))
+            throw new Refused("a single-line editor cannot accept this text verbatim");
+        Element e = control(on, was);
+        String expected = edited(action, before, fieldText(e.node), text);
+        if (expected == null) throw new Refused("empty edit or exact suffix not present");
+        int limit = e.node.getMaxTextLength();
+        if (limit >= 0 && expected.length() > limit) throw new Refused("the exact addition would not fit");
+        InputMethod method = ax.getInputMethod();
+        if (method == null) throw new Refused("input connection unavailable");
+        boolean focus = !e.node.isFocused();
+        stale = focus ? method.getCurrentInputEditorInfo() : null;
+        long began = SystemClock.elapsedRealtime();
+        if (focus) {
+            if (!e.node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) throw new Moved();
+            // Focus brings up a keyboard and may restart the input connection while the window is moving.
+            settle(began, SystemClock.elapsedRealtime(), began + 800);
+        }
+        int end = before.length();
+        int relevant = InputType.TYPE_MASK_CLASS | InputType.TYPE_MASK_VARIATION | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
+        long until = SystemClock.elapsedRealtime() + 1500;
+        InputMethod.AccessibilityInputConnection connection;
+        EditorInfo selected = null;
+        while (true) {
+            shared();
+            if (SystemClock.elapsedRealtime() >= until) throw new Refused("editor did not confirm the end of the unchanged text");
+            EditorInfo field = method.getCurrentInputEditorInfo();
+            if (field == null || field == stale || !method.getCurrentInputStarted()) {
+                SystemClock.sleep(25);
+                continue;
+            }
+            if (!on.app.equals(field.packageName) || sensitive(field.inputType) || ((field.inputType ^ was.node.getInputType()) & relevant) != 0) throw new Moved();
+            reserve(field.actionLabel);
+            e = control(on, was);
+            if (!e.node.isFocused() || !e.node.equals(ax.findFocus(AccessibilityNodeInfo.FOCUS_INPUT))) throw new Moved();
+            connection = method.getCurrentInputConnection();
+            if (connection == null || method.getCurrentInputEditorInfo() != field) {
+                SystemClock.sleep(25);
+                continue;
+            }
+            // setSelection is asynchronous. Move once per connection, then observe both ends before writing anything.
+            if (selected != field) {
+                connection.setSelection(end, end);
+                selected = field;
+            }
+            SurroundingText read = connection.getSurroundingText(end + 1, 1, 0);
+            if (read != null && read.getSelectionStart() == end && read.getSelectionEnd() == end
+                    && e.node.getTextSelectionStart() == end && e.node.getTextSelectionEnd() == end
+                    && method.getCurrentInputEditorInfo() == field) {
+                if (read.getOffset() != 0 || !before.contentEquals(read.getText())) throw new Moved();
+                break;
+            }
+            SystemClock.sleep(25);
+        }
+        shared();
+        if (action.equals("append")) connection.commitText(text, 1, null);
+        else connection.deleteSurroundingText(text.length(), 0);
+    }
+
+    /** A successful Android return code, an unrelated animation or an identical normalized label is not a read-back. */
+    private static void checkResult(Look before, Look after, JSONObject step, JSONObject out) throws Exception {
+        String action = step.getString("do");
+        if (!precise(action) || action.equals("double") || action.equals("hold-drag")) return;
+        if (after.incomplete || before.window != after.window || !before.app.equals(after.app)) throw new Moved();
+        Element was = named(before, step.getInt("id"));
+        Element now = sameNode(after, was);
+        boolean checked = switch (action) {
+            case "slider" -> {
+                AccessibilityNodeInfo.RangeInfo old = was.node.getRangeInfo(), read = now.node.getRangeInfo();
+                yield old.getMin() == read.getMin() && old.getMax() == read.getMax() && old.getType() == read.getType()
+                        && read.getCurrent() == setting(was.node, step.getDouble("percent"));
+            }
+            case "wheel" -> now.wheelValue != null && !now.wheelValue.equals(was.wheelValue);
+            default -> fieldText(now.node).equals(edited(action, fieldText(was.node), fieldText(was.node), step.getString("text")));
+        };
+        if (!checked) throw new Refused("could not verify the exact change");
+        out.put("checked", "done, " + action + " read back on the intended control");
     }
 
     /** 1:23, 1:02:03, 5초, 35%, 3분: what goes on by itself. */
@@ -1525,7 +1971,8 @@ final class Hands implements AutoCloseable {
             @Override public void onCompleted(GestureDescription g) { sent.complete(true); }
             @Override public void onCancelled(GestureDescription g) { sent.complete(false); }
         }, null);
-        if (!accepted || !sent.get(2, TimeUnit.SECONDS)) throw new Refused("touch was interrupted; not repeated");
+        long timeout = Math.max(2000, strokes[0].getDuration() + 1000);
+        if (!accepted || !sent.get(timeout, TimeUnit.MILLISECONDS)) throw new Refused("touch was interrupted; not repeated");
     }
 
     private static ComponentName component(ResolveInfo app) {
