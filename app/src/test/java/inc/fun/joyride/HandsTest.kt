@@ -65,7 +65,7 @@ class HandsTest {
             assertEquals(label, Hands.ASK, Hands.whose(label))
         for (label in listOf("3,000원 · 사 · 기", "3,000 · 원 · 사 · 기", "상품 3,000원 사 기"))
             assertEquals(label, Hands.OWNER, Hands.whose(label))
-        for (word in listOf("Buy", "Send", "Pay", "Order", "Delete", "Allow", "Accept", "Transfer")) {
+        for (word in listOf("Buy", "Send", "Pay", "Order", "Delete", "Allow", "Accept", "Transfer", "Checkout", "Logout", "Signout")) {
             val split = word.toList().joinToString(" · ")
             for (label in listOf("Coupon 2x · $split", "Size M · $split", "2x · $split · L", "$split · 3x")) {
                 assertEquals(label, Hands.OWNER, Hands.whose(label))
@@ -79,6 +79,8 @@ class HandsTest {
             assertEquals(label, Hands.JOY, Hands.whose(label))
             assertEquals(label, Hands.JOY, Hands.whose(label.replace(" ", " · ")))
         }
+        for (label in listOf("At World's End", "Summer’s End", "Vitamin C · All", "We're Set"))
+            assertEquals(label, Hands.JOY, Hands.whose(label))
         for (label in listOf("어린이 체험", "아동 의류 · 29,900원", "지불 내역", "전자결재", "결재 문서", "전세 사기"))
             assertEquals(label, Hands.ASK, Hands.whose(label))
         assertEquals(Hands.OWNER, Hands.whose("아동 의류 · 결 · 제"))

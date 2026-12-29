@@ -282,6 +282,7 @@ object Ride {
             val began = SystemClock.elapsedRealtime()
             outcome = "working"
             var known = wish.revision
+            var needsRestatement = false
             val record = Record(ax.noBackupFilesDir)
             record.add("request", "words" to known.words)
             val message = try {
@@ -300,6 +301,7 @@ object Ride {
                     try { agent.run(wish) { runBlocking(work) { pending.settled() }; ensureActive() } } finally {
                         known = agent.revision
                         before = agent.done()
+                        needsRestatement = agent.needsRestatement
                     }
                 }
             } catch (e: CancellationException) {
@@ -314,9 +316,10 @@ object Ride {
             }
             pending.settled()
             currentCoroutineContext().ensureActive()
-            if (known !== wish.revision) continue
+            if (known !== wish.revision && !needsRestatement) continue
             record.add("end", "said" to (message ?: ""), "ms" to SystemClock.elapsedRealtime() - began)
             wish.end(message)
+            if (needsRestatement && asked === wish) asked = null
             doneAt = SystemClock.elapsedRealtime()
             outcome = if (message == null) "done" else "said: $message"
             tell(ax, message)

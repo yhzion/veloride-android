@@ -66,8 +66,8 @@ final class Hands implements AutoCloseable {
     /** How much smaller the picture is that tells whether something still stands where it was seen. */
     private static final int COARSE = 4;
     /** What these words name cannot be taken back or reaches other people: left to the user's own finger. */
-    private static final String OWNER_VERBS = "delete|remove|erase|reset|discard|send|call|pay|buy|purchase|order|transfer|uninstall|share|post|publish|upload|agree|accept|allow|subscribe|submit|donate";
-    private static final String BETWEEN = "[\\s\\p{Z}·•\\p{Cf}]*";
+    private static final String OWNER_VERBS = "delete|remove|erase|reset|discard|send|call|pay|buy|purchase|order|transfer|uninstall|share|post|publish|upload|agree|accept|allow|subscribe|submit|donate|checkout|logout|signout";
+    private static final String BETWEEN = "[\\s\\p{Z}·•\\p{Cf}]+";
     private static final String LETTER_VERBS = java.util.Arrays.stream(OWNER_VERBS.split("[|]"))
             .map(word -> String.join(BETWEEN, word.split(""))).collect(Collectors.joining("|"));
     private static final Pattern OWN_HAND = Pattern.compile(
@@ -75,7 +75,7 @@ final class Hands implements AutoCloseable {
                     + "|지불|예약 ?(?:하기|해|완료|신청)|(?:바로|지금|즉시|다시) ?(?:사기|납부|지급|입금|출금)|^사기$|(?:밀어서|슬라이드하여|끌어서) ?(?:확인|완료|승인|확정)"
                     + "|\\b(?:pay ?now|book now|reserve now|(?:slide|swipe|drag) to (?:confirm|approve|accept))\\b"
                     + "|(?:댓글|답글|답장|문의|후기|리뷰) ?(?:등록|남기기|작성 ?완료|올리기)|제출|작성 ?완료|예약 ?확정|(?:구독|입찰|응찰|후원|기부|호출|충전|결제|예매|발권|송금|납부|환불) ?하기|무료 ?체험 ?시작|택시 ?(?:호출|부르기)"
-                    + "|\\b(?:" + LETTER_VERBS + "|don.t save|log ?out|sign ?out|place bid|check ?out)\\b",
+                    + "|\\b(?:" + OWNER_VERBS + "|" + LETTER_VERBS + "|don.t save|log out|sign out|place bid|check out)\\b",
             Pattern.CASE_INSENSITIVE);
     /** The same words where they need not name what a press does: a way to order that lists are filtered by, what is over, what a card tells. */
     private static final Pattern NO_ACT = Pattern.compile(

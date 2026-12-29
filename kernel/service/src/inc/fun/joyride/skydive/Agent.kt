@@ -100,16 +100,6 @@ private fun exactText(value: String): String? = if (!literal.matches(value)) nul
 private val drag = Regex("drag (\\d+), ?(\\d+) (\\d+), ?(\\d+)")
 private val zoom = Regex("zoom (in|out) (\\d+), ?(\\d+)")
 private val plain = Regex("enter|back|home|wait|notifications")
-private const val ONCE_MORE = "(?:조금|한 ?(?:번|칸|단계|개|명)|1 ?(?:번|칸|단계|개|명)|하나|다시)만? ?더"
-private const val UNIT_COUNT = "(?:하나|둘|셋|넷|한|두|세|네|다섯|여섯|일곱|여덟|아홉)"
-private const val NATIVE_COUNT = "(?:(?:열|스물|스무|서른|마흔|쉰|예순|일흔|여든|아흔)(?: ?$UNIT_COUNT)?|$UNIT_COUNT)"
-private const val NUMERAL = "(?:\\d+|$NATIVE_COUNT|[일이삼사오육칠팔구십백천만]+)"
-private val more = Regex("(?<![\\p{L}\\d])$ONCE_MORE|\\b(?:another|one more|a little more|again)\\b", RegexOption.IGNORE_CASE)
-private val increment = Regex("$NUMERAL ?(?:번|칸|단계|개|명)만? ?더|\\b(?:two|three|four|five|\\d+) more\\b", RegexOption.IGNORE_CASE)
-private val totalCount = Regex("총\\s*(?=$NUMERAL)|합해서|모두 합쳐|\\b(?:in total|altogether)\\b", RegexOption.IGNORE_CASE)
-private val correction = Regex("^\\s*(?:아니|아냐|no\\b|actually\\b|instead\\b)|정정", RegexOption.IGNORE_CASE)
-private val quantity = Regex("(?<![가-힣\\d])$NUMERAL(?=\\s|$|[.,!?]|(?:으)?로|만|번|칸|단계|개|명|장|회|자리|마리)|\\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\\b", RegexOption.IGNORE_CASE)
-private val replaces = Regex("말고|\\b(?:instead of|rather than)\\b", RegexOption.IGNORE_CASE)
 private val clock = Regex("\\d+(?::\\d{2})+")
 private val fraction = Regex("[.,]?\\d{1,3}")
 private val rangeValue = Regex("(range [-+0-9.E]+\\.\\.[-+0-9.E]+, value )[-+0-9.E]+")
@@ -515,6 +505,9 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
     private val before = before.toMutableList()
     private val steps = mutableListOf<String>()
 
+    var needsRestatement = false
+        private set
+
     /** The same with what was done since, for whoever goes on with the request. */
     fun done() = (before + (heard to steps.filter { " -> done" in it || " -> delivered, unconfirmed" in it }))
         .filter { it.second.isNotEmpty() }.takeLast(3)
@@ -647,6 +640,12 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 until = System.nanoTime() + LIMIT_MS * 1_000_000
                 val revised = requestRoute(wish) { ask(it, false) }
                 if (current() !== turn) return@repeat
+                val scope = button?.takeIf { successful > 0 && revised !is RequestRoute.App }?.let { repeated ->
+                    val updates = turn.said.subList(revision.said.size, turn.said.size)
+                    val scope = pressScope(heard, repeated, updates, wish) { ask(it, true) }
+                    if (current() !== turn) return@repeat
+                    scope
+                } ?: PressScope.KEEP
                 panelPending = revised == RequestRoute.MediaPanel
                 rejectedCompletion = false
                 rejectedScreens.clear()
@@ -660,23 +659,18 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 val done = done()
                 before.clear()
                 before += done
-                // Apply the new utterances in order. A later total supersedes a pending increment; a request
-                // about pace or an obstacle does not. Keep lifetime presses available for a corrected total.
-                for (i in revision.said.size until turn.said.size) {
-                    val update = turn.said[i]
-                    val replacement = replaces.find(update)
-                    when {
-                        totalCount.containsMatchIn(update) -> beforeExtra = 0
-                        replacement != null && quantity.containsMatchIn(update.take(replacement.range.first)) &&
-                            quantity.containsMatchIn(update.substring(replacement.range.last + 1)) -> beforeExtra = 0
-                        more.containsMatchIn(update) -> beforeExtra = successful
-                        correction.containsMatchIn(update) && quantity.containsMatchIn(update) -> beforeExtra = 0
-                        increment.containsMatchIn(update) -> beforeExtra = successful
-                    }
-                }
                 revision = turn
                 steps.clear()
                 if (revised is RequestRoute.App) return launch(revised.name, words)
+                when (scope) {
+                    PressScope.TOTAL -> beforeExtra = 0
+                    PressScope.EXTRA -> beforeExtra = successful
+                    PressScope.KEEP -> Unit
+                    PressScope.UNCLEAR -> {
+                        needsRestatement = true
+                        return "어느 횟수인지 확인하지 못해 멈췄어요. 현재 상태에서 더 할 횟수와 대상을 다시 말씀해 주세요."
+                    }
+                }
                 cleared.clear()
                 kept.clear()
                 goal = goal(wish)
