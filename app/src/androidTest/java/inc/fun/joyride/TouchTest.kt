@@ -3,12 +3,18 @@ package inc.`fun`.joyride.skydive
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.UiAutomation
 import android.content.Context
+import android.content.res.Resources
+import android.graphics.Bitmap
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import inc.`fun`.joyride.MainActivity
+import inc.`fun`.joyride.Sentence
+import inc.`fun`.joyride.Told
+import inc.`fun`.joyride.wording
+import inc.`fun`.joyride.written
 import inc.`fun`.joyride.Tailnet
 import inc.`fun`.joyride.TailnetState
 import inc.`fun`.joyride.skydive.names as controlNames
@@ -276,6 +282,49 @@ class TouchTest {
             assertEquals("next=2", hits())
             assertEquals("두 번째 사진", displayed("STATUS"))
         }
+    }
+
+    private val korean get() = Resources.getSystem().configuration.locales[0].language == "ko"
+
+    /** Joy's real agent and hands, speaking as the app does for [request]; [step] gives the model's answers to the screen. */
+    private fun asked(request: String, step: () -> String) = Agent({ SkydiveWindows.instance!!.hands.ask(it) }, { messages, _ ->
+        val rules = messages.getJSONObject(0).optString("content")
+        when {
+            rules.startsWith("Decide what the owner wants") -> "TASK"
+            rules.startsWith("Independently check") -> "VERIFIED"
+            else -> step()
+        }
+    }, app.wording { request }::say).run(request)
+
+    /** A scene of which Android reports no element and no text. */
+    private fun wordless(scene: String) {
+        stage(scene)
+        val view = ask("start", "look" to true)
+        assertEquals(view.toString().take(300), 0, view.getJSONArray("elements").length())
+        assertEquals(0, view.getJSONArray("texts").length())
+    }
+
+    @Test fun aScreenThatTakesNoPressOfOursIsLeftToHimAfterTwo() {
+        assumeTrue("Android below 16 does not keep a service's press from such a window", Build.VERSION.SDK_INT >= 36)
+        wordless("shielded")
+        val press = "tap ${displayed("POINT")} \"Made-up button\""
+        val said = asked(if (korean) "Made-up button 눌러 줘" else "Press the made-up button.") { press }
+        assertEquals(app.written(if (korean) "ko" else "en", Sentence(Told.PRESS_ITEM, "Made-up button")), said)
+        // Both presses reached the window, and neither the button.
+        assertEquals("down=2", hits())
+        // On the screen, as a session tells it.
+        ask("say", "text" to said!!, "stay" to true)
+        SystemClock.sleep(1500)
+        app.openFileOutput("told-${if (korean) "ko" else "en"}.png", Context.MODE_PRIVATE).use {
+            assertTrue(ui.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+    }
+
+    @Test fun aDrawnScreenThatAnsweredAPressGoesOnPastTwoMisses() {
+        wordless("painted")
+        val steps = mutableListOf("tap 500,800 \"아래\"", "tap 300,250 \"왼쪽 위\"", "tap 700,250 \"오른쪽 위\"")
+        assertNull(asked(if (korean) "그림을 눌러 줘" else "Press the picture.") { steps.removeFirstOrNull() ?: "done" })
+        assertEquals("answered=1, down=3", hits())
     }
 
     @Test fun everyRowIsReadWithoutSkippingFlingingOrMovingTheOtherList() {

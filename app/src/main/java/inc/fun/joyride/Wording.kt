@@ -110,7 +110,7 @@ internal fun Context.written(language: String, sentence: Sentence): String {
 }
 
 /** Android's on-device detector: the likeliest language of [text] and how sure it is. Blocks. */
-private fun Context.detectLanguage(text: String): Pair<String, Float>? = runCatching {
+internal fun Context.detectLanguage(text: String): Pair<String, Float>? = runCatching {
     val found = getSystemService(TextClassificationManager::class.java).textClassifier
         .detectLanguage(TextLanguage.Request.Builder(text).build())
     val likeliest = if (found.localeHypothesisCount > 0) found.getLocale(0) else null
