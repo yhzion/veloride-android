@@ -192,4 +192,61 @@ class ActionTest {
         assertNotNull(result)
         assertEquals(listOf("wait"), orders)
     }
+
+    @Test fun aStandInFromTheListOfCommandsIsNeitherAStepNorAnAnswer() {
+        fun refused(reply: String, view: JSONObject = screen) {
+            val read = understand(reply, view)
+            assertTrue(reply, read.steps.isEmpty() && !read.done && read.say == null)
+            assertTrue(reply, "stand-in" in read.wrong.orEmpty())
+        }
+        for (reply in listOf("tap X,Y \"WHAT\"", "hold X,Y \"WHAT\"", "tap 130,970 \"WHAT\"", "drag X,Y X,Y", "zoom in|out X,Y",
+            "scroll down|up|left|right [X,Y]", "open APP", "say TEXT", "say \"TEXT\"", "tap \"NAME\"", "type \"NAME\" TEXT", "type \"메모\" TEXT",
+            "append \"메모\" \"TEXT\"", "wait appear \"TEXT\"", "hold-drag \"FROM\" \"TO\"")) refused(reply)
+        // One word of a line that is really there does not make the others real.
+        fun renamed(from: Int, name: String) = JSONObject(screen.toString()).apply {
+            getJSONArray("elements").getJSONObject(from).put("head", name).put("label", name)
+        }
+        refused("type \"NAME\" TEXT", renamed(0, "NAME"))
+        refused("append \"NAME\" \"TEXT\"", renamed(0, "NAME"))
+        refused("hold-drag \"FROM\" \"TO\"", renamed(3, "TO"))
+        refused("hold-drag \"FROM\" \"TO\"", renamed(3, "FROM"))
+        assertEquals(listOf("tap \"A\""), understand("tap \"A\"\ntype \"메모\" TEXT", screen).steps.map { it.words })
+    }
+
+    @Test fun aRealNameOrTextMayBeTheSameWordAsAStandIn() {
+        val named = JSONObject(screen.toString())
+        named.getJSONArray("elements").getJSONObject(2).put("head", "TEXT").put("label", "TEXT")
+        assertEquals(3, understand("tap \"TEXT\"", named).steps.single().order.getInt("id"))
+        assertEquals("TEXT", understand("say TEXT", named).say)
+        val asked = Asked("메모에 TEXT라고 써 줘").revision
+        assertEquals("TEXT", understand("type \"메모\" TEXT", screen, asked).steps.single().order.getString("text"))
+        // He said the word before he changed the request: the current wording no longer has it.
+        val changed = Asked("메모에 적어 줘", originals = listOf("TEXT라고 써 줘", "아니, 메모에 적어 줘")).revision
+        assertEquals("TEXT", understand("type \"메모\" TEXT", screen, changed).steps.single().order.getString("text"))
+        assertEquals("APP", understand("open APP", screen, apps = { listOf("APP") }).steps.single().order.getString("name"))
+        assertEquals(3, understand("tap \"A\" \"B\" \"C\"", screen).steps.size)
+    }
+
+    @Test fun aStandInGoesStraightBackToTheModelWhichIsToldWhy() {
+        val turns = mutableListOf<String>()
+        val pressed = mutableListOf<Int>()
+        Agent({ request -> when (request.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                pressed += request.list("steps").single().getInt("id")
+                JSONObject().put("error", "the test ends here")
+            }
+            else -> screen
+        } }, { messages, _ ->
+            val system = messages.getJSONObject(0).getString("content")
+            if ("TASK" in system) "TASK" else {
+                assertTrue("Only the step model may be asked: ${system.take(60)}", system.startsWith("You operate"))
+                val turn = messages.getJSONObject(messages.length() - 1).getJSONArray("content")
+                turns += turn.getJSONObject(turn.length() - 1).getString("text")
+                if (turns.size == 1) "tap X,Y \"WHAT\"" else "tap \"A\""
+            }
+        }).run("A 눌러 줘")
+        assertEquals(4, pressed.first())
+        assertTrue("stand-in" in turns[1])
+    }
 }

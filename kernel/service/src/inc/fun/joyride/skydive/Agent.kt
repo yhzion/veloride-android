@@ -27,7 +27,7 @@ enter               confirm the typed text
 scroll down|up|left|right [X,Y]     show more in that direction; with several lists, give a point inside the one to scroll, e.g. scroll down 250,500
 drag X,Y X,Y        move a slider or an object
 zoom in|out X,Y     pinch at that point
-back | home | wait
+back | home | wait    back also closes an open keyboard; home is the phone's home screen
 notifications       open Android's notification panel, including the current media controls if available
 done                the screen shows that the request is fulfilled; ends silently
 say TEXT            ends with a text for the owner, one to three short polite sentences in his language: the answer to a question, or what only he can do
@@ -112,6 +112,15 @@ private val begins = Regex("^(?:tap|hold|dial|type|append|delete|double|slider|w
 /** A model that has thought may put a sentence before the command, even on the same line. */
 private val preface = Regex("^.*?[.!?…:]\\s*(?=(?:tap|hold) [\"\\d]|dial \\d|type \"|open \\S|scroll (?:down|up|left|right)\\b|drag \\d|zoom (?:in|out) \\d|" +
     "(?:append|delete|double|hold-drag|slider|wheel|wait (?:appear|gone)) \"|(?:back|home|wait|enter|notifications|done)\\s*$|say \\S)", RegexOption.DOT_MATCHES_ALL)
+/**
+ * The stand-ins of the list of commands above, each where its value belongs: a model may send a form back as it is.
+ * Change these with the list. A line may have several: the point, the names it begins with and a value.
+ */
+private val pointStandIn = Regex("^(?:tap|hold|drag(?: \\d+, ?\\d+)?|zoom \\S+|scroll \\S+) \\[?X, ?Y\\b")
+private val leadingNames = Regex("^(?:(?:tap|hold|hold-drag)(?: $PLACED)+|(?:type|append|delete|double|slider|wheel) $NAME)")
+private val nameStandIn = Regex("\"(NAME|FROM|TO)\"")
+private val valueStandIn = Regex("^(?:tap \"(A)\" \"B\" \"C\"|open (APP)|say \"?(TEXT)\"?|type $PLACED \"?(TEXT)\"?|(?:append|delete) $PLACED \"(TEXT)\"|" +
+    "wait (?:appear|gone) \"(TEXT)\"|(?:tap|hold) \\d+, ?\\d+ \"?(WHAT)\"?)$")
 
 internal fun JSONObject.list(name: String): List<JSONObject> = getJSONArray(name).let { a -> List(a.length()) { a.getJSONObject(it) } }
 private fun JSONObject.words(name: String): List<String> = getJSONArray(name).let { a -> List(a.length()) { a.getString(it) } }
@@ -224,7 +233,22 @@ private fun keys(value: String, view: JSONObject): List<Int>? {
     return if (found.isEmpty() || -1 in found) null else found.map { it + 1 }
 }
 
-internal fun understand(reply: String, view: JSONObject, turn: Asked.Revision? = null): Reply {
+/**
+ * A stand-in that [line] has for a value, if it was copied from the list of commands. A button, a text or an app may
+ * really be called so: then the screen, what he [said] or the list of [apps] has the word.
+ */
+private fun copied(line: String, view: JSONObject, said: List<String>, apps: () -> List<String>): String? {
+    if (pointStandIn.containsMatchIn(line)) return "X,Y"
+    val words = leadingNames.find(line)?.let { names -> nameStandIn.findAll(names.value).map { it.groupValues[1] }.toList() }.orEmpty() +
+        valueStandIn.find(line)?.groupValues?.drop(1)?.filter { it.isNotEmpty() }.orEmpty()
+    val screen by lazy(LazyThreadSafetyMode.NONE) { describe(view) }
+    return words.firstOrNull { word ->
+        val real = Regex("(?<![A-Za-z])$word(?![A-Za-z])")
+        said.none(real::containsMatchIn) && !real.containsMatchIn(screen) && !(line.startsWith("open ") && apps().any(real::containsMatchIn))
+    }
+}
+
+internal fun understand(reply: String, view: JSONObject, turn: Asked.Revision? = null, apps: () -> List<String> = { emptyList() }): Reply {
     val called = names(view)
     val steps = mutableListOf<Step>()
     fun order(what: String, vararg rest: Pair<String, Any>) = JSONObject().put("do", what).apply { rest.forEach { (k, v) -> put(k, v) } }
@@ -251,6 +275,9 @@ internal fun understand(reply: String, view: JSONObject, turn: Asked.Revision? =
             if (part.isBlank()) return 0
             return (alike.singleOrNull { part in beside(elements[it]).removeSurrounding(" (next to ", ")").split(", ") } ?: -1) + 1
         }
+        val standing = copied(line, view, turn?.let { it.originals + it.words }.orEmpty(), apps)
+        if (standing != null) return if (steps.isNotEmpty()) Reply(steps)
+            else Reply(wrong = "$standing in $line is a stand-in from the list of commands. Put the real value in its place")
         if (precise.containsMatchIn(line)) {
             if (steps.isNotEmpty()) break
             val wrong = Reply(wrong = "use one precise action with listed names, a quoted nonempty text, a percentage from 0% to 100% or a wheel direction")
@@ -874,7 +901,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             record?.add("step", "app" to view.getString("app"), "screen" to describe(view).take(1500), "asked" to wish, "thinking" to thinking,
                 "model" to answer, "ms" to ms(began))
             if (current() !== turn) return@repeat
-            val proposal = understand(answer, view, turn)
+            val proposal = understand(answer, view, turn) { apps }
             // A batch must not bypass a pending count check or replay an unread press.
             val batch = proposal.steps
             // The ordinary parser can keep a valid prefix. A correction must cover the entire reply.
