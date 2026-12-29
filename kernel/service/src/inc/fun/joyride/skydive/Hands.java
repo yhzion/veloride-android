@@ -200,6 +200,49 @@ final class Hands implements AutoCloseable {
     /** The place around a press as it was right before it, with the cursor still at {@code from}. */
     private record Around(Rect box, int[] pixels, Rect area, int[] at, int[] from, long when) {}
 
+    /** A window can be covered by another app, the keyboard or a system window, none of which is a target. */
+    private record Layer(AccessibilityNodeInfo root, Region covers, Region exposed) {}
+
+    /** Keep the list even at its end. Only words in this list, not in a list inside it, tell how far it got. */
+    private static final class Pane {
+        final AccessibilityNodeInfo node;
+        final Pane parent;
+        final Rect box;
+        final Region exposed;
+        final Set<String> rows = new LinkedHashSet<>();
+        final boolean up, down, left, right;
+
+        Pane(AccessibilityNodeInfo node, Pane parent, Rect bounds, Look look) {
+            this.node = node;
+            this.parent = parent;
+            box = new Rect(bounds);
+            if (!box.intersect(parent == null ? look.area : parent.box)) box.setEmpty();
+            exposed = new Region(parent == null ? look.layers.get(look.layers.size() - 1).exposed : parent.exposed);
+            exposed.op(box, Region.Op.INTERSECT);
+            List<AccessibilityAction> can = node.getActionList();
+            up = can.contains(AccessibilityAction.ACTION_SCROLL_UP) || can.contains(AccessibilityAction.ACTION_PAGE_UP);
+            down = can.contains(AccessibilityAction.ACTION_SCROLL_DOWN) || can.contains(AccessibilityAction.ACTION_PAGE_DOWN);
+            left = can.contains(AccessibilityAction.ACTION_SCROLL_LEFT) || can.contains(AccessibilityAction.ACTION_PAGE_LEFT);
+            right = can.contains(AccessibilityAction.ACTION_SCROLL_RIGHT) || can.contains(AccessibilityAction.ACTION_PAGE_RIGHT);
+        }
+
+        long size() { return (long) box.width() * box.height(); }
+
+        boolean along(boolean upright) { return upright ? up || down || !(left || right) : left || right || !(up || down); }
+
+        boolean can(boolean upright, boolean onward) {
+            if (!node.isEnabled()) return false;
+            if (upright && (up || down)) return onward ? down : up;
+            if (!upright && (left || right)) return onward ? right : left;
+            return node.getActionList().contains(onward ? AccessibilityAction.ACTION_SCROLL_FORWARD : AccessibilityAction.ACTION_SCROLL_BACKWARD);
+        }
+
+        boolean inside(Pane other) {
+            for (Pane p = parent; p != null; p = p.parent) if (p == other) return true;
+            return false;
+        }
+    }
+
     private static final class Look {
         final long at = SystemClock.elapsedRealtime();
         int serial;
@@ -214,14 +257,15 @@ final class Hands implements AutoCloseable {
         long frameAfter;
         Grey grey;
         /** What each window of the app covers, from the top down. */
-        final List<Region> layers = new ArrayList<>();
+        final List<Layer> layers = new ArrayList<>();
+        final List<Pane> panes = new ArrayList<>();
         final List<Element> elements = new ArrayList<>();
         final Set<String> texts = new LinkedHashSet<>();
         final List<Loose> loose = new ArrayList<>();
 
         /** The window on top at a point; -1 if none says that it is there. */
         int layerAt(int x, int y) {
-            for (int i = 0; i < layers.size(); i++) if (layers.get(i).contains(x, y)) return i;
+            for (int i = 0; i < layers.size(); i++) if (layers.get(i).covers.contains(x, y)) return i;
             return -1;
         }
     }
@@ -303,10 +347,16 @@ final class Hands implements AutoCloseable {
                     case "launch" -> out.put("package", open(in.getString("name"), in.getString("component")));
                     case "look" -> look(out);
                     case "act" -> {
-                        act(out, in);
+                        Pane scrolled = act(out, in);
                         if (out.getInt("did") > 0 && own()) out.put("self", true);
-                        else try { look(out); }
-                        catch (Exception e) {
+                        else try {
+                            look(out);
+                            if (scrolled != null) for (Pane next : seen.panes) if (next.node.equals(scrolled.node)) {
+                                out.put("scroll", new JSONObject().put("list", next.node.getWindowId() + ":" + next.node.hashCode())
+                                        .put("before", new JSONArray(scrolled.rows)).put("after", new JSONArray(next.rows)));
+                                break;
+                            }
+                        } catch (Exception e) {
                             // What was done stays done, also when nobody saw what came of it.
                             if (out.getInt("did") == 0) throw e;
                             out.put("unseen", String.valueOf(e.getMessage()));
@@ -658,19 +708,34 @@ final class Hands implements AutoCloseable {
      * The windows of the app in front, from the top down. A sheet, a menu or a pop-up is often one of its own, and does
      * not have to take the focus. Android leaves out what a dialog makes unreachable.
      */
-    private List<AccessibilityNodeInfo> layers(AccessibilityNodeInfo front) {
-        List<AccessibilityNodeInfo> all = new ArrayList<>();
+    private List<Layer> layers(AccessibilityNodeInfo front, Look now) {
+        List<Layer> all = new ArrayList<>();
+        Region above = new Region();
         boolean found = false;
         for (AccessibilityWindowInfo w : ax.getWindows()) {
+            Region covers = new Region();
+            w.getRegionInScreen(covers);
+            AccessibilityNodeInfo layer = null;
             if (w.getId() == front.getWindowId()) {
-                all.add(front);
+                layer = front;
                 found = true;
-            } else if (w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) {
+            } else if (!now.systemPanel && w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) {
                 AccessibilityNodeInfo root = w.getRoot(AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_HYBRID);
-                if (root != null && String.valueOf(front.getPackageName()).contentEquals(String.valueOf(root.getPackageName()))) all.add(root);
+                if (root != null && now.app.equals(String.valueOf(root.getPackageName()))) layer = root;
             }
+            if (layer != null) {
+                Region exposed = new Region(covers);
+                exposed.op(now.area, Region.Op.INTERSECT);
+                exposed.op(above, Region.Op.DIFFERENCE);
+                all.add(new Layer(layer, covers, exposed));
+            }
+            above.op(covers, Region.Op.UNION);
         }
-        if (!found) all.add(0, front);
+        // The active window may not be in this snapshot yet. Read it, but do not drag through unknown windows.
+        if (!found) {
+            for (Layer layer : all) layer.exposed.setEmpty();
+            all.add(0, new Layer(front, new Region(now.area), new Region()));
+        }
         return all;
     }
 
@@ -688,13 +753,10 @@ final class Hands implements AutoCloseable {
         now.notificationPanel = now.systemPanel && SkydiveWindowsKt.notificationPanel(root);
         now.area = area();
         Region above = new Region();
-        for (AccessibilityNodeInfo layer : now.systemPanel ? List.of(root) : layers(root)) {
-            Region covers = new Region();
-            AccessibilityWindowInfo window = layer.getWindow();
-            if (window == null) covers.set(now.area); else window.getRegionInScreen(covers);
-            now.layers.add(covers);
-            walk(layer, null, null, null, now, above, (int) Math.min(Integer.MAX_VALUE, (long) now.elements.size() + most));
-            above.op(covers, Region.Op.UNION);
+        for (Layer layer : layers(root, now)) {
+            now.layers.add(layer);
+            walk(layer.root, null, null, null, null, now, above, (int) Math.min(Integer.MAX_VALUE, (long) now.elements.size() + most));
+            above.op(layer.covers, Region.Op.UNION);
         }
         return now;
     }
@@ -714,11 +776,15 @@ final class Hands implements AutoCloseable {
         return state.trim();
     }
 
-    private void walk(AccessibilityNodeInfo n, Element owner, Element around, Spot parent, Look look, Region above, int most) {
+    private void walk(AccessibilityNodeInfo n, Element owner, Element around, Spot parent, Pane pane, Look look, Region above, int most) {
         if (!n.isVisibleToUser()) return;
         Spot spot = new Spot(parent, parent == null ? 0 : parent.depth + 1, n.getDrawingOrder());
         Rect box = new Rect();
         n.getBoundsInScreen(box);
+        if (n.isScrollable()) {
+            pane = new Pane(n, pane, box, look);
+            look.panes.add(pane);
+        }
         Element here = owner;
         boolean covered = !above.isEmpty() && !new Region(box).op(above, Region.Op.DIFFERENCE);
         if (n.isCheckable() && !n.isClickable() && owner != null) owner.state = n.isChecked() ? "on" : "off";
@@ -736,6 +802,9 @@ final class Hands implements AutoCloseable {
         }
         String words = words(n);
         if (!words.isEmpty()) {
+            if (pane != null && n != pane.node && !box.isEmpty() && !pane.exposed.quickReject(box)
+                    && (pane.exposed.isRect() || new Region(box).op(pane.exposed, Region.Op.INTERSECT))
+                    && (n.getText() != null || n.getContentDescription() != null)) pane.rows.add(words);
             if (here != null) here.words.add(words);
             else if (!covered) {
                 look.texts.add(words);
@@ -744,7 +813,7 @@ final class Hands implements AutoCloseable {
         }
         for (int i = 0; i < n.getChildCount(); i++) {
             AccessibilityNodeInfo child = n.getChild(i);
-            if (child != null) walk(child, here, around, spot, look, above, most);
+            if (child != null) walk(child, here, around, spot, pane, look, above, most);
         }
     }
 
@@ -814,7 +883,7 @@ final class Hands implements AutoCloseable {
     // Acting
 
     /** Does the steps in order without looking in between; the first one that is refused ends the batch. */
-    private void act(JSONObject out, JSONObject in) throws Exception {
+    private Pane act(JSONObject out, JSONObject in) throws Exception {
         Look on = seen;
         if (on == null || in.getInt("look") != on.serial) throw new Refused("not the screen that was looked at");
         if (on.capture != shared()) throw new Refused("screen sharing changed");
@@ -826,6 +895,7 @@ final class Hands implements AutoCloseable {
         long begun = t;
         long finished = t;
         int did = 0;
+        Pane scrolled = null;
         refusedBefore = refusedAt;
         refusedAt = null;
         // A map, a video or a clock goes on without being pressed: what a press did is told from here on, not from the look before.
@@ -848,9 +918,11 @@ final class Hands implements AutoCloseable {
                 JSONObject action = steps.getJSONObject(did);
                 if (on.systemPanel && (action.has("x") || "enter".equals(action.getString("do")) || "type".equals(action.getString("do"))))
                     throw new Refused("use a named control on the system panel");
-                if (action.has("x") && !"zoom".equals(action.getString("do"))) still(on, action);
+                // A scroll names the list, not whichever row happens to be under the point. Recheck that list in scroll().
+                if (action.has("x") && !"zoom".equals(action.getString("do")) && !"scroll".equals(action.getString("do"))) still(on, action);
                 begun = SystemClock.elapsedRealtime();
-                step(on, action);
+                if ("scroll".equals(action.getString("do"))) scrolled = scroll(on, action);
+                else step(on, action);
                 finished = SystemClock.elapsedRealtime();
                 if (!"wait".equals(action.getString("do")) && !(on.notificationPanel && "notifications".equals(action.getString("do"))))
                     frameAfterAction = finished;
@@ -873,10 +945,11 @@ final class Hands implements AutoCloseable {
         }
         out.put("did", did);
         spent("act", t);
-        if (did == 0) return;
+        if (did == 0) return null;
         long since = SystemClock.elapsedRealtime();
         settle(begun, finished, since + 1200);
         spent("settle", since);
+        return scrolled;
     }
 
     /**
@@ -921,7 +994,6 @@ final class Hands implements AutoCloseable {
                 checkDrag(on, from, to);
                 gesture(stroke(from[0], from[1], to[0], to[1], 450));
             }
-            case "scroll" -> scroll(on, step);
             case "zoom" -> zoom(point(on, step, "x", "y"), step.getString("way").equals("in"));
             case "type" -> type(on, step);
             case "enter" -> {
@@ -1013,13 +1085,15 @@ final class Hands implements AutoCloseable {
     /** 1:23, 1:02:03, 5초, 35%, 3분: what goes on by itself. */
     private static final Pattern TICKS = Pattern.compile("(\\d+(?::\\d\\d)+)|(\\d+)(?=\\s?(?:초|%|s\\b|sec))|(\\d+)(?=\\s?(?:분|m\\b|min))");
 
+    static String untimed(String words) { return TICKS.matcher(words).replaceAll("0"); }
+
     /**
      * Whether this is still the same label {@code ms} later. A player's time or the seconds of an advertisement go on by
      * as much as the time that passed; any other number names something else, like another bus.
      */
     static boolean ticked(String before, String after, long ms) {
         if (before.equals(after)) return true;
-        if (!TICKS.matcher(before).replaceAll("0").equals(TICKS.matcher(after).replaceAll("0"))) return false;
+        if (!untimed(before).equals(untimed(after))) return false;
         long most = Math.min(5, ms / 1000) + 2;
         Matcher a = TICKS.matcher(before);
         Matcher b = TICKS.matcher(after);
@@ -1313,81 +1387,105 @@ final class Hands implements AutoCloseable {
         if (!e.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, text)) throw new Refused("text not accepted");
     }
 
-    /** Moves the largest list by a good half of its height, so that no row passes unseen between two looks. */
-    private void scroll(Look on, JSONObject in) throws Exception {
+    /** A point names the smallest exposed list on this axis, not the smallest one still able to move. */
+    private static Pane at(Look look, int[] point, boolean upright) {
+        Pane best = null;
+        for (Pane p : look.panes) if (p.along(upright) && p.exposed.contains(point[0], point[1])
+                && (best == null || p.size() < best.size() || p.size() == best.size() && p.inside(best))) best = p;
+        return best;
+    }
+
+    /** Stay in one clear rectangle. In particular, do not start a parent's drag on a child or a sibling. */
+    private Rect room(Look look, Pane pane, boolean upright) {
+        int window = pane == null ? look.window : pane.node.getWindowId();
+        Region free = new Region();
+        if (pane != null) free.set(pane.exposed);
+        else for (Layer layer : look.layers) if (layer.root.getWindowId() == window) free.set(layer.exposed);
+        for (Pane other : look.panes) {
+            if (other == pane || other.node.getWindowId() != window || pane != null && pane.inside(other)) continue;
+            free.op(other.box, Region.Op.DIFFERENCE);
+        }
+        Rect best = new Rect();
+        Rect part = new Rect();
+        for (RegionIterator parts = new RegionIterator(free); parts.next(part); ) {
+            // Even a very low row can be scrolled when nothing covers it.
+            if ((pane == null || !part.equals(pane.box)) && ((upright ? part.height() : part.width()) < dp(96)
+                    || (upright ? part.width() : part.height()) < dp(24))) continue;
+            if ((long) part.width() * part.height() > (long) best.width() * best.height()) best.set(part);
+        }
+        return best;
+    }
+
+    private Pane scroll(Look on, JSONObject in) throws Exception {
         String way = in.getString("way");
         boolean upright = way.equals("down") || way.equals("up");
         boolean onward = way.equals("down") || way.equals("right");
         if (!upright && !onward && !way.equals("left")) throw new Refused("unknown direction");
-        Rect list = new Rect();
-        AccessibilityNodeInfo root = front();
-        // A list knows its end, and the frame around it may have reached its own before; a map or a game only takes the finger.
-        AccessibilityAction go = onward ? AccessibilityAction.ACTION_SCROLL_FORWARD : AccessibilityAction.ACTION_SCROLL_BACKWARD;
-        if (on.systemPanel) {
-            shared();
-            AccessibilityNodeInfo target = list(root, on.area, upright, go, list);
-            if (target == null || !target.performAction(go.getId())) throw new Refused("the system panel could not be scrolled");
-            return;
-        }
-        // From the top down: a sheet that scrolls is what he looks at, and what is behind it only where a finger gets past the sheet.
-        Region above = new Region();
-        boolean found = false;
+        int[] point = in.has("x") || in.has("y") ? point(on, in, "x", "y") : null;
+        Look now = read(MAX_ELEMENTS);
+        if (on.window != now.window || !on.area.equals(now.area) || !on.app.equals(now.app)) throw new Moved();
+        Pane target = null;
+        Rect list = null;
         boolean end = false;
-        boolean covered = false;
-        for (AccessibilityNodeInfo layer : layers(root)) {
-            list.setEmpty();
-            boolean more = list(layer, on.area, upright, go, list) != null;
-            Region free = new Region(list);
-            free.op(above, Region.Op.DIFFERENCE);
-            Rect part = largest(free);
-            // Whatever its size when nothing covers it; else there has to be room for the finger.
-            found = more && (part.equals(list) || (upright ? part.height() : part.width()) >= dp(96) && (upright ? part.width() : part.height()) >= dp(24));
-            if (found) {
-                list.set(part);
-                break;
+        if (point != null) {
+            Pane meant = at(on, point, upright);
+            target = at(now, point, upright);
+            if (meant == null || target == null) throw new Refused("no exposed list in that direction at this point");
+            if (!target.node.equals(meant.node)) throw new Moved();
+            end = !target.can(upright, onward);
+            if (!end) list = room(now, target, upright);
+        } else {
+            // With no point, prefer the largest movable list in the first window with one, as before.
+            boolean covered = false;
+            for (Pane p : now.panes) {
+                if (target != null && p.node.getWindowId() != target.node.getWindowId()) break;
+                if (!p.along(upright) || p.size() == 0 || target != null && p.size() <= target.size()) continue;
+                if (!p.can(upright, onward)) { end = true; continue; }
+                Rect part = room(now, p, upright);
+                if (part.isEmpty()) { covered = true; continue; }
+                target = p;
+                list = part;
             }
-            covered |= more;
-            end |= !more && list(layer, on.area, upright, null, new Rect()) != null;
-            AccessibilityWindowInfo window = layer.getWindow();
-            Region covers = new Region();
-            if (window != null) window.getRegionInScreen(covers);
-            above.op(covers, Region.Op.UNION);
+            // A map or game may take only a finger. Never fall back to that for a named, covered or exhausted list.
+            if (target == null && !end && !covered && !now.systemPanel) list = room(now, null, upright);
         }
-        if (!found) {
-            if (end) throw new Refused("this is the end of the list; what is sought is further " + (upright ? onward ? "up" : "down" : onward ? "left" : "right") + " or elsewhere");
-            if (covered) throw new Refused("something lies on top of the list");
-            list.set(on.area);
+        if (now.systemPanel) {
+            shared();
+            AccessibilityAction go = onward ? AccessibilityAction.ACTION_SCROLL_FORWARD : AccessibilityAction.ACTION_SCROLL_BACKWARD;
+            if (point != null || target == null || !target.node.getActionList().contains(go) || !target.node.performAction(go.getId()))
+                throw new Refused("the system panel could not be scrolled");
+        } else {
+            if (list == null && end) throw new Refused("this is the end of the list; what is sought is further " + (upright ? onward ? "up" : "down" : onward ? "left" : "right") + " or elsewhere");
+            if (list == null || list.isEmpty()) throw new Refused("something lies on top of the list");
+            slide(list, upright, onward);
         }
-        int reach = (upright ? list.height() : list.width()) * 3 / 10 * (onward ? 1 : -1);
-        int x = list.centerX();
-        int y = list.centerY();
-        gesture(upright ? stroke(x, y + reach, x, y - reach, 280) : stroke(x + reach, y, x - reach, y, 280));
+        if (target != null) for (Pane p : on.panes) if (p.node.equals(target.node)) {
+            target.rows.addAll(p.rows);
+            break;
+        }
+        return target;
     }
 
-    /** The largest visible node that scrolls along this axis and, if given, can still do {@code go}; its bounds in {@code box}. */
-    private static AccessibilityNodeInfo list(AccessibilityNodeInfo n, Rect area, boolean upright, AccessibilityAction go, Rect box) {
-        AccessibilityNodeInfo best = null;
-        if (!n.isVisibleToUser()) return null;
-        if (n.isScrollable()) {
-            Rect own = new Rect();
-            n.getBoundsInScreen(own);
-            // Pagers and lists look the same but for their actions and their shape.
-            List<AccessibilityAction> can = n.getActionList();
-            boolean across = can.contains(AccessibilityAction.ACTION_SCROLL_LEFT) || can.contains(AccessibilityAction.ACTION_SCROLL_RIGHT)
-                    || can.contains(AccessibilityAction.ACTION_PAGE_LEFT) || can.contains(AccessibilityAction.ACTION_PAGE_RIGHT);
-            boolean along = can.contains(AccessibilityAction.ACTION_SCROLL_UP) || can.contains(AccessibilityAction.ACTION_SCROLL_DOWN);
-            if ((go == null || can.contains(go)) && (upright ? along || !across : across || !along)
-                    && own.intersect(area) && own.width() * own.height() > box.width() * box.height()) {
-                box.set(own);
-                best = n;
-            }
-        }
-        for (int i = 0; i < n.getChildCount(); i++) {
-            AccessibilityNodeInfo child = n.getChild(i);
-            AccessibilityNodeInfo inner = child == null ? null : list(child, area, upright, go, box);
-            if (inner != null) best = inner;
-        }
-        return best;
+    /** A good half page, leaving overlap. Slow to a stop before UP: Android can drop every MOVE of a stationary path. */
+    private void slide(Rect list, boolean upright, boolean onward) throws Exception {
+        int reach = (upright ? list.height() : list.width()) * 3 / 10;
+        if (2 * reach <= ViewConfiguration.get(ax).getScaledTouchSlop()) throw new Refused("no room to scroll the list");
+        int dx = upright ? 0 : onward ? -1 : 1;
+        int dy = upright ? onward ? -1 : 1 : 0;
+        int x = list.centerX(), y = list.centerY();
+        int slowX = x + dx * (reach - 2), slowY = y + dy * (reach - 2);
+        Path path = new Path();
+        path.moveTo(x - dx * reach, y - dy * reach);
+        path.lineTo(slowX, slowY);
+        GestureDescription.StrokeDescription move = new GestureDescription.StrokeDescription(path, 0, 280, true);
+        gesture(move); // Only a completed stroke can be continued; never retry a cancellation or timeout.
+        Path tail = new Path();
+        tail.moveTo(slowX, slowY);
+        tail.lineTo(x + dx * reach, y + dy * reach);
+        // Two more pixels, far enough apart in time to shed the previous velocity and hold the last point before UP.
+        dispatch(move.continueStroke(tail, 0, 260, false));
+        // The last stationary part produces no drawing in a static app. Finish the cursor's trip at the real endpoint.
+        point(x + dx * reach, y + dy * reach, false, 80);
     }
 
     private void zoom(int[] at, boolean in) throws Exception {
@@ -1415,6 +1513,10 @@ final class Hands implements AutoCloseable {
             way.getPosTan(way.getLength(), at, null);
             point(at[0], at[1], false, strokes[0].getDuration());
         }
+        dispatch(strokes);
+    }
+
+    private void dispatch(GestureDescription.StrokeDescription... strokes) throws Exception {
         GestureDescription.Builder all = new GestureDescription.Builder();
         for (GestureDescription.StrokeDescription s : strokes) all.addStroke(s);
         CompletableFuture<Boolean> sent = new CompletableFuture<>();

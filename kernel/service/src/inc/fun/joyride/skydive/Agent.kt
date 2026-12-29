@@ -17,7 +17,7 @@ tap X,Y "WHAT"      press a point of the picture, and say what is there: its wor
 hold "NAME" | hold X,Y "WHAT"   long press
 type "NAME" TEXT    replace the text of that input
 enter               confirm the typed text
-scroll down|up|left|right     show what is further down, up, left or right
+scroll down|up|left|right [X,Y]     show more in that direction; with several lists, give a point inside the one to scroll, e.g. scroll down 250,500
 drag X,Y X,Y        move a slider or an object
 zoom in|out X,Y     pinch at that point
 back | home | wait
@@ -76,7 +76,7 @@ private val touch = Regex("(tap|hold) (\\d+), ?(\\d+)(?: ($PLACED))?")
 private val press = Regex("(tap|hold) ($PLACED(?: $PLACED)*)")
 private val dial = Regex("dial (.+)")
 private val type = Regex("type ($PLACED) (.+)")
-private val scroll = Regex("scroll (down|up|left|right)")
+private val scroll = Regex("scroll (down|up|left|right)(?: (\\d+), ?(\\d+))?")
 private val drag = Regex("drag (\\d+), ?(\\d+) (\\d+), ?(\\d+)")
 private val zoom = Regex("zoom (in|out) (\\d+), ?(\\d+)")
 private val plain = Regex("enter|back|home|wait|notifications")
@@ -248,7 +248,16 @@ internal fun understand(reply: String, view: JSONObject): Reply {
                 steps += Step(order(g[1], "id" to n + 1), "${g[1]} ${called[n]}$place", place)
             }
             type -> add(order("type", "id" to id(g[1]), "text" to g[2]))
-            scroll -> add(order("scroll", "way" to g[1]))
+            scroll -> {
+                val step = order("scroll", "way" to g[1])
+                if (g[2].isNotEmpty()) {
+                    val x = g[2].toIntOrNull()
+                    val y = g[3].toIntOrNull()
+                    if (x == null || y == null || x !in 0..1000 || y !in 0..1000) return Reply(wrong = "point outside the screen")
+                    step.put("x", x).put("y", y)
+                }
+                add(step)
+            }
             drag -> add(order("drag", "x" to g[1].toInt(), "y" to g[2].toInt(), "x2" to g[3].toInt(), "y2" to g[4].toInt()))
             zoom -> add(order("zoom", "way" to g[1], "x" to g[2].toInt(), "y" to g[3].toInt()))
             else -> add(order(line))
@@ -374,6 +383,18 @@ private fun screenKey(view: JSONObject) = buildString {
     append('\n').append(view.getJSONArray("texts"))
 }
 
+/** Only unseen words in the list actually scrolled buy another turn. Record the entire page, including the
+ * starting one, so that revisiting it (even at another offset, or with a ticking clock) never buys turns. */
+private fun newRows(seen: MutableMap<String, MutableSet<String>>, pkg: String, after: JSONObject): Boolean {
+    val scroll = after.optJSONObject("scroll") ?: return false
+    if (after.getString("package") != pkg) return false
+    val read = seen.getOrPut("$pkg:${scroll.getString("list")}") { mutableSetOf() }
+    for (row in scroll.words("before")) read.add(Hands.untimed(row))
+    var fresh = false
+    for (row in scroll.words("after")) if (row.isNotBlank() && read.add(Hands.untimed(row))) fresh = true
+    return fresh
+}
+
 /**
  * Carries out one request: looks, asks the model for the next step, acts, looks again.
  * [hands] is [Hands.ask]; [ask] sends a conversation to the model, which may think first if told so. Both block.
@@ -472,6 +493,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
 
         val places = linkedSetOf<String>()
         val tried = mutableMapOf<String, Int>()
+        val rows = mutableMapOf<String, MutableSet<String>>()
         /** What was pressed last without any effect. */
         var vain: String? = null
         var think = 0
@@ -501,6 +523,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 rejectedScreens.clear()
                 rejectedReplies.clear()
                 tried.clear()
+                rows.clear()
                 vain = null
                 idle = 0
                 lost = 0
@@ -676,7 +699,11 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 // Moving or zooming a map shows in the picture only, also when it was moving before.
                 val dead = change == NOTHING || change == RESTLESS && reply.steps.none { it.order.getString("do") in setOf("drag", "zoom") }
                 vain = if (dead && vain != press) press else null
-                if (change != REPAINTED && change != NEARBY || gesture) tried.merge(onScreen, 1, Int::plus)
+                // Refund just this attempt, not earlier failed attempts or the request's overall step/time budget.
+                val scrolling = did.singleOrNull()?.order?.getString("do") == "scroll"
+                if (scrolling && !after.has("refused") && newRows(rows, pkg, after)) {
+                    tried.merge(press, -1, Int::plus)
+                } else if (scrolling || gesture || change != REPAINTED && change != NEARBY) tried.merge(onScreen, 1, Int::plus)
                 for (step in did) {
                     times = if (dead || step.button == null) 0 else if (step.button == button) times + 1 else 1
                     button = step.button

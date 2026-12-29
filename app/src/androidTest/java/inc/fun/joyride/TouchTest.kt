@@ -178,8 +178,9 @@ class TouchTest {
         assertEquals("", right.optString("refused"))
         assertFalse("Chip 1" in names(right))
         assertTrue("Line 1" in names(right))
-        SystemClock.sleep(1500) // It rolls on for a while.
+        SystemClock.sleep(1500)
         val rest = ask("look")
+        assertEquals(names(right), names(rest))
         val down = scroll(rest, "down")
         assertEquals(names(rest).filter { "Chip" in it }, names(down).filter { "Chip" in it })
         assertFalse("Line 1" in names(down))
@@ -192,10 +193,150 @@ class TouchTest {
         val on = scroll(few, "down")
         assertEquals("", on.optString("refused"))
         assertTrue("${second(few)} ${second(on)}", second(on) < second(few))
+        val y = on.list("elements").first { it.getString("head") == "Chip 1" }.getInt("y")
+        val missed = scroll(on, "down 500,$y")
+        assertEquals(0, missed.getInt("did"))
+        assertEquals(second(on), second(missed))
+        val across = scroll(missed, "right 500,$y")
+        assertFalse("Chip 1" in names(across))
+        assertEquals(second(on), second(across))
+        assertTrue("Chip 1" in names(scroll(across, "left 500,$y")))
     }
 
     private fun scroll(view: JSONObject, way: String) =
-        ask("act", "look" to view.getInt("look"), "steps" to JSONArray().put(JSONObject().put("do", "scroll").put("way", way)))
+        ask("act", "look" to view.getInt("look"), "steps" to JSONArray().put(understand("scroll $way", view).steps.single().order))
+
+    private fun positions(): JSONObject {
+        val dump = command("dumpsys activity ${driver.context.packageName}/inc.fun.joyride.touch.Stage")
+        return JSONObject(dump.lineSequence().first { it.trimStart().startsWith("LISTS ") }.substringAfter("LISTS "))
+    }
+
+    /** Measure from UP itself, not from the return of act, by which time inertia might already have stopped. */
+    private fun stopped(name: String, touches: Int): JSONObject {
+        var all = positions()
+        val first = all.getJSONObject(name)
+        assertEquals("$name did not receive UP", touches, first.getInt("ups"))
+        SystemClock.sleep(maxOf(0L, 1500L - first.getLong("watched")))
+        until("no frames after UP on $name") {
+            all = positions()
+            all.getJSONObject(name).getLong("watched") >= 1500
+        }
+        val list = all.getJSONObject(name)
+        assertEquals(touches, list.getInt("downs"))
+        assertEquals(touches, list.getInt("ups"))
+        assertEquals(0, list.getInt("cancels"))
+        assertTrue("no drag: $list", list.getInt("moves") >= touches && list.getInt("high") > list.getInt("low"))
+        assertTrue("lifted in motion: $list", list.getLong("still") >= 30)
+        assertTrue("no observation interval: $list", list.getInt("frames") > 1)
+        assertEquals("fling on $name", 0, list.getInt("flings"))
+        assertEquals("movement after UP on $name", 0, list.getInt("drift"))
+        assertEquals(list.getInt("atUp"), list.getInt("offset"))
+        return all
+    }
+
+    @Test fun everyRowIsReadWithoutSkippingFlingingOrMovingTheOtherList() {
+        stage("rows")
+        var list = positions().getJSONObject("Row")
+        assertEquals(0, list.getInt("offset"))
+        val seen = linkedSetOf<Int>()
+        var touches = 0
+        var end = false
+        // Supply only the decisions. The parser, repetition guards, delivery, settle and looks are the product's.
+        val agent = Agent({ request ->
+            val view = SkydiveWindows.instance!!.hands.ask(request)
+            val op = request.getString("op")
+            if (op == "start" || op == "act") {
+                assertTrue(view.optString("error") + view.optString("unseen"), view.has("elements"))
+                assertEquals(driver.context.packageName, view.getString("package"))
+                if (op == "act") {
+                    val previous = list.getInt("offset")
+                    end = previous == list.getInt("end")
+                    val all = if (end) {
+                        assertEquals(0, view.getInt("did"))
+                        assertTrue(view.optString("refused"), "end of the list" in view.optString("refused"))
+                        positions()
+                    } else {
+                        assertEquals(view.optString("refused"), 1, view.getInt("did"))
+                        stopped("Row", ++touches)
+                    }
+                    list = all.getJSONObject("Row")
+                    assertEquals(touches, list.getInt("downs"))
+                    val distance = list.getInt("offset") - previous
+                    if (end) assertEquals(0, distance) else assertTrue("drag moved $distance", distance in 1 until list.getInt("height"))
+                    val other = all.getJSONObject("Other")
+                    assertTrue(other.getInt("end") > 0)
+                    assertEquals(0, other.getInt("downs"))
+                    assertEquals(0, other.getInt("changes"))
+                    assertEquals(0, other.getInt("offset"))
+                }
+                val rows = names(view).filter { it.startsWith("Row ") }.map { it.removePrefix("Row ").toInt() }
+                val visible = list.getJSONArray("visible")
+                assertEquals("look at offset ${list.getInt("offset")}", List(visible.length()) { visible.getInt(it) }, rows)
+                assertTrue(rows.isNotEmpty())
+                seen.addAll(rows)
+                assertEquals((1..rows.last()).toList(), seen.toList())
+            }
+            view
+        }, { messages, _ ->
+            val rules = messages.getJSONObject(0).optString("content")
+            when {
+                rules.startsWith("Decide what the owner wants") -> "TASK"
+                !end -> "scroll down 200,500"
+                rules.startsWith("Independently check") -> "VERIFIED"
+                else -> "done"
+            }
+        })
+        val answer = agent.run("왼쪽 목록을 끝까지 확인해 줘")
+        assertTrue("stopped after $touches drags: $answer", end && touches > 10)
+        assertEquals((1..200).toList(), seen.toList())
+        assertEquals("", hits())
+        assertNull(answer)
+    }
+
+    @Test fun atTheTopOfTheInnerListTheOuterOneDoesNotMoveInstead() {
+        val start = looked("nested", "Outside")
+        val moved = scroll(start, "down 500,230")
+        assertEquals(moved.optString("refused"), 1, moved.getInt("did"))
+        val before = stopped("Outer", 1)
+        val outer = before.getJSONObject("Outer")
+        assertTrue(outer.getInt("offset") in 1 until outer.getInt("end"))
+        assertEquals(0, before.getJSONObject("Inner").getInt("offset"))
+        val refused = scroll(moved, "up 500,500")
+        assertEquals(0, refused.getInt("did"))
+        assertTrue("end of the list" in refused.optString("refused"))
+        val here = positions()
+        assertEquals(1, here.getJSONObject("Outer").getInt("downs"))
+        assertEquals(0, here.getJSONObject("Inner").getInt("downs"))
+        val inside = scroll(refused, "down 500,500")
+        assertEquals(1, inside.getInt("did"))
+        val after = stopped("Inner", 1)
+        assertTrue(after.getJSONObject("Inner").getInt("offset") > 0)
+        assertEquals(outer.getInt("changes"), after.getJSONObject("Outer").getInt("changes"))
+        assertEquals(outer.getInt("offset"), after.getJSONObject("Outer").getInt("offset"))
+    }
+
+    @Test fun aNonFocusedWindowCoversOnlyItsOwnPartOfAList() {
+        val view = looked("floating", "Cover")
+        val covered = scroll(view, "down 750,500")
+        assertEquals(0, covered.getInt("did"))
+        assertTrue(covered.has("refused"))
+        val front = scroll(covered, "down 250,500")
+        assertEquals(1, front.getInt("did"))
+        val first = stopped("Front", 1)
+        val panel = first.getJSONObject("Front")
+        assertTrue(panel.getInt("offset") > 0)
+        assertEquals(0, first.getJSONObject("Back").getInt("downs"))
+        assertEquals(0, first.getJSONObject("Back").getInt("changes"))
+        val back = scroll(front, "down 500,200")
+        assertEquals(1, back.getInt("did"))
+        val next = stopped("Back", 1)
+        val behind = next.getJSONObject("Back")
+        assertTrue(behind.getInt("offset") > 0)
+        assertTrue("crossed the popup: $behind", behind.getInt("high") < panel.getInt("top") ||
+            behind.getInt("low") >= panel.getInt("top") + panel.getInt("height"))
+        assertEquals(panel.getInt("changes"), next.getJSONObject("Front").getInt("changes"))
+        assertEquals(1, next.getJSONObject("Front").getInt("downs"))
+    }
 
     @Test fun enterSearchesButNeverSends() {
         enter("fields", mapOf("Find" to false, "Says send" to true, "Chat" to true, "Short chat" to true, "Plain field" to false))
