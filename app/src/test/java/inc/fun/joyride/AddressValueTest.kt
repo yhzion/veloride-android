@@ -104,10 +104,41 @@ class AddressValueTest {
 
     @Test fun clearFollowUpNavigationIgnoresEarlierQuoteDirections() {
         val target = "https://example.org"
-        checkValue(target, target, "open $target", "$target 따옴표 포함해서 검색해 줘", "이제 그 주소로 들어가 줘")
-        checkValue(target, "\"$target\"", "open \"$target\"", "$target 따옴표 포함해서 검색해 줘", "이제 그 주소로 들어가 줘")
-        checkValue("\"$target\"", target, "open $target", "$target 따옴표 포함해서 검색해 줘", "이제 따옴표 포함해서 그 주소로 들어가 줘")
-        checkValue("\"$target\"", "\"$target\"", "open \"$target\"", "$target 따옴표 포함해서 검색해 줘", "이제 \"$target\"로 들어가 줘")
+        val earlier = "$target 따옴표 포함해서 검색해 줘"
+        for (followUp in listOf(
+            "이제 그 주소로 들어가 줘",
+            "$target 열어 줘",
+            "그 사이트에 접속해 줘",
+            "그 링크로 들어가 줘",
+            "그 페이지에 들어가 줘",
+            "이제 거기로 가 줘",
+            "go there",
+            "open that address",
+            "visit that site",
+            "open that link",
+            "load that page",
+            "open that URL"
+        )) {
+            checkValue(target, target, "open $target", earlier, followUp)
+            checkValue(target, "\"$target\"", "open \"$target\"", earlier, followUp)
+        }
+        checkValue("\"$target\"", target, "open $target", earlier, "이제 따옴표 포함해서 그 주소로 들어가 줘")
+        checkValue("\"$target\"", "\"$target\"", "open \"$target\"", earlier, "이제 \"$target\"로 들어가 줘")
+    }
+
+    @Test fun navigationWithoutAddressDestinationKeepsEarlierQuoteDirections() {
+        val target = "https://example.org"
+        val earlier = "$target 따옴표 포함해서 검색해 줘"
+        for (remark in listOf(
+            "크롬으로 열어 줘",
+            "새 탭 열어서 해 줘",
+            "아니 크롬 열어서 해 줘",
+            "새 페이지에서 열어 줘",
+            "크롬으로 열어 줄래?"
+        )) {
+            checkValue("\"$target\"", target, "open $target", earlier, remark)
+            checkValue("\"$target\"", "\"$target\"", "open \"$target\"", earlier, remark)
+        }
     }
 
     @Test fun schemeInstructionsNeverChangeTheAddressOrTheQuoteDirection() {

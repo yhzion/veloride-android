@@ -31,7 +31,9 @@ internal fun addressValue(
         }
         if (quotedLiteral.containsMatchIn(words)) return value
         if (navigate == null) navigate = navigation(words)
-        if (index == 0 && navigate == true) return address
+        if (index == 0 && navigate == true && addressDestination.containsMatchIn(words)) {
+            return address
+        }
     }
     val shouldNavigate = navigate ?: navigation(addressWords(intent))
     return if (shouldNavigate == true) address else value
@@ -49,7 +51,9 @@ private fun validAddress(address: String): Boolean {
 }
 
 // Mask the entire token, including paths, queries and fragments, before reading commands.
-private val addressToken = Regex("""(?:https?://|\b[a-z0-9-]+\.[a-z0-9-]+|[/?#])[^\s"“”]*""")
+private val addressToken = Regex(
+    """(?:(?:https?://|\b[a-z0-9-]+\.[a-z0-9-]+)[^\s"“”]*|[/?#][^\s"“”]+)"""
+)
 private val quotedLiteral = Regex("""["“]\s*<url>\s*["”]""")
 private fun addressWords(turn: String) = addressToken.replace(turn.lowercase(), "<url>")
 
@@ -61,7 +65,11 @@ private val literalTask = Regex(
 private val typeTask = Regex("""입력|타이핑|붙여넣|적어|\b(?:type|write|paste|enter)\b""")
 private val navigateTask = Regex(
     """접속|방문|이동|들어가|열어|열기|띄워|(?:^|\s)가\s*(?:줘|주세요|봐|자|$)|""" +
-        """\b(?:open|visit|navigate|go to|browse to|load)\b"""
+        """\b(?:open|visit|navigate|(?:go|browse)\s+(?:to|there)|load)\b"""
+)
+private val addressDestination = Regex(
+    """<url>|(?:주소|사이트|링크|페이지)(?:로|에(?!서))|거기|""" +
+        """\b(?:there(?!['’])|that\s+(?:address|site|link|page|url))\b"""
 )
 
 private fun navigation(words: String): Boolean? {

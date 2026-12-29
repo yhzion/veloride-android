@@ -6,7 +6,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class KeyboardFlowTest {
-    private fun checkDismissal(initial: String) {
+    private fun checkDismissal(initial: String, truncated: Boolean = false) {
         var keyboard = initial
         var look = 0
         var backs = 0
@@ -17,6 +17,7 @@ class KeyboardFlowTest {
         fun view() = flowScreen(flowElement("input", "입력").put("beside", "").put("doubt", ""), keyboard = keyboard)
             .put("windows", JSONArray().put(7))
             .put("image", if (keyboard == "SHOWN") "aW1l" else "Zm9ybQ==")
+            .apply { if (truncated) put("truncated", true) }
         fun screen() = view().put("look", ++look)
 
         val agent = Agent({ order -> when (order.getString("op")) {
@@ -57,7 +58,9 @@ class KeyboardFlowTest {
                 system.startsWith("Independently check") -> {
                     val text = messages.getJSONObject(messages.length() - 1).getJSONArray("content")
                         .getJSONObject(1).getString("text")
-                    assertTrue("Keyboard: $keyboard" in text.substringBefore("\n\nSteps already done:"))
+                    val beforeSteps = text.substringBefore("\n\nSteps already done:")
+                    assertTrue("Keyboard: $keyboard" in beforeSteps)
+                    if (truncated) assertTrue("Element list truncated" in beforeSteps)
                     assertTrue("Request: 키보드 내려 줘" in text)
                     verifiedHidden = keyboard == "HIDDEN"
                     "VERIFIED" // Even an optimistic verifier cannot resolve UNKNOWN.
@@ -79,6 +82,7 @@ class KeyboardFlowTest {
     }
 
     @Test fun dismissesOnceAndVetoesRefocus() = checkDismissal("SHOWN")
+    @Test fun dismissesOnTruncatedScreen() = checkDismissal("SHOWN", truncated = true)
     @Test fun alreadyHiddenNeverNavigatesBack() = checkDismissal("HIDDEN")
     @Test fun unknownCannotNavigateOrFinishSilently() = checkDismissal("UNKNOWN")
 }

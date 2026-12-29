@@ -111,7 +111,8 @@ class SpokenFlowTest {
             assertEquals("색상 버튼 눌러 줘", flow.planGoal)
             assertEquals(1, flow.taps)
             assertEquals(1, flow.checks)
-            if (decision == "VERIFIED") assertNull(result) else assertFalse(result.isNullOrBlank())
+            if (decision == "VERIFIED") assertNull(result)
+            else assertEquals("눌렀지만 결과를 확인하지 못했어요. 다시 말하기 전에 화면을 확인해 주세요.", result)
         }
     }
 
@@ -146,17 +147,21 @@ class SpokenFlowTest {
 
     @Test fun rejectsProtectedControlsDistinctWordsAndQuantities() {
         Flow("삭쩨 버튼 눌러 줘", "삭제").blocked()
-        Flow("송금확인 버튼 눌러 줘", "송금 확인").blocked()
         Flow("결쩨 정보 버튼 눌러 줘", "결제 정보").blocked()
         Flow("좌층 메뉴 버튼 눌러 줘", "좌측 메뉴").blocked()
         Flow("천 메뉴 버튼 눌러 줘", "첫 메뉴").blocked()
-        Flow("두개 선택 눌러 줘", "두 개 선택").blocked()
         Flow("알림 버튼 눌러 줘", "알람").blocked()
         Flow("켜기 버튼 눌러 줘", "끄기").blocked()
     }
 
     @Test fun spokenHomeWithoutMatchingElementReachesPlanner() {
         val flow = Flow("홈 버튼 눌러 줘").apply { proposed = "홈" }
+        flow.blocked()
+        assertEquals(flow.words, flow.planGoal)
+    }
+
+    @Test fun spacingOnlyMatchReachesPlanner() {
+        val flow = Flow("뒤로가기 버튼 눌러 줘", "뒤로 가기").apply { proposed = "홈" }
         flow.blocked()
         assertEquals(flow.words, flow.planGoal)
     }

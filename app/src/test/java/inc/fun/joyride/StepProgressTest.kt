@@ -52,17 +52,20 @@ class StepProgressTest {
     }
 
     @Test fun compoundDismissalAllowsFollowUpBackTypingAndTaps() {
-        val backAfter = StepProgress("키보드 닫고 뒤로 가 줘")
-        val shown = view(1, "SHOWN")
-        val hidden = view(2)
-        val firstBack = steps(shown, "back")
-        assertNull(backAfter.refusal(shown, firstBack))
-        assertTrue(firstBack.single().order.getBoolean("dismissKeyboard"))
-        assertNotNull(backAfter.refusal(hidden, firstBack))
-        backAfter.record(shown, firstBack, hidden.put("did", 1))
-        val secondBack = steps(hidden, "back")
-        assertNull(backAfter.refusal(hidden, secondBack))
-        assertFalse(secondBack.single().order.has("dismissKeyboard"))
+        for (wish in listOf("키보드 닫고 뒤로 가 줘", "키보드 내리고 이전 화면으로 가 줘")) {
+            val backAfter = StepProgress(wish)
+            val shown = view(1, "SHOWN")
+            val hidden = view(2)
+            assertNotNull(wish, backAfter.veto(view(1, "UNKNOWN"), "back"))
+            val firstBack = steps(shown, "back")
+            assertNull(wish, backAfter.refusal(shown, firstBack))
+            assertTrue(wish, firstBack.single().order.getBoolean("dismissKeyboard"))
+            assertNotNull(wish, backAfter.refusal(hidden, firstBack))
+            backAfter.record(shown, firstBack, hidden.put("did", 1))
+            val secondBack = steps(hidden, "back")
+            assertNull(wish, backAfter.refusal(hidden, secondBack))
+            assertFalse(wish, secondBack.single().order.has("dismissKeyboard"))
+        }
 
         val writeThenHide = StepProgress("메모에 우유 쓰고 키보드 내려 줘")
         assertTrue(writeThenHide.requestsDismissal)
@@ -74,7 +77,39 @@ class StepProgressTest {
         assertTrue(openList.dismissed(view(1)))
         assertNull(openList.veto(view(1), "tap \"목록\""))
         assertNull(openList.veto(view(1), "tap \"목록\" \"본문\""))
-        assertNull(openList.veto(view(1), "back"))
+        assertNotNull(openList.veto(view(1), "back"))
+        assertNotNull(openList.veto(view(1, "UNKNOWN"), "back"))
+    }
+
+    @Test fun dismissalBackRefusesUnknownAndHiddenUnlessWishAlsoAsksToGoBack() {
+        for (wish in listOf("키보드 내려 줄래?", "키보드 좀 내려 줄래?", "조이야 키보드 내려 줘",
+            "Can you hide the keyboard?", "키보드 내리고 메모 제목 읽어 줘", "키보드를 숨기고 목록 열어 줘",
+            "키보드 내리고 하나가 남았는지 읽어 줘", "Hide the keyboard and check feedback")) {
+            val progress = StepProgress(wish)
+            assertTrue(wish, progress.requestsDismissal)
+            for (state in listOf(view(1, "UNKNOWN"), view(2))) {
+                val back = steps(state, "back").single()
+                assertNotNull(wish, progress.constrainBack(state, back))
+                assertFalse(wish, back.order.has("dismissKeyboard"))
+            }
+            val shown = view(3, "SHOWN")
+            val back = steps(shown, "back").single()
+            assertNull(wish, progress.constrainBack(shown, back))
+            assertTrue(wish, back.order.getBoolean("dismissKeyboard"))
+        }
+        for (wish in listOf("키보드 내리고 뒤 화면으로 가 줘", "키보드 닫고 목록으로 돌아가 줘",
+            "키보드 내리고 여기서 나가 줘", "키보드 내리고 빠져나가 줘", "키보드 내리고 빠져나와 줘",
+            "Hide the keyboard and go back", "Dismiss the keyboard, previous screen", "Close the keyboard and return")) {
+            val progress = StepProgress(wish)
+            assertTrue(wish, progress.requestsDismissal)
+            assertNotNull(wish, progress.veto(view(1, "UNKNOWN"), "back"))
+            val hiddenBack = steps(view(2), "back")
+            assertNull(wish, progress.refusal(view(2), hiddenBack))
+            assertFalse(wish, hiddenBack.single().order.has("dismissKeyboard"))
+        }
+        val unconfirmed = view(1, "SHOWN").put("incomplete", true)
+        assertNotNull(StepProgress("뒤로 가 줘").veto(unconfirmed, "back"))
+        assertNull(StepProgress("뒤로 가 줘").veto(view(1, "UNKNOWN"), "back"))
     }
 
     @Test fun unknownMissingOrUnstableIsNeitherHiddenNorSafeForBack() {

@@ -49,7 +49,7 @@ private val otherTask = Regex(
 )
 private val hangulLabel = Regex("[가-힣]+(?: [가-힣]+)*")
 // A short free-standing Hangul name could just as easily identify a person.
-// Require a UI noun on the visible side in that case, even for a spacing-only match.
+// Require a UI noun on the visible side in that case.
 private val controlNoun = Regex(
     "(?:설정|메뉴|옵션|선택|화면|배경|색상|글꼴|크기|밝기|소리|음량|모드|테마|도움말|검색|목록|필터|" +
         "정렬|보기|찾기|재생|정지|알림|알람|확인|취소|닫기|저장|새로고침|정보|관리|도구|연결|표시|언어)$"
@@ -88,6 +88,16 @@ private fun readButton(image: String, x: Int, y: Int, ask: (JSONArray, Boolean) 
     }
 }
 
+private fun sameName(flat: String, candidate: String): Boolean =
+    candidate.replace(" ", "").equals(flat, true)
+
+private fun hasSameName(flat: String, row: JSONObject): Boolean {
+    val head = row.opt("head") as? String
+    if (head != null && sameName(flat, head)) return true
+    val label = row.opt("label") as? String ?: return false
+    return sameName(flat, label) || label.split(" · ").any { sameName(flat, it) }
+}
+
 private fun lookAlike(heard: String, candidate: String): Boolean {
     if (candidate == heard) return false
     if (spokenVariant(heard, candidate)) return true
@@ -116,7 +126,8 @@ internal fun spokenButton(raw: String?, wish: String, view: JSONObject, ask: (JS
     val elements = view.optJSONArray("elements") ?: return null
     val rawRows = List(elements.length()) { elements.optJSONObject(it) }
     val bare = heard.removeSurrounding("\"").removeSurrounding("'").removeSurrounding("“", "”").removeSurrounding("‘", "’")
-    if (rawRows.any { it != null && ((it.opt("head") as? String).equals(bare, true) || (it.opt("label") as? String).equals(bare, true)) }) return null
+    val flat = bare.replace(" ", "")
+    if (rawRows.any { it != null && hasSameName(flat, it) }) return null
     if (rawRows.none { it != null && hasLookAlike(heard, it) }) return null
     val stop = SpokenButton(0, wish)
     val rows = rawRows.map { it ?: return stop }

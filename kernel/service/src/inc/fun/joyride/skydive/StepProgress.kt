@@ -8,7 +8,9 @@ internal class StepProgress(val wish: String) {
     private val dismissal = hide.findAll(wish).lastOrNull()
     private val keepOpen = negated.containsMatchIn(wish)
     val requestsDismissal = dismissal != null && !keepOpen
-    private val alone = requestsDismissal && dismissal != null && polite.matches(wish.removeRange(dismissal.range).trim())
+    private val rest = dismissal?.let { wish.removeRange(it.range) }
+    private val alone = requestsDismissal && rest != null && polite.matches(rest.trim())
+    private val alsoBack = requestsDismissal && rest != null && goBack.containsMatchIn(rest)
     private val laterFocus = focus.containsMatchIn(dismissal?.let { wish.substring(it.range.last + 1) } ?: wish)
     val needsHidden = requestsDismissal && !laterFocus
     private data class Move(val from: String, val to: String, val key: String)
@@ -30,7 +32,8 @@ internal class StepProgress(val wish: String) {
         val state = keyboard(view)
         if (keepOpen && state != KeyboardState.HIDDEN) return "Back could dismiss the keyboard against the request."
         if (state == KeyboardState.SHOWN) step.order.put("dismissKeyboard", true)
-        else if (alone || step.order.optBoolean("dismissKeyboard") || view.opt("keyboard") == "SHOWN")
+        else if (step.order.optBoolean("dismissKeyboard") || view.opt("keyboard") == "SHOWN" ||
+            requestsDismissal && (state != KeyboardState.HIDDEN || !alsoBack))
             return "Back could leave the screen. Check the keyboard again."
         return null
     }
@@ -118,6 +121,7 @@ internal class StepProgress(val wish: String) {
         val negated = Regex("${IME}(?:안\\s*${HIDE_STEM}|(?:${HIDE_STEM}(?:아|어)?|안\\s*보이게\\s*[하해])(?:\\s*주)?지\\s*(?:마|말|않))|" +
             "(?:don't|do not|never) (?:hide|dismiss|close) (?:the |my )?keyboard", RegexOption.IGNORE_CASE)
         val polite = Regex("(?:줘|주세요|줘요|봐|please)?[.!?]*", RegexOption.IGNORE_CASE)
+        val goBack = Regex("뒤로|뒤\\s*화면|이전|돌아가|(?<![가-힣])나가|빠져나|\\b(?:back|previous|return)\\b", RegexOption.IGNORE_CASE)
         val focus = Regex("입력(?!창|란|하지|한|된)|타이핑|써|적어|포커스|초점|커서|(?:창|란|필드|칸).{0,10}(?:눌|누르|탭|터치|선택)(?!지|하지)|" +
             "(?:(?:키보드|자판).{0,8}|^\\s*다시\\s*)(?:열|올려|띄워|켜|꺼내)(?!지)|\\b(?:type|enter|refocus|focus|show the keyboard)\\b", RegexOption.IGNORE_CASE)
         val split = Regex("고\\s+|,|그리고|\\b(?:and|then)\\b", RegexOption.IGNORE_CASE)

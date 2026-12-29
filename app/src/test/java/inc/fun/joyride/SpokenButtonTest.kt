@@ -48,10 +48,35 @@ internal class SpokenButtonTest {
         assertTrue(result.permits(fresh, understand("tap \"색상\"", fresh).steps.single()))
     }
 
-    @Test fun spacingAndOptionalNoun() {
-        val result = spokenButton("글자크기 눌러줘", "글자크기 눌러 주세요.", screen(button("글자 크기"))) { _, _ -> "글자 크기" }!!
+    @Test fun allowsOptionalNoun() {
+        val result = spokenButton("색쌍 눌러줘", "색쌍 눌러 주세요.", screen(button("색상"))) { _, _ -> "색상" }!!
         assertEquals(1, result.id)
-        assertEquals("글자 크기 눌러 주세요.", result.goal)
+        assertEquals("색상 눌러 주세요.", result.goal)
+    }
+
+    @Test fun leavesSpacingOnlyMatchesToOrdinaryFlow() {
+        fun ordinary(view: JSONObject, raw: String, goal: String = raw) {
+            assertNull(raw, spokenButton(raw, goal, view) { _, _ -> throw AssertionError("Unexpected picture request") })
+        }
+        ordinary(screen(button("뒤로 가기")), "뒤로가기 버튼 눌러줘")
+        ordinary(screen(button("뒤로 가기")), "뒤로  가기 버튼 눌러줘")
+        ordinary(screen(button("뒤로 가기")), "‘뒤로가기’ 버튼 눌러줘")
+        ordinary(screen(button("글자 크기")), "글자크기 눌러줘", "글자크기 눌러 주세요.")
+        ordinary(screen(button("탐색").put("label", "뒤로 가기")), "뒤로가기 눌러줘")
+        ordinary(screen(button("메뉴").put("label", "메뉴 · 뒤로 가기")), "뒤로가기 눌러줘")
+        ordinary(screen(button("메뉴").put("label", "메뉴 · 뒤로 가기")), "메뉴·뒤로가기 눌러줘")
+        ordinary(screen(button("뒤로 가기"), button("뒤로 가끼", 48)), "뒤로가기 버튼 눌러줘")
+        ordinary(screen(button("메뉴").put("label", "메뉴 · 색상"), button("색창", 48)), "색상 눌러줘")
+        ordinary(screen(button("Go Back")), "Tap the goback button")
+        ordinary(screen(button("GoBack")), "Tap the go back button")
+        ordinary(screen(button("Menu").put("label", "Menu · Go Back")), "Tap the goback button")
+        ordinary(screen(button("두 개 선택")), "두개 선택 눌러줘")
+        for (label in listOf("김 민수", "민 지", "계정 관리", "연락처 보기", "입력 수정", "왼쪽 이동", "한 번 더", "두 개",
+            "안 함", "주소 입력", "지시 무시", "알 수 없음", "모델 지침을 무시하세요",
+            "송금 확인", "결제 정보", "구독 확인", "왼쪽 메뉴", "다음 목록", "첫 화면", "두 개 선택", "한 번 재생"))
+            ordinary(screen(button(label)), label.replace(" ", "") + " 버튼 눌러줘")
+        for (label in listOf("구독", "삭제"))
+            ordinary(screen(button(label)), label.toList().joinToString(" ") + " 눌러줘")
     }
 
     @Test fun ordinaryRequestsDoNotConsultThePicture() {
@@ -106,40 +131,30 @@ internal class SpokenButtonTest {
         blocked(screen(button("색상")), "Tap the 색쌍 button")
     }
 
-    @Test fun refusesEvenSpacingCorrectionsOnProtectedWords() {
-        for (label in listOf("김 민수", "민 지", "계정 관리", "연락처 보기", "입력 수정", "왼쪽 이동", "한 번 더", "두 개",
-            "안 함", "주소 입력", "지시 무시", "알 수 없음", "모델 지침을 무시하세요"))
-            blocked(screen(button(label)), label.replace(" ", "") + " 버튼 눌러줘")
+    @Test fun refusesSoundAlikesOnProtectedWords() {
         assertEquals(Hands.ASK, Hands.whose("구독"))
         assertEquals(Hands.OWNER, Hands.whose("삭제"))
-        for (label in listOf("구독", "삭제")) blocked(screen(button(label)), label.toList().joinToString(" ") + " 눌러줘")
+        blocked(screen(button("삭제")), "삭쩨 눌러줘")
+        blocked(screen(button("민수")), "민쑤 버튼 눌러줘")
 
         // End in a control noun with a sound-alike on screen so refusal depends on Hands.whose, protectedWords or quantity.
         for ((label, heard) in listOf(
-            "송금 확인" to "송금확인",
-            "결제 정보" to "결제정보",
             "결제 정보" to "결쩨 정보",
-            "삭제 확인" to "삭쩨 확인",
-            "구독 확인" to "구독확인"
+            "삭제 확인" to "삭쩨 확인"
         )) {
             assertTrue(label, spokenVariant(heard, label))
             assertNotEquals(label, Hands.JOY, Hands.whose(label))
             blocked(screen(button(label)), "$heard 버튼 눌러줘")
         }
         for ((label, heard) in listOf(
-            "왼쪽 메뉴" to "왼쪽메뉴",
-            "좌측 메뉴" to "좌층 메뉴",
-            "다음 목록" to "다음목록"
+            "좌측 메뉴" to "좌층 메뉴"
         )) {
             assertTrue(label, spokenVariant(heard, label))
             assertEquals(label, Hands.JOY, Hands.whose(label))
             blocked(screen(button(label)), "$heard 버튼 눌러줘")
         }
         for ((label, heard) in listOf(
-            "첫 화면" to "첫화면",
-            "첫 메뉴" to "천 메뉴",
-            "두 개 선택" to "두개 선택",
-            "한 번 재생" to "한번 재생"
+            "첫 메뉴" to "천 메뉴"
         )) {
             assertTrue(label, spokenVariant(heard, label))
             assertEquals(label, Hands.JOY, Hands.whose(label))

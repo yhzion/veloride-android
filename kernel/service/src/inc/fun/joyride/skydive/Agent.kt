@@ -518,11 +518,11 @@ private fun Asked.Revision.progress(): StepProgress {
         StepProgress("$words\n$raw") else intended
 }
 
-private fun JSONObject.freshAfter(previous: JSONObject): Boolean {
+private fun JSONObject.freshAfter(previous: JSONObject, allowTruncated: Boolean = false): Boolean {
     val prior = previous.opt("look") as? Int ?: return false
     val serial = opt("look") as? Int ?: return false
     return serial > prior && !has("error") && !has("self") && !has("unseen") && !has("refused") && !has("doubt") &&
-        !optBoolean("restless") && !optBoolean("incomplete") && !optBoolean("truncated")
+        !optBoolean("restless") && !optBoolean("incomplete") && (allowTruncated || !optBoolean("truncated"))
 }
 
 /** Only unseen words in the list actually scrolled buy another turn. Record the entire page, including the
@@ -758,7 +758,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 val previous = view
                 view = hands(op("look"))
                 if (current() !== turn) return null
-                if (!view.freshAfter(previous)) return "UNKNOWN"
+                if (!view.freshAfter(previous, allowTruncated = !correctedTap)) return "UNKNOWN"
                 if (progress.needsHidden && !progress.dismissed(view)) return "Keyboard not confirmed hidden"
             }
             val evidence = verify(target, view, earlier() + steps, counted, times)
