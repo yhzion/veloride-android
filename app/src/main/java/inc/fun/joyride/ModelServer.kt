@@ -48,7 +48,8 @@ internal fun modelRequest(model: String, supportsDirect: Boolean, messages: JSON
     val body = JSONObject().put("model", model).put("max_tokens", 3000).put("messages", all)
     val local = model.removePrefix("local/")
     when (local) {
-        "dmvm-flash" -> body.put("temperature", 1.0).put("top_p", .95).put("top_k", 64)
+        // Sampling at temperature 1.0 lets dmvm-flash wander past the direct prefill into long reasoning; temperature 0 stays direct.
+        "dmvm-flash" -> if (direct) body.put("temperature", 0) else body.put("temperature", 1.0).put("top_p", .95).put("top_k", 64)
         "dmvm-nano" -> body.put("temperature", 1.0).put("top_p", 1.0).put("min_p", .005)
         else -> body.put("temperature", 0)
     }

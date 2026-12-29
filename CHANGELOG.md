@@ -2,7 +2,9 @@
 
 ## 0.5.3
 
-- Requests no longer end with "The model didn't finish its answer." when the model thinks before a short answer.
+- Requests should no longer end with "The model didn't finish its answer." when the model thinks before a short answer.
+- The options button on Home is now in the top right corner of the screen, whether the phone is folded, unfolded, upright or sideways.
+- Joy decides faster and more consistently, because short decisions no longer wander into long reasoning.
 
 ## 0.5.2
 
