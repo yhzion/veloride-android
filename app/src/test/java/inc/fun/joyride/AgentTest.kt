@@ -683,14 +683,17 @@ class AgentTest {
     }
 
     @Test fun aCorrectedTotalCountsEarlierPressesEvenWhenTheOriginalRequestSaidMore() {
-        for (correction in listOf("아니 세 단계", "아니 세 단계로 정정할게", "아니 세 단계 더 크게", "두 단계 말고 세 단계 더 크게")) {
+        for (correction in listOf("아니 세 단계", "아니 세 단계로 정정할게", "아니 세 단계 더 크게", "두 단계 말고 세 단계 더 크게", "아니 총 세 단계로 해 줘")) {
             var presses = 0
             val wish = Asked("글자 두 단계 더 크게 해 줘")
             fun screen() = view("button|크게|", "item|$presses|")
             val agent = Agent({ order -> when (order.getString("op")) {
                 "apps" -> JSONObject().put("apps", JSONArray())
                 "act" -> {
-                    if (++presses == 1) wish.change(correction, "글자 세 단계 더 크게 해 줘")
+                    if (++presses == 1) {
+                        if ("총" in correction) wish.change("한 단계 더", "글자 한 단계 더 크게 해 줘")
+                        wish.change(correction, "글자 세 단계 더 크게 해 줘")
+                    }
                     screen().put("did", 1)
                 }
                 else -> screen()
@@ -708,6 +711,10 @@ class AgentTest {
     }
 
     @Test fun oneMoreIsNotCreditedWithThePressBeforeItWasAskedFor() {
+        for (words in listOf("조금만 더", "아니 조금만 더", "아니 한 번 더", "No, one more")) oneMore(words)
+    }
+
+    private fun oneMore(words: String) {
         var size = 1
         val wish = Asked("글자 크게 해 줘")
         fun screen() = view("button|크게|", "item|$size|")
@@ -715,7 +722,7 @@ class AgentTest {
             "apps" -> JSONObject().put("apps", JSONArray())
             "act" -> {
                 if (++size == 2) {
-                    wish.change("조금만 더", "글자 조금 더 크게 해 줘")
+                    wish.change(words, "글자 조금 더 크게 해 줘")
                     wish.change("천천히 해", "글자 조금 더 천천히 크게 해 줘")
                 }
                 screen().put("did", 1)

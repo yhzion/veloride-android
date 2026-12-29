@@ -108,11 +108,13 @@ class TouchTest {
     }
 
     private fun stage(scene: String, side: Boolean = false) {
-        command("am start -W -S -n ${driver.context.packageName}/inc.fun.joyride.touch.Stage --es scene $scene --ez side $side")
+        val started = command("am start -W -S -n ${driver.context.packageName}/inc.fun.joyride.touch.Stage --es scene $scene --ez side $side")
+        assertTrue("could not start test scene $scene", "Status: ok" in started)
         val expected = if (side) android.content.res.Configuration.ORIENTATION_LANDSCAPE else android.content.res.Configuration.ORIENTATION_PORTRAIT
         until("$scene did not settle in the requested orientation") {
             val bounds = app.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds
-            (bounds.width() > bounds.height()) == side && hits() != "?" && displayed("ORIENTATION") == expected.toString()
+            val stage = command("dumpsys activity ${driver.context.packageName}/inc.fun.joyride.touch.Stage")
+            (bounds.width() > bounds.height()) == side && "STAGE {" in stage && "ORIENTATION $expected" in stage
         }
         SystemClock.sleep(1500)
     }
@@ -317,6 +319,20 @@ class TouchTest {
         assertEquals("", hits())
     }
 
+    @Test fun contentOfOnePageDoesNotDetermineTheScrollAxis() {
+        val pager = looked("pages", "Heading")
+        assertEquals("true", displayed("SCROLLABLE"))
+        val across = scroll(pager, "right 500,500")
+        assertEquals(across.optString("refused"), 1, across.optInt("did"))
+        assertTrue(displayed("ACROSS").toInt() > 0)
+        val banners = looked("banners", "Card 0:0")
+        val result = scroll(banners, "down 500,500")
+        assertEquals(result.optString("refused"), 1, result.optInt("did"))
+        assertTrue(stopped("Feed", 1).getJSONObject("Feed").getInt("offset") > 0)
+        assertEquals("0", displayed("ACROSS"))
+        assertEquals("", hits())
+    }
+
     @Test fun stoppingDuringAScrollLiftsTheOriginalContact() {
         val view = looked("rows", "Row 1")
         val worker = java.util.concurrent.FutureTask {
@@ -475,6 +491,18 @@ class TouchTest {
         val right = map.list("elements").filter { it.getString("head").isEmpty() }.maxBy { it.getInt("x") }
         delivered(map, "tap ${right.getInt("x")},${right.getInt("y")} \"확대\"")
         assertEquals("right=1", hits())
+    }
+
+    @Test fun aWrapperDoesNotAuthorizeAnUnreportedSubmissionPoint() {
+        var view = looked("hiddenSend", "안녕하세요")
+        for (verb in listOf("tap", "hold")) for (byName in listOf(true, false)) {
+            val row = view.list("elements").indices.single { names(view)[it].isEmpty() }
+            val y = view.list("elements")[row].getInt("y")
+            val target = if (byName) controlNames(view)[row] else "880,$y \"화살표\""
+            rejected(view, "$verb $target", "own hand")
+            assertEquals("", hits())
+            view = ask("look")
+        }
     }
 
     @Test fun anUnnamedSubmissionIsNotAPressEvenByPoint() {

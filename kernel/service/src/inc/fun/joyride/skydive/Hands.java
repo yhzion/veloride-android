@@ -226,11 +226,8 @@ final class Hands implements AutoCloseable {
         final Set<String> rows = new LinkedHashSet<>();
         final boolean up, down, left, right;
         private boolean vertical, horizontal;
-        private Rect firstChild;
-        private final Spot spot;
 
-        Pane(AccessibilityNodeInfo node, Pane parent, Rect bounds, Look look, Spot spot) {
-            this.spot = spot;
+        Pane(AccessibilityNodeInfo node, Pane parent, Rect bounds, Look look) {
             this.node = node;
             this.parent = parent;
             box = new Rect(bounds);
@@ -255,22 +252,14 @@ final class Hands implements AutoCloseable {
 
         long size() { return (long) box.width() * box.height(); }
 
-        /** Some collections expose only forward/back. Use sibling layout when their row and column counts are also unknown. */
-        boolean needsLayout() { return !(up || down || left || right) && (firstChild != null || !vertical && !horizontal); }
+        /** The contents of a page do not establish which way its container moves. */
+        boolean known() { return vertical || horizontal; }
+        boolean along(boolean upright) { return !known() || (upright ? vertical : horizontal); }
 
-        void child(Rect bounds) {
-            if (bounds.isEmpty() || !Rect.intersects(box, bounds)) return;
-            if (firstChild == null) {
-                firstChild = new Rect(bounds);
-                return;
-            }
-            boolean across = bounds.left >= firstChild.right || bounds.right <= firstChild.left;
-            boolean below = bounds.top >= firstChild.bottom || bounds.bottom <= firstChild.top;
-            vertical |= below;
-            horizontal |= across;
+        boolean hasAncestorAlong(boolean upright) {
+            for (Pane p = parent; p != null; p = p.parent) if (p.known() && p.along(upright)) return true;
+            return false;
         }
-
-        boolean along(boolean upright) { return upright ? vertical || !horizontal : horizontal || !vertical; }
 
         boolean can(boolean upright, boolean onward) {
             if (!node.isEnabled()) return false;
@@ -897,9 +886,8 @@ final class Hands implements AutoCloseable {
         Spot spot = new Spot(parent, parent == null ? 0 : parent.depth + 1, n.getDrawingOrder());
         Rect box = new Rect();
         n.getBoundsInScreen(box);
-        if (pane != null && pane.spot == parent && pane.needsLayout()) pane.child(box);
         if (n.isScrollable()) {
-            pane = new Pane(n, pane, box, look, spot);
+            pane = new Pane(n, pane, box, look);
             look.panes.add(pane);
         }
         Element here = owner;
@@ -1662,7 +1650,7 @@ final class Hands implements AutoCloseable {
     }
 
     /** 1:23, 1:02:03, 5초, 35%, 3분: what goes on by itself. */
-    private static final Pattern TICKS = Pattern.compile("(\\d+(?::\\d\\d)+)|(\\d+)(?=\\s?(?:초|%|s\\b|sec))|(\\d+)(?=\\s?(?:분|m\\b|min))");
+    private static final Pattern TICKS = Pattern.compile("(\\d+(?::\\d\\d)+(?:[.,]\\d+)?)|(\\d+)(?=\\s?(?:초|%|s\\b|sec))|(\\d+)(?=\\s?(?:분|m\\b|min))");
 
     static String untimed(String words) { return TICKS.matcher(words).replaceAll("0"); }
 
@@ -1682,7 +1670,7 @@ final class Hands implements AutoCloseable {
         Matcher b = TICKS.matcher(after);
         while (a.find()) {
             if (!b.find() || (a.group(1) == null) != (b.group(1) == null)
-                    || Math.abs(count(a.group()) - count(b.group())) > (a.group(3) != null ? 1 : most)) return false;
+                    || Math.abs(count(a.group()) - count(b.group())) > (a.group(3) != null ? ms / 60000 + 1 : most)) return false;
         }
         return !b.find();
     }
@@ -1707,7 +1695,7 @@ final class Hands implements AutoCloseable {
 
     private static double count(String time) {
         double all = 0;
-        for (String part : time.split(":")) all = all * 60 + Double.parseDouble(part);
+        for (String part : time.split(":")) all = all * 60 + Double.parseDouble(part.replace(',', '.'));
         return all;
     }
 
@@ -1747,16 +1735,16 @@ final class Hands implements AutoCloseable {
         if (FILTER.matcher(label).matches()) return JOY;
         // A button can expose the number and currency as separate children.
         String text = label.replace(" · ", " ");
-        String left = NO_ACT.matcher(text).replaceAll(" ");
-        if (OWN_HAND.matcher(left).find()) return OWNER;
-        // Also inspect the joined word, without losing a boundary that protected the original label.
         String joined = letters(label);
         if (!joined.equals(label)) {
-            String combined = joined.replace(" · ", " ");
-            String rest = NO_ACT.matcher(combined).replaceAll(" ");
-            if (OWN_HAND.matcher(rest).find() || !rest.equals(combined) && ACT.matcher(rest).find()) return OWNER;
-            if (left.equals(text) && !PRICE.matcher(text).find() && (!rest.equals(combined) || POSSIBLE_ACT.matcher(rest).find())) return ASK;
+            return Math.max(classify(joined.replace(" · ", " ")), classify(text));
         }
+        return classify(text);
+    }
+
+    private static int classify(String text) {
+        String left = NO_ACT.matcher(text).replaceAll(" ");
+        if (OWN_HAND.matcher(left).find()) return OWNER;
         boolean price = PRICE.matcher(left).find();
         if (!price && left.equals(text)) return POSSIBLE_ACT.matcher(text).find() || POSSIBLE_PURCHASE.matcher(text).find() ? ASK : JOY;
         if (POSSIBLE_PURCHASE.matcher(left).find()) return OWNER;
@@ -1779,8 +1767,11 @@ final class Hands implements AutoCloseable {
         Element e = at(on, x, y);
         if (e != null) {
             spare(e.label());
-            if (e.head().isEmpty() && !e.node.isEditable()) spareSubmission(on, e.box, e.layer);
-        } else spareSubmission(on, new Rect(x, y, x + 1, y + 1), on.layerAt(x, y));
+            if (e.head().isEmpty() && !e.node.isEditable()) {
+                spareSubmission(on, e.box, e.layer);
+                sparePoint(on, x, y);
+            }
+        } else sparePoint(on, x, y);
         String words = kept(on, x, y);
         if (words != null) spare(words);
     }
@@ -1795,6 +1786,8 @@ final class Hands implements AutoCloseable {
     private void checkDrag(Look on, int[] from, int[] to) throws Refused {
         Look now = current(on);
         for (Look view : List.of(on, now)) {
+            spare(view, from[0], from[1]);
+            spare(view, to[0], to[1]);
             for (Element e : view.elements) if (crosses(e.box, from, to)) {
                 spare(e.label());
                 if (e.head().isEmpty() && !e.node.isEditable()) spareSubmission(view, e.box, e.layer);
@@ -1914,6 +1907,11 @@ final class Hands implements AutoCloseable {
             }
             touch = at != null;
             if (at == null) at = new int[] {e.box.centerX(), e.box.centerY()};
+            if (e.head().isEmpty() && !e.node.isEditable()) {
+                // An anonymous row can wrap the draft and a drawn, unreported send arrow.
+                sparePoint(on, at[0], at[1]);
+                sparePoint(now, at[0], at[1]);
+            }
         } else {
             at = point(on, in, "x", "y");
             spare(on, at[0], at[1]);
@@ -1975,6 +1973,10 @@ final class Hands implements AutoCloseable {
     private boolean besideField(Rect field, Rect button) {
         return !button.contains(field) && button.top < field.bottom + dp(48) && button.bottom > field.top
                 && button.left <= field.right + dp(72) && button.right >= field.left - dp(72);
+    }
+
+    private void sparePoint(Look view, int x, int y) throws Refused {
+        spareSubmission(view, new Rect(x, y, x + 1, y + 1), view.layerAt(x, y));
     }
 
     private void spareSubmission(Look view, Rect button, int layer) throws Refused {
@@ -2042,11 +2044,14 @@ final class Hands implements AutoCloseable {
         if (!e.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, text)) throw new Refused("text not accepted");
     }
 
-    /** A point names the smallest exposed list on this axis, not the smallest one still able to move. */
+    /** Prefer a confirmed axis, then the smallest nested list. An end is never a reason to change lists. */
     private static Pane at(Look look, int[] point, boolean upright) {
         Pane best = null;
-        for (Pane p : look.panes) if (p.along(upright) && p.exposed.contains(point[0], point[1])
-                && (best == null || p.size() < best.size() || p.size() == best.size() && p.inside(best))) best = p;
+        for (Pane p : look.panes) {
+            if (!p.along(upright) || !p.exposed.contains(point[0], point[1])) continue;
+            if (best == null || p.known() && !best.known() || p.known() == best.known()
+                    && (p.size() < best.size() || p.size() == best.size() && p.inside(best))) best = p;
+        }
         return best;
     }
 
@@ -2058,7 +2063,7 @@ final class Hands implements AutoCloseable {
         else for (Layer layer : look.layers) if (layer.root.getWindowId() == window) free.set(layer.exposed);
         for (Pane other : look.panes) {
             if (other == pane || other.node.getWindowId() != window || pane != null && pane.inside(other)) continue;
-            if (pane != null && other.inside(pane) && !other.along(upright)) continue;
+            if (pane != null && other.inside(pane) && (!other.along(upright) || pane.known() && !other.known())) continue;
             free.op(other.box, Region.Op.DIFFERENCE);
         }
         Rect best = new Rect();
@@ -2096,6 +2101,7 @@ final class Hands implements AutoCloseable {
             for (Pane p : now.panes) {
                 if (target != null && p.node.getWindowId() != target.node.getWindowId()) break;
                 if (!p.along(upright) || p.size() == 0 || target != null && p.size() <= target.size()) continue;
+                if (!p.known() && p.hasAncestorAlong(upright)) continue;
                 if (!p.can(upright, onward)) { end = true; continue; }
                 Rect part = room(now, p, upright);
                 if (part.isEmpty()) { covered = true; continue; }

@@ -57,6 +57,10 @@ class HandsTest {
         assertNotEquals(Hands.JOY, Hands.whose("선물 사기"))
         for (label in listOf("결 · 제하기", "보 · 내기", "전 송하세요", "구 · 매하기", "전 · 송", "S · e · n · d"))
             assertEquals(label, Hands.OWNER, Hands.whose(label))
+        for (action in listOf("결 재", "결 · 재", "결 · 재하기", "쿠폰 · 사 · 기")) {
+            assertNotEquals(action, Hands.JOY, Hands.whose(action))
+            assertEquals(action, Hands.OWNER, Hands.whose("$action · 3,000원"))
+        }
     }
 
     @Test fun actionSyllablesCannotBridgeTheBoundaryBetweenOrdinaryWords() {

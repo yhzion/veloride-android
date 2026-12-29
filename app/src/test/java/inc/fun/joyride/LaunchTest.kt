@@ -88,6 +88,21 @@ class LaunchTest {
         }
     }
 
+    @Test fun aSwitchRequestDoesNotMakeTheDirectionPartOfTheName() {
+        catalog.put("X", "example.letter/Main")
+        for (answer in listOf("APP X", "APP X로")) {
+            opened.clear()
+            assertNull(Agent(::phone, replies(answer)).run("X로 전환해 줘"))
+            assertEquals(listOf("example.letter/Main"), opened)
+        }
+        catalog.put("솔로", "example.word/Main").put("솔", "example.short/Main")
+        for (answer in listOf("APP 솔로", "APP 솔로로")) {
+            opened.clear()
+            assertNull(Agent(::phone, replies(answer)).run("솔로로 전환해 줘"))
+            assertEquals(listOf("example.word/Main"), opened)
+        }
+    }
+
     @Test fun aSingleLetterCannotBeSubstitutedForAMixedScriptWord() {
         catalog.put("R", "example.letter/Main").put("R로", "example.word/Main")
         assertNotNull(Agent(::phone, replies("APP R")).run("R로 실행해줘."))

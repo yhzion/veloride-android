@@ -69,7 +69,7 @@ public final class Stage extends Activity {
             case "late" -> late(all);
             case "chips", "few" -> chips(all);
             case "fields" -> fields(all);
-            case "rows", "nested", "floating", "pager", "feed", "cards" -> all.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            case "rows", "nested", "floating", "pager", "feed", "cards", "pages", "banners" -> all.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
                 @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
                     if (r <= l || b <= t || (r - l > b - t) != getIntent().getBooleanExtra("side", false)) return;
                     all.removeOnLayoutChangeListener(this);
@@ -87,7 +87,7 @@ public final class Stage extends Activity {
             case "adjust" -> controls(all);
             case "waiting" -> waiting(all);
             case "unnamed" -> unnamed(all);
-            case "twins", "clock", "draft", "mapIcons" -> icons(all, getIntent().getStringExtra("scene"));
+            case "twins", "clock", "draft", "mapIcons", "hiddenSend" -> icons(all, getIntent().getStringExtra("scene"));
             case "limit" -> limit(all);
             case "toast" -> toast(all);
             default -> { }
@@ -359,7 +359,8 @@ public final class Stage extends Activity {
             all.addView(search, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 150, Gravity.BOTTOM));
         }
         column(all).addView(row);
-        if (scene.equals("draft")) {
+        if (scene.equals("draft") || scene.equals("hiddenSend")) {
+            row.setClickable(scene.equals("hiddenSend"));
             field(row, "Draft", android.view.inputmethod.EditorInfo.IME_ACTION_DONE, android.text.InputType.TYPE_CLASS_TEXT).setText("안녕하세요");
         } else if (scene.equals("clock")) {
             timer = new TextView(this);
@@ -370,6 +371,7 @@ public final class Stage extends Activity {
         }
         Button icon = button("", () -> count("right"));
         icon.setOnLongClickListener(v -> { count("held"); return true; });
+        if (scene.equals("hiddenSend")) icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         row.addView(icon, new LinearLayout.LayoutParams(220, 150));
     }
 
@@ -641,6 +643,17 @@ public final class Stage extends Activity {
         return view;
     }
 
+    private void directions(HorizontalScrollView row, boolean collection) {
+        row.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.removeAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT);
+                info.removeAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT);
+                info.setCollectionInfo(collection ? android.view.accessibility.AccessibilityNodeInfo.CollectionInfo.obtain(1, 4, false) : null);
+            }
+        });
+    }
+
     private void lists(FrameLayout all, String scene) {
         int wide = ViewGroup.LayoutParams.MATCH_PARENT;
         int height = all.getHeight() * 4 / 5;
@@ -650,30 +663,31 @@ public final class Stage extends Activity {
             pair.addView(column("Row", 200, height / 16), new LinearLayout.LayoutParams(0, height, 2));
             pair.addView(column("Other", 40, height / 10), new LinearLayout.LayoutParams(0, height, 3));
             all.addView(pair, middle);
-        } else if (scene.equals("pager")) {
+        } else if (scene.equals("pager") || scene.equals("pages")) {
             HorizontalScrollView pager = across();
             LinearLayout pages = new LinearLayout(this);
             pages.setOrientation(LinearLayout.HORIZONTAL);
-            pages.addView(column("Page", 80, height / 10), new LinearLayout.LayoutParams(all.getWidth(), height));
+            if (scene.equals("pages")) {
+                directions(pager, false);
+                LinearLayout page = new LinearLayout(this);
+                page.setOrientation(LinearLayout.VERTICAL);
+                for (String text : new String[] {"Heading", "Image", "More"})
+                    page.addView(label(text), new LinearLayout.LayoutParams(wide, height / 3));
+                pages.addView(page, new LinearLayout.LayoutParams(all.getWidth(), height));
+            } else pages.addView(column("Page", 80, height / 10), new LinearLayout.LayoutParams(all.getWidth(), height));
             pages.addView(label("Next"), new LinearLayout.LayoutParams(all.getWidth(), height));
             pager.addView(pages, new FrameLayout.LayoutParams(all.getWidth() * 2, height));
             all.addView(pager, middle);
-        } else if (scene.equals("feed") || scene.equals("cards")) {
+        } else if (scene.equals("feed") || scene.equals("cards") || scene.equals("banners")) {
             Watched outer = new Watched("Feed");
             LinearLayout content = new LinearLayout(this);
             content.setOrientation(LinearLayout.VERTICAL);
             for (int i = 0; i < 12; i++) {
                 HorizontalScrollView row = across();
-                if (scene.equals("cards")) row.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-                    @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
-                        super.onInitializeAccessibilityNodeInfo(host, info);
-                        info.removeAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT);
-                        info.removeAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT);
-                        info.setCollectionInfo(android.view.accessibility.AccessibilityNodeInfo.CollectionInfo.obtain(1, 4, false));
-                    }
-                });
+                if (!scene.equals("feed")) directions(row, scene.equals("cards"));
                 LinearLayout cards = new LinearLayout(this);
-                for (int j = 0; j < 4; j++) cards.addView(label("Card " + i + ":" + j), new LinearLayout.LayoutParams(all.getWidth() / 2, height / 4));
+                int count = scene.equals("banners") ? 2 : 4;
+                for (int j = 0; j < count; j++) cards.addView(label("Card " + i + ":" + j), new LinearLayout.LayoutParams(all.getWidth() * 2 / count, height / 4));
                 row.addView(cards, new FrameLayout.LayoutParams(all.getWidth() * 2, height / 4));
                 content.addView(row, new LinearLayout.LayoutParams(wide, height / 4));
             }

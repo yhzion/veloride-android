@@ -18,6 +18,7 @@ private val ROUTES = listOf(
     "K로 실행해줘." to "APP K로",
     "Q를 열어 줘" to "APP Q",
     "F앱 켜 줘" to "APP F",
+    "P로 전환해 줘" to "APP P",
     "금융 앱 켜 줘" to "APP 금융",
     "누리 꺼줘." to "TASK",
     "누리 여러 조" to "APP 누리",
@@ -52,15 +53,20 @@ internal sealed interface RequestRoute {
     data object Task : RequestRoute
 }
 
+private val switching = Regex("(?:으)?로(?=\\s*(?:전환|바꿔|바꾸|넘어가|돌아가|이동))")
+
 internal fun requestRoute(request: String, ask: (JSONArray) -> String): RequestRoute {
     val route = answer(ROUTE, ROUTES, request, ask)
     if (route == "TASK") return RequestRoute.Task
     if (route == "MEDIA_PANEL") return RequestRoute.MediaPanel
     if (!route.startsWith("APP ") || '\n' in route) return RequestRoute.App("")
-    val name = route.substring(4).trim()
+    val copied = route.substring(4).trim()
+    val suffix = switching.find(request)
+    val name = if (suffix != null && request.substring(0, suffix.range.last + 1).endsWith(copied, ignoreCase = true))
+        copied.removeSuffix(suffix.value) else copied
     if (name.length == 1 && name[0].isLetter()) {
         // A cropped word is not evidence for a single-letter launcher.
-        val literal = Regex("(?<![\\p{L}\\p{N}])${Regex.escape(name)}(?:앱)?(?:을|를)?(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
+        val literal = Regex("(?<![\\p{L}\\p{N}])${Regex.escape(name)}(?:앱)?(?:을|를|${switching.pattern})?(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
         if (!literal.containsMatchIn(request)) return RequestRoute.App("")
     }
     return RequestRoute.App(if (request.contains(name, ignoreCase = true)) name else "")
