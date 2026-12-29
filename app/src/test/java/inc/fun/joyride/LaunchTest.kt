@@ -79,9 +79,21 @@ class LaunchTest {
         assertEquals(listOf("example.moon/Main"), opened)
     }
 
+    @Test fun theObjectParticleAndAppNounDoNotHideASingleLetterLauncher() {
+        catalog.put("X", "example.letter/Main")
+        for (request in listOf("X를 열어 줘", "X앱 켜 줘", "X앱을 실행해 줘")) {
+            opened.clear()
+            assertNull(Agent(::phone, replies("APP X")).run(request))
+            assertEquals(listOf("example.letter/Main"), opened)
+        }
+    }
+
     @Test fun aSingleLetterCannotBeSubstitutedForAMixedScriptWord() {
         catalog.put("R", "example.letter/Main").put("R로", "example.word/Main")
         assertNotNull(Agent(::phone, replies("APP R")).run("R로 실행해줘."))
+        assertTrue(opened.isEmpty())
+        catalog.put("솔", "example.short/Main")
+        assertNotNull(Agent(::phone, replies("APP 솔")).run("솔로 실행해줘."))
         assertTrue(opened.isEmpty())
         assertNull(Agent(::phone, replies("APP R로")).run("R로 실행해줘."))
         assertEquals(listOf("example.word/Main"), opened)

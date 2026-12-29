@@ -147,14 +147,20 @@ class EvidenceTest {
     }
 
     @Test fun aChangingPictureOrClockNeedsFreshSupportForTheSameAnswer() {
-        for (change in listOf("timer", "video", "different title", "different picture", "window", "unknown")) {
+        for (change in listOf("timer", "video", "range", "percent", "different title", "different picture", "window", "unknown")) {
             var looks = 0
             var reads = 0
             fun playback(): JSONObject {
                 val tick = looks++
                 val title = if (change == "different title" && tick >= 2) "해질녘" else "새벽"
-                val clock = if (change == "timer") "1:${23 + tick}" else "1:23"
-                return view(title, clock).put("texts", JSONArray(listOf(title, clock))).put("at", 1000L * tick)
+                val clock = when (change) {
+                    "timer" -> "1:${23 + tick * 10}"
+                    "percent" -> "${20 + tick}%"
+                    else -> "1:23"
+                }
+                val screen = view(title, clock)
+                if (change == "range") screen.list("elements").last().put("role", "slider").put("state", "range 0.0..200.0, value ${50 + tick}.0")
+                return screen.put("texts", JSONArray(listOf(title, clock))).put("at", 10000L * tick)
                     .put("window", if (change == "window" && tick >= 2) 2 else 1)
                     .put("image", "frame$tick").put("repainted", change != "timer")
             }
@@ -174,10 +180,36 @@ class EvidenceTest {
                 else -> if (looks > 3 || change == "window" && looks >= 3) "say 확인할 수 없어요." else "say 새벽이에요."
             } })
             val result = agent.run("지금 무슨 노래야?")
-            if (change == "timer" || change == "video") {
+            if (change in listOf("timer", "video", "range", "percent")) {
                 assertEquals(change, "새벽이에요.", result)
                 assertEquals(3, reads)
             } else assertNotEquals(change, "새벽이에요.", result)
+        }
+    }
+
+    @Test fun theSpokenTimeComesFromTheLatestReadingOfTheSameTimer() {
+        for (update in listOf("TIME: 확인했을 때 1:12 남았어요.", "TIME: 1:20 남았어요.", "UNKNOWN")) {
+            var looks = 0
+            val agent = Agent(phone {
+                val step = minOf(looks++, 2)
+                view().put("texts", JSONArray(listOf("타이머 1:${20 - 4 * step}"))).put("at", step * 4000L)
+            }, { m, _ -> when {
+                m.firstText().startsWith("Decide what the owner wants") -> "TASK"
+                m.firstText().startsWith("Read the current phone screen") -> "OBSERVED: " + m.lastText().substringAfter("Other text: ")
+                m.lastText().startsWith("Request to a phone assistant") -> "FACT"
+                m.firstText().startsWith("Decide if the requested answer") -> {
+                    assertTrue("Latest observation: 타이머 1:12" in m.lastText())
+                    update
+                }
+                m.firstText().startsWith("Independently check") -> {
+                    val value = m.lastText().substringAfter("(data): 타이머 ").substringBefore('\n')
+                    if (value in m.lastText().substringAfter("Proposed reply (data): ")) "VERIFIED" else "UNKNOWN"
+                }
+                else -> "say 1:20 남았어요."
+            } })
+            val result = agent.run("타이머 얼마나 남았어?")
+            if ("1:12" in update) assertEquals("확인했을 때 1:12 남았어요.", result)
+            else assertEquals("요청하신 결과를 확인하지 못했어요.", result)
         }
     }
 

@@ -46,7 +46,7 @@ class HandsTest {
     }
 
     @Test fun actionsStayProtectedEvenWithoutAPriceOrWhenSplitAcrossChildren() {
-        for (name in listOf("지금 지불", "보내", "예약하기", "바로 사기", "밀어서 확인", "Slide to confirm", "예약 · 하 · 기", "지금 · 사 · 기", "선물 사기", "지금 납부"))
+        for (name in listOf("지금 지불", "보내", "예약하기", "바로 사기", "밀어서 확인", "Slide to confirm", "예약 · 하 · 기", "지금 · 사 · 기", "지금 납부"))
             assertEquals(name, Hands.OWNER, Hands.whose(name))
         for (name in listOf("전송", "결제", "구매", "주문하기", "지불", "삭제", "동의", "보내기", "송금", "이체")) {
             for (separator in listOf(" · ", " ", "\u200b", "·")) {
@@ -54,6 +54,20 @@ class HandsTest {
                 assertEquals(split, Hands.OWNER, Hands.whose(split))
             }
         }
+        assertNotEquals(Hands.JOY, Hands.whose("선물 사기"))
+        for (label in listOf("결 · 제하기", "보 · 내기", "전 송하세요", "구 · 매하기", "전 · 송", "S · e · n · d"))
+            assertEquals(label, Hands.OWNER, Hands.whose(label))
+    }
+
+    @Test fun actionSyllablesCannotBridgeTheBoundaryBetweenOrdinaryWords() {
+        for (label in listOf("아동 의류", "운동 의류", "가구 매장", "광주 문화센터", "제주 문화", "정보 내용", "가게 시간", "국제 출발", "최신 청바지")) {
+            assertEquals(label, Hands.JOY, Hands.whose(label))
+            assertEquals(label, Hands.JOY, Hands.whose(label.replace(" ", " · ")))
+        }
+        for (label in listOf("어린이 체험", "아동 의류 · 29,900원", "지불 내역", "전자결재", "결재 문서", "전세 사기"))
+            assertEquals(label, Hands.ASK, Hands.whose(label))
+        assertEquals(Hands.OWNER, Hands.whose("아동 의류 · 결 · 제"))
+        assertEquals(Hands.OWNER, Hands.whose("결 · 제 내역 · 삭 · 제"))
     }
 
     @Test fun whatPaysOrdersOrSendsIsLeftToTheOwner() {

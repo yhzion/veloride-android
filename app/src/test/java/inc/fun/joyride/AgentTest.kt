@@ -683,7 +683,7 @@ class AgentTest {
     }
 
     @Test fun aCorrectedTotalCountsEarlierPressesEvenWhenTheOriginalRequestSaidMore() {
-        for (correction in listOf("아니 세 단계", "아니 세 단계로 정정할게")) {
+        for (correction in listOf("아니 세 단계", "아니 세 단계로 정정할게", "아니 세 단계 더 크게", "두 단계 말고 세 단계 더 크게")) {
             var presses = 0
             val wish = Asked("글자 두 단계 더 크게 해 줘")
             fun screen() = view("button|크게|", "item|$presses|")
@@ -714,7 +714,10 @@ class AgentTest {
         assertNull(Agent({ order -> when (order.getString("op")) {
             "apps" -> JSONObject().put("apps", JSONArray())
             "act" -> {
-                if (++size == 2) wish.change("조금만 더", "글자 조금 더 크게 해 줘")
+                if (++size == 2) {
+                    wish.change("조금만 더", "글자 조금 더 크게 해 줘")
+                    wish.change("천천히 해", "글자 조금 더 천천히 크게 해 줘")
+                }
                 screen().put("did", 1)
             }
             else -> screen()

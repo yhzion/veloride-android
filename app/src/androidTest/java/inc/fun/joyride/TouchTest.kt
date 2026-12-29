@@ -109,9 +109,10 @@ class TouchTest {
 
     private fun stage(scene: String, side: Boolean = false) {
         command("am start -W -S -n ${driver.context.packageName}/inc.fun.joyride.touch.Stage --es scene $scene --ez side $side")
-        until("test stage did not settle in the requested orientation") {
+        val expected = if (side) android.content.res.Configuration.ORIENTATION_LANDSCAPE else android.content.res.Configuration.ORIENTATION_PORTRAIT
+        until("$scene did not settle in the requested orientation") {
             val bounds = app.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds
-            (bounds.width() > bounds.height()) == side && hits() != "?"
+            (bounds.width() > bounds.height()) == side && hits() != "?" && displayed("ORIENTATION") == expected.toString()
         }
         SystemClock.sleep(1500)
     }
@@ -307,6 +308,12 @@ class TouchTest {
         assertEquals(down.optString("refused"), 1, down.optInt("did"))
         assertTrue(stopped("Feed", 1).getJSONObject("Feed").getInt("offset") > 0)
         assertEquals("0", displayed("ACROSS"))
+        val cards = looked("cards", "Card 0:0")
+        assertEquals("true", displayed("SCROLLABLE"))
+        val targeted = scroll(cards, "down 500,500")
+        assertEquals(targeted.optString("refused"), 1, targeted.optInt("did"))
+        assertTrue(stopped("Feed", 1).getJSONObject("Feed").getInt("offset") > 0)
+        assertEquals("0", displayed("ACROSS"))
         assertEquals("", hits())
     }
 
@@ -460,6 +467,14 @@ class TouchTest {
         val grid = looked("grid", "더하기").list("elements").groupBy({ it.getString("head") }, { it.getString("beside") })
         assertEquals(listOf("", "", "", ""), grid["찜"])
         assertEquals(listOf("성인, 1", "어린이, 0"), grid["더하기"])
+    }
+
+    @Test fun anUnnamedBackgroundDoesNotObscureTheButtonDrawnOverIt() {
+        val map = looked("mapIcons", "Search")
+        assertEquals(3, map.list("elements").count { it.getString("head").isEmpty() })
+        val right = map.list("elements").filter { it.getString("head").isEmpty() }.maxBy { it.getInt("x") }
+        delivered(map, "tap ${right.getInt("x")},${right.getInt("y")} \"확대\"")
+        assertEquals("right=1", hits())
     }
 
     @Test fun anUnnamedSubmissionIsNotAPressEvenByPoint() {
@@ -710,6 +725,14 @@ class TouchTest {
         assertEquals("edit at 6 remove 2 add 0=1", hits())
     }
 
+    @Test fun aClickableWrapperDoesNotTurnAnEditIntoASubmission() {
+        val wrapped = looked("wrapped", "첫 줄 두 번째")
+        assertTrue(wrapped.list("elements").any { it.getString("head").isEmpty() })
+        val edited = delivered(wrapped, "append \"첫 줄 두 번째\" \" 끝\"")
+        assertTrue(edited.has("checked"))
+        assertEquals(JSONObject.quote("첫 줄  \n  두 번째   끝"), displayed("NOTE"))
+    }
+
     @Test fun theFocusedFieldMayMoveButItsContentsMustNotChange() {
         for ((scene, action, expected) in listOf(
             Triple("movingEdit", "append \"첫 줄 두 번째\" \" 끝\"", "첫 줄  \n  두 번째   끝"),
@@ -759,6 +782,27 @@ class TouchTest {
         assertEquals("down=1, drop=1, hold=1, move after hold=1, up=1", hits())
         assertEquals("C,A,B", displayed("ITEMS"))
         assertEquals(listOf("C", "A", "B"), names(moved).filter { it in listOf("A", "B", "C") })
+    }
+
+    @Test fun stoppingDuringAHoldEndsTheContactWithoutDragging() {
+        val view = looked("contacts", "C")
+        val stop = java.util.concurrent.FutureTask {
+            val until = SystemClock.elapsedRealtime() + 2500
+            while (SystemClock.elapsedRealtime() < until) {
+                val events = hits()
+                if (events == "down=1" || events == "down=1, hold=1") {
+                    SkydiveWindows.instance!!.hands.halt()
+                    return@FutureTask true
+                }
+            }
+            false
+        }
+        Thread(stop).start()
+        val result = perform(view, "hold-drag \"C\" \"A\"")
+        assertTrue("${result.optString("error")} ${result.optString("refused")} ${hits()}", stop.get())
+        assertTrue("stopped" in result.optString("error") || "stopped" in result.optString("refused"))
+        assertEquals("down=1, hold=1, up=1", hits())
+        assertEquals("A,B,C", displayed("ITEMS"))
     }
 
     @Test fun noSecondContactOrMotionAfterAProtectedChange() {

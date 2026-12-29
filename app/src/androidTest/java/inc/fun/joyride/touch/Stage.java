@@ -69,19 +69,25 @@ public final class Stage extends Activity {
             case "late" -> late(all);
             case "chips", "few" -> chips(all);
             case "fields" -> fields(all);
-            case "rows", "nested", "floating", "pager", "feed" -> all.post(() -> lists(all, getIntent().getStringExtra("scene")));
+            case "rows", "nested", "floating", "pager", "feed", "cards" -> all.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                    if (r <= l || b <= t || (r - l > b - t) != getIntent().getBooleanExtra("side", false)) return;
+                    all.removeOnLayoutChangeListener(this);
+                    all.post(() -> lists(all, getIntent().getStringExtra("scene")));
+                }
+            });
             case "posts" -> posts(all);
             case "grid" -> grid(all);
             case "corners" -> corners(all);
             case "cart" -> cart(all);
             case "shop" -> shop(all);
             case "submit" -> submit(all);
-            case "append", "suffix", "movingEdit", "movingSuffix", "changedOnFocus", "privateEdit", "disabledEdit", "protectedEdit" -> note(all, getIntent().getStringExtra("scene"));
+            case "append", "suffix", "movingEdit", "movingSuffix", "changedOnFocus", "wrapped", "privateEdit", "disabledEdit", "protectedEdit" -> note(all, getIntent().getStringExtra("scene"));
             case "contacts", "afterTap", "afterHold", "acrossPrice" -> contacts(all, getIntent().getStringExtra("scene"));
             case "adjust" -> controls(all);
             case "waiting" -> waiting(all);
             case "unnamed" -> unnamed(all);
-            case "twins", "clock", "draft" -> icons(all, getIntent().getStringExtra("scene"));
+            case "twins", "clock", "draft", "mapIcons" -> icons(all, getIntent().getStringExtra("scene"));
             case "limit" -> limit(all);
             case "toast" -> toast(all);
             default -> { }
@@ -343,6 +349,15 @@ public final class Stage extends Activity {
 
     private void icons(FrameLayout all, String scene) {
         LinearLayout row = new LinearLayout(this);
+        if (scene.equals("mapIcons")) {
+            // A themed Button would be elevated above the entire row, unlike the map surface.
+            View map = new View(this);
+            map.setOnClickListener(v -> count("map"));
+            all.addView(map);
+            LinearLayout search = new LinearLayout(this);
+            field(search, "Search", android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH, android.text.InputType.TYPE_CLASS_TEXT);
+            all.addView(search, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 150, Gravity.BOTTOM));
+        }
         column(all).addView(row);
         if (scene.equals("draft")) {
             field(row, "Draft", android.view.inputmethod.EditorInfo.IME_ACTION_DONE, android.text.InputType.TYPE_CLASS_TEXT).setText("안녕하세요");
@@ -643,12 +658,20 @@ public final class Stage extends Activity {
             pages.addView(label("Next"), new LinearLayout.LayoutParams(all.getWidth(), height));
             pager.addView(pages, new FrameLayout.LayoutParams(all.getWidth() * 2, height));
             all.addView(pager, middle);
-        } else if (scene.equals("feed")) {
+        } else if (scene.equals("feed") || scene.equals("cards")) {
             Watched outer = new Watched("Feed");
             LinearLayout content = new LinearLayout(this);
             content.setOrientation(LinearLayout.VERTICAL);
             for (int i = 0; i < 12; i++) {
                 HorizontalScrollView row = across();
+                if (scene.equals("cards")) row.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                    @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                        super.onInitializeAccessibilityNodeInfo(host, info);
+                        info.removeAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT);
+                        info.removeAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT);
+                        info.setCollectionInfo(android.view.accessibility.AccessibilityNodeInfo.CollectionInfo.obtain(1, 4, false));
+                    }
+                });
                 LinearLayout cards = new LinearLayout(this);
                 for (int j = 0; j < 4; j++) cards.addView(label("Card " + i + ":" + j), new LinearLayout.LayoutParams(all.getWidth() / 2, height / 4));
                 row.addView(cards, new FrameLayout.LayoutParams(all.getWidth() * 2, height / 4));
@@ -774,6 +797,7 @@ public final class Stage extends Activity {
             @Override public void afterTextChanged(android.text.Editable text) { }
         });
         LinearLayout column = column(all);
+        if (scene.equals("wrapped")) column.setClickable(true);
         if (scene.startsWith("moving") || scene.equals("changedOnFocus")) {
             column.setFocusableInTouchMode(true);
             column.requestFocus();
@@ -989,6 +1013,7 @@ public final class Stage extends Activity {
 
     @Override public synchronized void dump(String prefix, FileDescriptor fd, PrintWriter out, String[] args) {
         out.println("STAGE " + counts);
+        out.println("ORIENTATION " + getResources().getConfiguration().orientation);
         if (!horizontal.isEmpty()) out.println("ACROSS " + horizontal.stream().mapToInt(View::getScrollX).sum());
         if (!horizontal.isEmpty()) out.println("SCROLLABLE " + horizontal.stream().allMatch(v -> v.canScrollHorizontally(1) || v.canScrollHorizontally(-1)));
         if (!lists.isEmpty()) {
