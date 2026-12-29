@@ -683,7 +683,14 @@ class AgentTest {
     }
 
     @Test fun aCorrectedTotalCountsEarlierPressesEvenWhenTheOriginalRequestSaidMore() {
-        for (correction in listOf("아니 세 단계", "아니 세 단계로 정정할게", "아니 세 단계 더 크게", "두 단계 말고 세 단계 더 크게", "아니 총 세 단계로 해 줘")) {
+        for (correction in listOf("아니 세 단계", "아니 세 단계로 정정할게", "아니 세 단계 더 크게", "두 단계 말고 세 단계 더 크게",
+            "아니 총 세 단계로 해 줘", "한 단계 더 말고 세 단계 더 크게", "아니 세 개로 해 줘", "아니 세 명", "No, make it three",
+            "두 단계 말고 한 단계만 더 크게 해 줘", "아니 11단계 더 크게", "아니 열한 단계 더 크게")) {
+            val target = when {
+                "한 단계만" in correction -> 1
+                "열한" in correction || "11" in correction -> 11
+                else -> 3
+            }
             var presses = 0
             val wish = Asked("글자 두 단계 더 크게 해 줘")
             fun screen() = view("button|크게|", "item|$presses|")
@@ -691,8 +698,9 @@ class AgentTest {
                 "apps" -> JSONObject().put("apps", JSONArray())
                 "act" -> {
                     if (++presses == 1) {
-                        if ("총" in correction) wish.change("한 단계 더", "글자 한 단계 더 크게 해 줘")
-                        wish.change(correction, "글자 세 단계 더 크게 해 줘")
+                        if ("총" in correction || "개" in correction || "명" in correction || correction.startsWith("No"))
+                            wish.change("하나 더", "글자 한 단계 더 크게 해 줘")
+                        wish.change(correction, "글자 $target 단계 더 크게 해 줘")
                     }
                     screen().put("did", 1)
                 }
@@ -702,11 +710,11 @@ class AgentTest {
                 m.verifying() -> "VERIFIED"
                 m.getJSONObject(m.length() - 1).optString("content").startsWith("Old request:") -> "NONE"
                 m.getJSONObject(m.length() - 1).optString("content").contains("Pressed:") ->
-                    if ("Pressed: 3 times" in m.getJSONObject(m.length() - 1).getString("content")) "ALL" else "MORE"
+                    if ("Pressed: $target time" in m.getJSONObject(m.length() - 1).getString("content")) "ALL" else "MORE"
                 else -> "tap \"크게\""
             } })
             assertNull(agent.run(wish))
-            assertEquals(3, presses)
+            assertEquals(correction, target, presses)
         }
     }
 

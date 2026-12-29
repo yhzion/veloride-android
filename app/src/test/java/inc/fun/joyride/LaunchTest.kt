@@ -88,6 +88,20 @@ class LaunchTest {
         }
     }
 
+    @Test fun switchingKeepsTheFullInstalledNameAndNeverChoosesBetweenTwoReadings() {
+        catalog.put("솔로", "example.word/Main")
+        for (answer in listOf("APP 솔로", "APP 솔")) {
+            opened.clear()
+            assertNull(Agent(::phone, replies(answer)).run("솔로 전환해 줘"))
+            assertEquals(listOf("example.word/Main"), opened)
+        }
+        catalog.put("솔", "example.short/Main")
+        opened.clear()
+        for (answer in listOf("APP 솔로", "APP 솔"))
+            assertNotNull(Agent(::phone, replies(answer)).run("솔로 전환해 줘"))
+        assertTrue(opened.isEmpty())
+    }
+
     @Test fun aSwitchRequestDoesNotMakeTheDirectionPartOfTheName() {
         catalog.put("X", "example.letter/Main")
         for (answer in listOf("APP X", "APP X로")) {

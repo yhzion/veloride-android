@@ -60,10 +60,7 @@ internal fun requestRoute(request: String, ask: (JSONArray) -> String): RequestR
     if (route == "TASK") return RequestRoute.Task
     if (route == "MEDIA_PANEL") return RequestRoute.MediaPanel
     if (!route.startsWith("APP ") || '\n' in route) return RequestRoute.App("")
-    val copied = route.substring(4).trim()
-    val suffix = switching.find(request)
-    val name = if (suffix != null && request.substring(0, suffix.range.last + 1).endsWith(copied, ignoreCase = true))
-        copied.removeSuffix(suffix.value) else copied
+    val name = route.substring(4).trim()
     if (name.length == 1 && name[0].isLetter()) {
         // A cropped word is not evidence for a single-letter launcher.
         val literal = Regex("(?<![\\p{L}\\p{N}])${Regex.escape(name)}(?:앱)?(?:을|를|${switching.pattern})?(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
@@ -81,6 +78,28 @@ private fun scriptOf(name: String) = name.firstOrNull(Char::isLetter)?.let { Uni
 
 private fun pronunciations(labels: List<String>, script: UnicodeScript, ask: (JSONArray) -> String): List<String> =
     answer(PRONOUNCE, emptyList(), "Script: ${script.name}\nLabels: ${JSONArray(labels)}", ask).lines()
+
+/** A final 로 can be in the name itself. Do not decide between the two readings before seeing the catalog. */
+internal fun requestedLabel(request: String, name: String, installed: List<String>, ask: (JSONArray) -> String): String? {
+    val suffix = switching.find(request)
+    if (suffix != null) {
+        val prefix = request.take(suffix.range.first)
+        val full = request.take(suffix.range.last + 1)
+        val stem = when {
+            prefix.endsWith(name, ignoreCase = true) -> name
+            full.endsWith(name, ignoreCase = true) && name.endsWith(suffix.value) -> name.removeSuffix(suffix.value)
+            else -> null
+        }
+        if (!stem.isNullOrBlank()) {
+            val short = spelling(stem)
+            val long = spelling(stem + suffix.value)
+            val exact = installed.filter { spelling(it).let { label -> label == short || label == long } }
+            if (exact.isNotEmpty()) return exact.singleOrNull()
+            return launchLabel(stem, installed, ask)
+        }
+    }
+    return launchLabel(name, installed, ask)
+}
 
 /** The model suggests candidates but cannot issue commands. Read back the labels without showing it the expected answer. */
 internal fun launchLabel(name: String, installed: List<String>, ask: (JSONArray) -> String): String? {

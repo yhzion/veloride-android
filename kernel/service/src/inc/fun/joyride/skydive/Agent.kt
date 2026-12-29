@@ -100,11 +100,11 @@ private fun exactText(value: String): String? = if (!literal.matches(value)) nul
 private val drag = Regex("drag (\\d+), ?(\\d+) (\\d+), ?(\\d+)")
 private val zoom = Regex("zoom (in|out) (\\d+), ?(\\d+)")
 private val plain = Regex("enter|back|home|wait|notifications")
-private val additional = Regex("(?:조금|[한두세네] ?(?:번|칸|단계)|\\d+ ?(?:번|칸|단계)|하나|다시)만? ?더|\\b(?:another|one more|a little more|again)\\b", RegexOption.IGNORE_CASE)
-private val total = Regex("총|합해서|모두 합쳐|in total\\b|altogether", RegexOption.IGNORE_CASE)
-private val correction = Regex("^\\s*(?:아니|아냐|정정|no\\b|actually\\b|instead\\b)|말고|정정", RegexOption.IGNORE_CASE)
-private val oneMore = Regex("(?:조금|한 ?(?:번|칸|단계)|1 ?(?:번|칸|단계)|하나|다시)만? ?더|\\b(?:another|one more|a little more|again)\\b", RegexOption.IGNORE_CASE)
-private val quantity = Regex("(?:[한두세네]|다섯|여섯|일곱|여덟|아홉|열|\\d+) ?(?:번|칸|단계)|\\b(?:one|two|three|four|five|\\d+) (?:steps?|times?)\\b", RegexOption.IGNORE_CASE)
+private val more = Regex("(?<![\\p{L}\\d])(?:조금|한 ?(?:번|칸|단계|개|명)|1 ?(?:번|칸|단계|개|명)|하나|다시)만? ?더|\\b(?:another|one more|a little more|again)\\b", RegexOption.IGNORE_CASE)
+private val increment = Regex("(?:[한두세네]|다섯|여섯|일곱|여덟|아홉|열|\\d+) ?(?:번|칸|단계|개|명)만? ?더|\\b(?:two|three|four|five|\\d+) more\\b", RegexOption.IGNORE_CASE)
+private val replacement = Regex("말고|정정|합해서|모두 합쳐|총(?=\\s*[한두세네다여일아열백천만\\d])|\\b(?:instead of|rather than|in total|altogether)\\b", RegexOption.IGNORE_CASE)
+private val correction = Regex("^\\s*(?:아니|아냐|no\\b|actually\\b|instead\\b)", RegexOption.IGNORE_CASE)
+private val quantity = Regex("\\d|(?<![가-힣])(?:하나|둘|셋|넷|[한두세네]|다섯|여섯|일곱|여덟|아홉|열|스무|서른)|\\b(?:one|two|three|four|five|six|seven|eight|nine|ten|make it)\\b", RegexOption.IGNORE_CASE)
 private val clock = Regex("\\d+(?::\\d{2})+")
 private val fraction = Regex("[.,]?\\d{1,3}")
 private val rangeValue = Regex("(range [-+0-9.E]+\\.\\.[-+0-9.E]+, value )[-+0-9.E]+")
@@ -544,7 +544,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         val catalog = hands(op("launchers")).optJSONObject("launchers")
             ?: return "설치된 앱 목록을 읽지 못했어요."
         val began = System.nanoTime()
-        val label = launchLabel(name, catalog.keys().asSequence().toList()) { ask(it, false) }
+        val label = requestedLabel(heard, name, catalog.keys().asSequence().toList()) { ask(it, false) }
         val component = label?.let { catalog.optString(it) }.orEmpty()
         record?.add("selection", "name" to name, "label" to label, "component" to component, "ms" to ms(began))
         if (component.isEmpty()) return "‘$name’에 맞는 앱을 하나로 정하지 못했어요. 앱 이름을 정확히 알려 주세요."
@@ -660,10 +660,10 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 for (i in revision.said.size until turn.said.size) {
                     val update = turn.said[i]
                     when {
-                        total.containsMatchIn(update) -> beforeExtra = 0
-                        oneMore.containsMatchIn(update) -> beforeExtra = successful
+                        replacement.containsMatchIn(update) -> beforeExtra = 0
+                        more.containsMatchIn(update) -> beforeExtra = successful
                         correction.containsMatchIn(update) && quantity.containsMatchIn(update) -> beforeExtra = 0
-                        additional.containsMatchIn(update) -> beforeExtra = successful
+                        increment.containsMatchIn(update) -> beforeExtra = successful
                     }
                 }
                 revision = turn

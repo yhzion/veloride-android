@@ -84,7 +84,7 @@ final class Hands implements AutoCloseable {
     /** Rejoin separately drawn letters, not the last syllable of one word with the first of the next. */
     private static final Pattern SPLIT_WORD = Pattern.compile("(?<![가-힣A-Za-z])(?:[가-힣A-Za-z][\\s\\p{Z}·•\\p{Cf}]+)+[가-힣A-Za-z](?=(?:하기|하기로|하세요|하고|해|완료|확인|기|세요)?(?![가-힣A-Za-z]))");
     private static final Pattern SEPARATOR = Pattern.compile("[\\s\\p{Z}·•\\p{Cf}]+");
-    private static final Pattern POSSIBLE_PURCHASE = Pattern.compile("(?:^|\\s)사기(?:$|\\s)|결재");
+    private static final Pattern POSSIBLE_PURCHASE = Pattern.compile("(?<![가-힣A-Za-z0-9])사[\\s\\p{Z}·•\\p{Cf}]*기(?![가-힣A-Za-z0-9])|결재");
     private static final Pattern PRICE = Pattern.compile("(?:\\b[A-Z]{1,3})?[₩￦$€¥]\\s?\\d[\\d.,]*(?:\\s?(?:USD|KRW)\\b)?|\\d[\\d.,]*\\s?(?:[십백천만억]*\\s?원|(?:USD|KRW)\\b)", Pattern.CASE_INSENSITIVE);
     /** What stands beside a price without giving a name to anything. */
     private static final Pattern PRICED = Pattern.compile("(?<![가-힣])(?:총액?|합계|금액|가격|할인가|정가|최저가|특가|최대|최소|[월년연주일]|부터|까지|버튼|포함|별도|부가세|배송비)(?![가-힣])"
@@ -221,13 +221,15 @@ final class Hands implements AutoCloseable {
     private static final class Pane {
         final AccessibilityNodeInfo node;
         final Pane parent;
+        final Spot spot;
         final Rect box;
         final Region exposed;
         final Set<String> rows = new LinkedHashSet<>();
         final boolean up, down, left, right;
         private boolean vertical, horizontal;
 
-        Pane(AccessibilityNodeInfo node, Pane parent, Rect bounds, Look look) {
+        Pane(AccessibilityNodeInfo node, Pane parent, Rect bounds, Look look, Spot spot) {
+            this.spot = spot;
             this.node = node;
             this.parent = parent;
             box = new Rect(bounds);
@@ -256,9 +258,8 @@ final class Hands implements AutoCloseable {
         boolean known() { return vertical || horizontal; }
         boolean along(boolean upright) { return !known() || (upright ? vertical : horizontal); }
 
-        boolean hasAncestorAlong(boolean upright) {
-            for (Pane p = parent; p != null; p = p.parent) if (p.known() && p.along(upright)) return true;
-            return false;
+        boolean behind(Pane other) {
+            return !inside(other) && !other.inside(this) && over(spot, other.spot) < 0;
         }
 
         boolean can(boolean upright, boolean onward) {
@@ -887,7 +888,7 @@ final class Hands implements AutoCloseable {
         Rect box = new Rect();
         n.getBoundsInScreen(box);
         if (n.isScrollable()) {
-            pane = new Pane(n, pane, box, look);
+            pane = new Pane(n, pane, box, look, spot);
             look.panes.add(pane);
         }
         Element here = owner;
@@ -1842,8 +1843,10 @@ final class Hands implements AutoCloseable {
 
     /** More than 0 if {@code a} is drawn over {@code b}, less if under it, 0 if Android does not tell, as for a web page. */
     private static int over(Element a, Element b) {
-        Spot p = a.spot;
-        Spot q = b.spot;
+        return over(a.spot, b.spot);
+    }
+
+    private static int over(Spot p, Spot q) {
         while (p.depth > q.depth) p = p.parent;
         while (q.depth > p.depth) q = q.parent;
         while (p.parent != q.parent) {
@@ -2044,15 +2047,22 @@ final class Hands implements AutoCloseable {
         if (!e.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, text)) throw new Refused("text not accepted");
     }
 
-    /** Prefer a confirmed axis, then the smallest nested list. An end is never a reason to change lists. */
-    private static Pane at(Look look, int[] point, boolean upright) {
-        Pane best = null;
+    /** Resolve the surface at the point before considering direction. Never choose a sibling by its scroll actions. */
+    private static Pane at(Look look, int[] point, boolean upright, boolean onward) throws Refused {
+        Pane inner = null;
         for (Pane p : look.panes) {
-            if (!p.along(upright) || !p.exposed.contains(point[0], point[1])) continue;
-            if (best == null || p.known() && !best.known() || p.known() == best.known()
-                    && (p.size() < best.size() || p.size() == best.size() && p.inside(best))) best = p;
+            if (!p.exposed.contains(point[0], point[1])) continue;
+            if (inner == null || p.inside(inner) || inner.behind(p)) inner = p;
+            else if (!inner.inside(p) && !p.behind(inner)) throw new Refused("cannot tell which list is on top here");
         }
-        return best;
+        // Directionless pages can report BACKWARD only while their parent still moves forward on the other axis.
+        // A known inner list at its end must never hand the request to its parent.
+        for (Pane p = inner; p != null; p = p.parent) {
+            if (!p.along(upright)) continue;
+            if (p.known() || p.can(upright, onward)) return p;
+        }
+        if (inner != null && !inner.known()) throw new Refused("cannot confirm the list direction at this point");
+        return null;
     }
 
     /** A child scrolling across our axis can pass the drag to its parent. Never assume that of a sibling. */
@@ -2063,7 +2073,7 @@ final class Hands implements AutoCloseable {
         else for (Layer layer : look.layers) if (layer.root.getWindowId() == window) free.set(layer.exposed);
         for (Pane other : look.panes) {
             if (other == pane || other.node.getWindowId() != window || pane != null && pane.inside(other)) continue;
-            if (pane != null && other.inside(pane) && (!other.along(upright) || pane.known() && !other.known())) continue;
+            if (pane != null && (other.behind(pane) || other.inside(pane) && (!other.along(upright) || !other.known()))) continue;
             free.op(other.box, Region.Op.DIFFERENCE);
         }
         Rect best = new Rect();
@@ -2089,26 +2099,36 @@ final class Hands implements AutoCloseable {
         Rect list = null;
         boolean end = false;
         if (point != null) {
-            Pane meant = at(on, point, upright);
-            target = at(now, point, upright);
+            Pane meant = at(on, point, upright, onward);
+            target = at(now, point, upright, onward);
             if (meant == null || target == null) throw new Refused("no exposed list in that direction at this point");
             if (!target.node.equals(meant.node)) throw new Moved();
             end = !target.can(upright, onward);
             if (!end) list = room(now, target, upright);
         } else {
-            // With no point, prefer the largest movable list in the first window with one, as before.
+            // In the first eligible window, prefer a known axis. A pager's header is not a vertical list.
             boolean covered = false;
+            boolean uncertain = false;
             for (Pane p : now.panes) {
                 if (target != null && p.node.getWindowId() != target.node.getWindowId()) break;
-                if (!p.along(upright) || p.size() == 0 || target != null && p.size() <= target.size()) continue;
-                if (!p.known() && p.hasAncestorAlong(upright)) continue;
-                if (!p.can(upright, onward)) { end = true; continue; }
+                if (!p.along(upright) || p.size() == 0 || p.exposed.isEmpty()) continue;
+                if (target != null && (target.known() && !p.known() || target.known() == p.known() && p.size() <= target.size())) continue;
+                if (!p.can(upright, onward)) {
+                    if (p.known()) end = true; else uncertain = true;
+                    continue;
+                }
+                if (!p.known() && now.panes.stream().anyMatch(child -> child.inside(p) && child.known()
+                        && child.along(upright) && !child.exposed.isEmpty())) {
+                    uncertain = true;
+                    continue;
+                }
                 Rect part = room(now, p, upright);
                 if (part.isEmpty()) { covered = true; continue; }
                 target = p;
                 list = part;
             }
             // A map or game may take only a finger. Never fall back to that for a named, covered or exhausted list.
+            if (target == null && uncertain) throw new Refused("cannot confirm which list can scroll in this direction");
             if (target == null && !end && !covered && !now.systemPanel) list = room(now, null, upright);
         }
         if (now.systemPanel) {

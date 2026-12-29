@@ -325,11 +325,40 @@ class TouchTest {
         val across = scroll(pager, "right 500,500")
         assertEquals(across.optString("refused"), 1, across.optInt("did"))
         assertTrue(displayed("ACROSS").toInt() > 0)
-        val banners = looked("banners", "Card 0:0")
-        val result = scroll(banners, "down 500,500")
-        assertEquals(result.optString("refused"), 1, result.optInt("did"))
-        assertTrue(stopped("Feed", 1).getJSONObject("Feed").getInt("offset") > 0)
+        for (scene in listOf("banners", "gridFeed")) {
+            val banners = looked(scene, "Card 0:1")
+            assertEquals("true", displayed("LAST"))
+            val position = displayed("ACROSS")
+            val result = scroll(banners, "down 500,500")
+            assertEquals(result.optString("refused"), 1, result.optInt("did"))
+            assertTrue(stopped("Feed", 1).getJSONObject("Feed").getInt("offset") > 0)
+            assertEquals(position, displayed("ACROSS"))
+        }
+        assertEquals("", hits())
+    }
+
+    @Test fun anUncertainAxisDoesNotRedirectAScrollToTheBackgroundOrHeader() {
+        val sheet = looked("gridSheet", "Grid 1")
+        val moved = scroll(sheet, "down 500,500")
+        assertEquals(moved.optString("refused"), 1, moved.optInt("did"))
+        val both = stopped("Grid", 1)
+        assertTrue(both.getJSONObject("Grid").getInt("offset") > 0)
+        assertEquals(0, both.getJSONObject("Back").getInt("downs"))
+        val page = looked("pageList", "Inside 1")
+        val inside = scroll(page, "down")
+        assertEquals(inside.optString("refused"), 1, inside.optInt("did"))
+        assertTrue(stopped("Inside", 1).getJSONObject("Inside").getInt("offset") > 0)
         assertEquals("0", displayed("ACROSS"))
+        for (way in listOf("down", "down 500,500")) {
+            val nested = looked("nestedGrid", "Inner 1")
+            val outer = positions().getJSONObject("Outer")
+            assertEquals(outer.getInt("end"), outer.getInt("offset"))
+            val down = scroll(nested, way)
+            assertEquals(down.optString("refused"), 1, down.optInt("did"))
+            val after = stopped("Inner", 1)
+            assertTrue(after.getJSONObject("Inner").getInt("offset") > 0)
+            assertEquals(outer.getInt("offset"), after.getJSONObject("Outer").getInt("offset"))
+        }
         assertEquals("", hits())
     }
 
