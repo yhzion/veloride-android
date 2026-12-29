@@ -119,6 +119,8 @@ final class Hands implements AutoCloseable {
     private static final long ASIDE_MS = 30_000;
 
     private final SkydiveWindows ax;
+    /** Told when the screen is read and when a password field is met there; never waited for. */
+    private final CleanCheck clean;
     private final Object changed = new Object();
     private final Handler main = new Handler(Looper.getMainLooper());
     private SkydiveOverlays overlays; // main thread only
@@ -371,7 +373,10 @@ final class Hands implements AutoCloseable {
         }
     }
 
-    Hands(SkydiveWindows ax) { this.ax = ax; }
+    Hands(SkydiveWindows ax, CleanCheck clean) {
+        this.ax = ax;
+        this.clean = clean;
+    }
 
     /** The first toast following this particular input. Accessibility events use uptime, not elapsed real time. */
     static final class StepToast {
@@ -999,12 +1004,17 @@ final class Hands implements AutoCloseable {
         now.notificationPanel = now.systemPanel && SkydiveWindowsKt.notificationPanel(root);
         now.area = area();
         Region above = new Region();
-        for (Layer layer : layers(root, now, version)) {
-            now.windows.add(layer.root.getWindowId());
-            if (layer.root.getWindow() == null || !layer.root.isVisibleToUser()) now.incomplete = true;
-            now.layers.add(layer);
-            walk(layer.root, null, null, null, null, now, above, (int) Math.min(Integer.MAX_VALUE, (long) now.elements.size() + most));
-            above.op(layer.covers, Region.Op.UNION);
+        clean.reading(true);
+        try {
+            for (Layer layer : layers(root, now, version)) {
+                now.windows.add(layer.root.getWindowId());
+                if (layer.root.getWindow() == null || !layer.root.isVisibleToUser()) now.incomplete = true;
+                now.layers.add(layer);
+                walk(layer.root, null, null, null, null, now, above, (int) Math.min(Integer.MAX_VALUE, (long) now.elements.size() + most));
+                above.op(layer.covers, Region.Op.UNION);
+            }
+        } finally {
+            clean.reading(false);
         }
         now.keyboard = now.snapshot.keyboard(now.incomplete || now.partialWindows, now.snapshot, windowListChanges);
         return now;
@@ -1038,6 +1048,7 @@ final class Hands implements AutoCloseable {
             if (SystemClock.elapsedRealtime() >= look.deadline) throw new Refused("condition timed out");
         }
         if (!n.isVisibleToUser()) return;
+        if (password(n)) clean.password();
         Spot spot = new Spot(parent, parent == null ? 0 : parent.depth + 1, n.getDrawingOrder());
         Rect box = new Rect();
         n.getBoundsInScreen(box);
@@ -1103,8 +1114,12 @@ final class Hands implements AutoCloseable {
         }
     }
 
+    static boolean password(AccessibilityNodeInfo n) {
+        return n.isPassword() || sensitive(n.getInputType());
+    }
+
     private static String words(AccessibilityNodeInfo n) {
-        if (n.isPassword() || sensitive(n.getInputType())) return "(password)";
+        if (password(n)) return "(password)";
         for (CharSequence s : new CharSequence[] {n.getText(), n.getContentDescription(), n.getHintText(), n.getStateDescription()}) {
             if (s != null && !s.toString().isBlank()) return s.toString().strip().replaceAll("\\s+", " ");
         }

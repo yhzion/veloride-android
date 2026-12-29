@@ -15,7 +15,8 @@ class SkydiveWindows : AccessibilityService() {
         var instance: SkydiveWindows? = null
             private set
     }
-    internal val hands = Hands(this)
+    internal val clean = CleanCheck(this)
+    internal val hands = Hands(this, clean)
 
     override fun onServiceConnected() {
         instance = this
@@ -35,7 +36,10 @@ class SkydiveWindows : AccessibilityService() {
         super.onDestroy()
     }
     override fun onInterrupt() { Ride.end() }
-    override fun onAccessibilityEvent(event: AccessibilityEvent) = hands.happened(event)
+    override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        hands.happened(event)
+        clean.happened(event)
+    }
 
     // The non-interactive pill outlives the cursor's window.
     private var endAlert: View? = null
