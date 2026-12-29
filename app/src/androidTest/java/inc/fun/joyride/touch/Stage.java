@@ -6,7 +6,9 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -18,10 +20,14 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
+import java.util.ArrayList;
 import java.util.Map;
 import java.util.TreeMap;
+import org.json.JSONObject;
 
 /**
  * Buttons that listen in the different ways apps do. What reached them is counted without changing the screen, and
@@ -58,6 +64,7 @@ public final class Stage extends Activity {
             case "late" -> late(all);
             case "chips", "few" -> chips(all);
             case "fields" -> fields(all);
+            case "rows", "nested", "floating" -> all.post(() -> lists(all, getIntent().getStringExtra("scene")));
             case "posts" -> posts(all);
             case "grid" -> grid(all);
             case "corners" -> corners(all);
@@ -404,6 +411,150 @@ public final class Stage extends Activity {
         rows.addView(down);
     }
 
+    private final Map<String, Watched> lists = new TreeMap<>();
+
+    /** A real ScrollView. Observe it without consuming a touch, changing its physics or making it redraw. */
+    private final class Watched extends ScrollView {
+        private int downs, moves, ups, cancels, flings, changes, atUp, drift, frames;
+        private int low, high, lastY;
+        private long lastMove, still, lifted, watched;
+
+        Watched(String name) {
+            super(Stage.this);
+            lists.put(name, this);
+            setVerticalScrollBarEnabled(false);
+        }
+
+        private final Runnable frame = new Runnable() {
+            @Override public void run() {
+                if (lifted == 0 || !isAttachedToWindow()) return;
+                frames++;
+                drift = Math.max(drift, Math.abs(getScrollY() - atUp));
+                watched = SystemClock.uptimeMillis() - lifted;
+                if (watched < 1500) postOnAnimation(this);
+            }
+        };
+
+        @Override public boolean dispatchTouchEvent(MotionEvent e) {
+            int y = Math.round(e.getRawY());
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                downs++;
+                removeCallbacks(frame);
+                lifted = watched = 0;
+                frames = 0;
+                low = high = lastY = y;
+                lastMove = e.getEventTime();
+            }
+            low = Math.min(low, y);
+            high = Math.max(high, y);
+            if (lastY != y) lastMove = e.getEventTime();
+            lastY = y;
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_MOVE -> moves++;
+                case MotionEvent.ACTION_CANCEL -> cancels++;
+                case MotionEvent.ACTION_UP -> {
+                    ups++;
+                    still = e.getEventTime() - lastMove;
+                    atUp = getScrollY();
+                    lifted = SystemClock.uptimeMillis();
+                    postOnAnimation(frame);
+                }
+            }
+            return super.dispatchTouchEvent(e);
+        }
+
+        @Override protected void onScrollChanged(int l, int t, int oldL, int oldT) {
+            super.onScrollChanged(l, t, oldL, oldT);
+            if (t != oldT) changes++;
+            // Also catch a move and return between two frames, including during delivery of UP.
+            if (lifted != 0) drift = Math.max(drift, Math.abs(t - atUp));
+        }
+
+        @Override public void fling(int velocity) {
+            flings++;
+            super.fling(velocity);
+        }
+
+        Map<String, Object> report() {
+            Map<String, Object> data = new TreeMap<>();
+            int[] at = new int[2];
+            getLocationOnScreen(at);
+            data.put("top", at[1]);
+            data.put("height", getHeight());
+            data.put("offset", getScrollY());
+            data.put("end", getChildAt(0).getHeight() - getHeight());
+            data.put("changes", changes);
+            data.put("downs", downs);
+            data.put("moves", moves);
+            data.put("ups", ups);
+            data.put("cancels", cancels);
+            data.put("flings", flings);
+            data.put("low", low);
+            data.put("high", high);
+            data.put("still", still);
+            data.put("atUp", atUp);
+            data.put("drift", drift);
+            data.put("frames", frames);
+            data.put("watched", watched);
+            // Independent of accessibility, including partially exposed rows at either edge.
+            if (this == lists.get("Row")) {
+                ViewGroup column = (ViewGroup) getChildAt(0);
+                Rect visible = new Rect();
+                ArrayList<Integer> rows = new ArrayList<>();
+                for (int i = 0; i < column.getChildCount(); i++) if (column.getChildAt(i).getGlobalVisibleRect(visible)) rows.add(i + 1);
+                data.put("visible", rows);
+            }
+            return data;
+        }
+    }
+
+    private Watched column(String name, int count, int height) {
+        Watched view = new Watched(name);
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        for (int i = 1; i <= count; i++) {
+            TextView row = new TextView(this);
+            row.setText(name + " " + i);
+            row.setGravity(Gravity.CENTER);
+            row.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, height / 3f);
+            row.setOnClickListener(v -> count("row click"));
+            rows.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height));
+        }
+        view.addView(rows);
+        return view;
+    }
+
+    private void lists(FrameLayout all, String scene) {
+        int wide = ViewGroup.LayoutParams.MATCH_PARENT;
+        int height = all.getHeight() * 4 / 5;
+        FrameLayout.LayoutParams middle = new FrameLayout.LayoutParams(wide, height, Gravity.CENTER);
+        if (scene.equals("rows")) {
+            LinearLayout pair = new LinearLayout(this);
+            pair.addView(column("Row", 200, height / 16), new LinearLayout.LayoutParams(0, height, 2));
+            pair.addView(column("Other", 40, height / 10), new LinearLayout.LayoutParams(0, height, 3));
+            all.addView(pair, middle);
+        } else if (scene.equals("nested")) {
+            Watched outer = new Watched("Outer");
+            LinearLayout content = new LinearLayout(this);
+            content.setOrientation(LinearLayout.VERTICAL);
+            content.addView(label("Outside"), new LinearLayout.LayoutParams(wide, height * 2 / 5));
+            Watched inner = column("Inner", 40, height / 12);
+            inner.setNestedScrollingEnabled(true);
+            content.addView(inner, new LinearLayout.LayoutParams(wide, height * 3 / 5));
+            content.addView(new View(this), new LinearLayout.LayoutParams(wide, height));
+            outer.addView(content);
+            all.addView(outer, middle);
+        } else {
+            all.addView(column("Back", 60, height / 12), middle);
+            LinearLayout panel = new LinearLayout(this);
+            panel.setBackgroundColor(Color.LTGRAY);
+            panel.addView(column("Front", 40, height / 12), new LinearLayout.LayoutParams(0, wide, 1));
+            panel.addView(label("Cover"), new LinearLayout.LayoutParams(0, wide, 1));
+            sheet = new PopupWindow(panel, wide, height * 2 / 5, false);
+            sheet.showAtLocation(all, Gravity.CENTER, 0, 0);
+        }
+    }
+
     private Button bus;
     private Button compass;
     private int renamed;
@@ -506,6 +657,11 @@ public final class Stage extends Activity {
 
     @Override public synchronized void dump(String prefix, FileDescriptor fd, PrintWriter out, String[] args) {
         out.println("STAGE " + counts);
+        if (!lists.isEmpty()) {
+            Map<String, Object> readings = new TreeMap<>();
+            lists.forEach((name, list) -> readings.put(name, list.report()));
+            out.println("LISTS " + new JSONObject(readings));
+        }
     }
 
     @Override protected void onDestroy() {
