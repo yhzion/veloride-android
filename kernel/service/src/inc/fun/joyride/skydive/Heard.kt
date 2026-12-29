@@ -127,6 +127,7 @@ TOTAL: the owner sets or replaces the overall amount for the same task, or sets 
 EXTRA: the owner asks for an additional change from the state already reached. Treat a standalone 'a little more' or 'one more' as an addition even if the original request was numbered or the speaker starts with 'no'. That opening word alone does not replace an amount. If the owner instead corrects the previous quantity, use TOTAL.
 KEEP: none of the new turns changes the amount on this control. A change of pace, emphasis, location or route is not a new count. A number for something else is not a count here.
 UNCLEAR: use only when the new amount could reasonably replace the old one or be added to it, and neither reading is established. Do not use this label merely because the original request had a count.
+Separate what is rejected from what is requested. If 'not this amount, but that amount' gives two alternatives for the same change, judge the chosen amount as a replacement, even when either alternative includes 'more'. When the contrast is only about pace or method, keep any separate new amount in the turn.
 Read the turns in order. Use the last turn that changes the amount. A later remark about pace or how to proceed never cancels an earlier TOTAL or EXTRA in the same batch. Read the new words as spoken, using the revised request only as context. Reply with exactly TOTAL, EXTRA, KEEP or UNCLEAR."""
 
 private class PressChange(val prior: String, val control: String, val turns: List<String>, val revised: String, val scope: PressScope = PressScope.UNCLEAR) {
@@ -138,6 +139,7 @@ private val PRESS_CHANGES = listOf(
     PressChange("글자 두 단계 더 크게 해 줘", "크게", listOf("두 단계 말고 한 단계만 더 크게 해 줘"), "글자 한 단계만 더 크게 해 줘", PressScope.TOTAL),
     PressChange("글자 두 단계 더 크게 해 줘", "크게", listOf("아니 네 단계 더 크게"), "글자 네 단계 더 크게 해 줘", PressScope.TOTAL),
     PressChange("다섯 칸 더 옮겨 줘", "오른쪽", listOf("아니 일곱 칸"), "오른쪽으로 일곱 칸 더 옮겨 줘", PressScope.TOTAL),
+    PressChange("화면을 두 칸 더 내려 줘", "아래", listOf("두 칸 더 말고 네 칸 더 내려 줘"), "화면을 네 칸 더 내려 줘", PressScope.TOTAL),
     PressChange("글자 크게 해 줘", "크게", listOf("아니 한 번 더", "빨리 말고 천천히 해 줘"), "글자 한 단계 더 천천히 크게 해 줘", PressScope.EXTRA),
     PressChange("소리 두 단계 더 높여 줘", "크게", listOf("아니 한 번만 더"), "소리 한 단계 더 높여 줘", PressScope.EXTRA),
     PressChange("글자 세 단계 더 크게 해 줘", "크게", listOf("조금 더 크게"), "글자를 조금 더 크게 해 줘", PressScope.EXTRA),
