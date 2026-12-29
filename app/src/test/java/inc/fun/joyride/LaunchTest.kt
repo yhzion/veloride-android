@@ -49,6 +49,12 @@ class LaunchTest {
         assertEquals(listOf("example.bird/Main", "example.bird/Main"), opened)
     }
 
+    @Test fun aCorrectionToLaunchOnlyPreservesTheTaskDespiteEarlierActions() {
+        val history = listOf("알림 찾아 줘" to listOf("open 설정 -> done"))
+        assertNull(Agent(::phone, replies("APP Tori"), before = history).run("Open Tori"))
+        assertEquals(listOf("example.bird/Main"), opened)
+    }
+
     @Test fun aMissingNameNeedsNeitherTheScreenNorTheCatalog() {
         val agent = Agent({ order ->
             assertEquals("start", order.getString("op"))

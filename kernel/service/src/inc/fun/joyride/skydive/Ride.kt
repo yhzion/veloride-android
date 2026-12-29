@@ -52,7 +52,7 @@ object Ride {
     /** What is being carried out, or was last. */
     private var asked: Asked? = null
     private var doneAt = 0L
-    private val listening = Listening()
+    private var listening = Listening()
     /** When Joy last showed that a sentence was not for him. */
     private var passedAt = 0L
 
@@ -72,6 +72,8 @@ object Ride {
         val mine = ++sessions
         number = mine
         asked = null
+        listening = Listening()
+        passedAt = 0L
         voice = true
         connecting = true
         running.value = true
@@ -162,10 +164,21 @@ object Ride {
         val earlier = latest
         val ended = SystemClock.elapsedRealtime()
         // He may be correcting what is being done: nothing more is decided before that is known.
-        val held = listening.hold()
+        val pending = listening
+        pending.hold()
         latest = scope.launch {
-            try { attend(ax, sound, mine, earlier, ended) } finally { listening.release(held) }
+            try { attend(ax, sound, mine, earlier, ended) } finally { pending.release() }
         }
+    }
+
+    private fun misunderstood(ax: SkydiveWindows, message: String?) {
+        if (job?.isActive == true) {
+            ax.hands.halt()
+            job?.cancel()
+            asked = null
+            outcome = "stopped"
+        }
+        job = scope.launch { tell(ax, message ?: "말씀을 확인하지 못해 멈췄어요. 다시 말씀해 주세요.") }
     }
 
     private suspend fun attend(ax: SkydiveWindows, sound: ShortArray, mine: Int, earlier: Job?, ended: Long) {
@@ -183,7 +196,7 @@ object Ride {
         earlier?.join()
         if (mine != number) return
         if (text.isEmpty()) {
-            if (failure != null && job?.isActive != true) job = scope.launch { tell(ax, failure) }
+            if (failure != null) misunderstood(ax, failure)
             return
         }
         val working = job?.isActive == true
@@ -197,7 +210,7 @@ object Ride {
         } catch (e: ServerFailure) {
             // Nobody can tell whether it was said to Joy or only a sound: it is not carried out.
             Record(ax.noBackupFilesDir).add("heard", "words" to text, "failed" to e.message)
-            if (mine == number && !working) job = scope.launch { tell(ax, e.message) }
+            if (mine == number) misunderstood(ax, e.message)
             return
         }
         val decision = if (meaning == Heard.STOP && (job?.isActive != true || about?.ended != false || asked !== about)) Heard.NONE else meaning
@@ -217,7 +230,14 @@ object Ride {
             if (job?.isActive == true && !about.ended) {
                 val whole = try {
                     withContext(Dispatchers.IO) { ModelServer(ax).let { server -> changed(text, about) { server.ask(it, false) } } }
-                } catch (_: ServerFailure) { "" }
+                } catch (e: ServerFailure) {
+                    if (mine == number) misunderstood(ax, e.message)
+                    return
+                }
+                if (whole.isBlank()) {
+                    if (mine == number) misunderstood(ax, null)
+                    return
+                }
                 if (mine != number) return
                 // Unless it came to its end while the server took its time: then it is a request of its own.
                 if (!about.ended) {
@@ -255,6 +275,7 @@ object Ride {
 
     /** Does what was asked and says what there is to say, and once more if he added something too late to count. */
     private suspend fun carryOut(ax: SkydiveWindows, wish: Asked) {
+        val pending = listening
         // What was done for it before he said something else.
         var before = emptyList<Pair<String, List<String>>>()
         while (true) {
@@ -275,7 +296,8 @@ object Ride {
                             if (!active) ax.hands.stop()
                         }
                     }, { messages, think -> ensureActive(); server.ask(messages, think).also { ensureActive() } }, record, before) { Log.i(TAG, it) }
-                    try { agent.run { runBlocking { listening.settled() }; ensureActive(); wish.words } } finally {
+                    val work = currentCoroutineContext().job
+                    try { agent.run { runBlocking(work) { pending.settled() }; ensureActive(); wish.words } } finally {
                         known = agent.heard
                         before = agent.done()
                     }
@@ -290,7 +312,7 @@ object Ride {
                 record.add("failed", "why" to e.toString())
                 "Something went wrong, so I stopped."
             }
-            listening.settled()
+            pending.settled()
             currentCoroutineContext().ensureActive()
             if (known != wish.words) continue
             record.add("end", "said" to (message ?: ""), "ms" to SystemClock.elapsedRealtime() - began)

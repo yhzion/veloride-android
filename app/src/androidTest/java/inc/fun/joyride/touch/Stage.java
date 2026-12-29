@@ -63,6 +63,7 @@ public final class Stage extends Activity {
             case "corners" -> corners(all);
             case "cart" -> cart(all);
             case "shop" -> shop(all);
+            case "submit" -> submit(all);
             default -> { }
         }
     }
@@ -237,6 +238,23 @@ public final class Stage extends Activity {
         rows.addView(button("hello 주문 제작", () -> count("suggestion")));
     }
 
+    private void submit(FrameLayout all) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(40, 160, 40, 0);
+        all.addView(rows);
+        for (String name : new String[] {"Send link", "Same text", "Unnamed"}) {
+            LinearLayout row = new LinearLayout(this);
+            boolean link = name.equals("Send link");
+            field(row, name, link ? android.view.inputmethod.EditorInfo.IME_ACTION_SEND : android.view.inputmethod.EditorInfo.IME_ACTION_DONE,
+                    android.text.InputType.TYPE_CLASS_TEXT | (link ? android.text.InputType.TYPE_TEXT_VARIATION_URI : 0));
+            rows.addView(row);
+            if (name.equals("Same text")) rows.addView(button("등록", () -> count("posted")));
+            if (name.equals("Unnamed")) rows.addView(new android.widget.ImageButton(this), new LinearLayout.LayoutParams(140, 140));
+            rows.addView(new View(this), new LinearLayout.LayoutParams(1, 180));
+        }
+    }
+
     /** Goods in two columns with a heart on each picture and the words below it, and two steppers. */
     private void grid(FrameLayout all) {
         LinearLayout rows = new LinearLayout(this);
@@ -336,7 +354,8 @@ public final class Stage extends Activity {
         rows.setOrientation(LinearLayout.VERTICAL);
         rows.setPadding(40, 160, 40, 0);
         all.addView(rows);
-        rows.addView(button("포장주문", () -> count("filter")));
+        bus = button("포장주문", () -> count("filter"));
+        rows.addView(bus);
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setOnClickListener(v -> count("card"));
@@ -349,6 +368,8 @@ public final class Stage extends Activity {
         rows.addView(card);
         rows.addView(button("12,000원", () -> count("price")));
         rows.addView(button("포장 주문하기", () -> count("order")));
+        compass = button("상품 · 9,900원 · 5초", () -> count("clock"));
+        rows.addView(compass);
     }
 
     /** A low row that goes on to the right, above a list that goes on downwards. */
@@ -454,6 +475,10 @@ public final class Stage extends Activity {
                 compass.setText("North " + renamed * 20);
             }
             case "cover" -> cover.setVisibility(View.VISIBLE);
+            case "pay" -> {
+                bus.setText("결제하기");
+                compass.setText("상품 · 9,900원 · 4초");
+            }
             default -> { }
         }
     }

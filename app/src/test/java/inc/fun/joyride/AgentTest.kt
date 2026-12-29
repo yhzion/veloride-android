@@ -608,8 +608,19 @@ class AgentTest {
         assertEquals(listOf(2), ids("tap \"담기\"#3 (next to 우유)"))
         assertTrue("nothing called \"담기\"#2 (next to 계란)" in understand("tap \"담기\"#2 (next to 계란)", before).wrong!!)
         val priced = cart("우유식빵, 2,900원" to "담기", "우유, 2,500원" to "담기")
-        assertEquals(listOf(2), ids("tap \"담기\" (next to 우유, 2,400원)", priced))
-        assertNotNull(understand("tap \"담기\" (next to 우유)", priced).wrong)
+        assertNotNull(understand("tap \"담기\" (next to 우유, 2,400원)", priced).wrong)
+        assertEquals(listOf(2), ids("tap \"담기\" (next to 우유)", priced))
+        val other = cart("딸기우유, 2,900원" to "담기", "식빵, 2,900원" to "담기")
+        assertNotNull(understand("tap \"담기\" (next to 우유)", other).wrong)
+        val episodes = cart("1화" to "받기", "2화" to "받기", "3화" to "받기")
+        assertEquals(listOf(3), ids("tap \"받기\"#2 (next to 3화)", episodes))
+        assertNotNull(understand("tap \"받기\"#2 (next to 4화)", episodes).wrong)
+        val alarms = cart("오전 6:30" to "알림", "오전 7:30" to "알림")
+        assertEquals(listOf(2), ids("tap \"알림\" (next to 오전 7:30)", alarms))
+        val fields = cart("제목" to "입력", "내용 (선택)" to "입력")
+        val typed = understand("type \"입력\"#2 (next to 내용 (선택)) 회의 (3시) 준비", fields).steps.single()
+        assertEquals(2, typed.order.getInt("id"))
+        assertEquals("회의 (3시) 준비", typed.order.getString("text"))
         assertEquals(listOf(1), ids("tap \"담기\"#1 (next to 우유식빵)", priced))
         // Quotes beside it do not end the name, and what is typed stays as it is.
         val screens = cart("27\" 모니터" to "담기", "32\" 모니터" to "담기")
@@ -656,6 +667,53 @@ class AgentTest {
             }).run { wish.words })
             assertEquals(4, adults)
         }
+    }
+
+    @Test fun oneMoreIsNotCreditedWithThePressBeforeItWasAskedFor() {
+        var size = 1
+        val wish = Asked("글자 크게 해 줘")
+        fun screen() = view("button|크게|", "item|$size|")
+        assertNull(Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                if (++size == 2) wish.change("조금만 더", "글자 조금 더 크게 해 줘")
+                screen().put("did", 1)
+            }
+            else -> screen()
+        } }, { m, _ -> when {
+            m.routing() -> "TASK"
+            m.verifying() -> "VERIFIED"
+            m.getJSONObject(m.length() - 1).optString("content").startsWith("Old request:") -> "NONE"
+            m.getJSONObject(m.length() - 1).optString("content").contains("Pressed:") -> "ALL"
+            else -> "tap \"크게\""
+        } }).run { wish.words })
+        assertEquals(3, size)
+    }
+
+    @Test fun aCorrectionDuringAPriceCheckSupersedesThePendingPress() {
+        val wish = Asked("우유 보여 줘")
+        val shop = view("button|우유|", "button|두유|").also { it.list("elements")[0].put("doubt", "우유 2,500원") }
+        val touched = mutableListOf<Int>()
+        assertNull(Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                touched += order.list("steps").single().getInt("id")
+                view("item|두유|").put("did", 1)
+            }
+            else -> shop
+        } }, { m, _ -> when {
+            m.routing() -> "TASK"
+            m.verifying() -> "VERIFIED"
+            m.getJSONObject(0).getString("content").startsWith("A phone assistant is about to press") -> {
+                wish.change("아니 두유", "두유 보여 줘")
+                "OPENS"
+            }
+            touched.isNotEmpty() -> "done"
+            else -> if (wish.words == wish.first) "tap \"우유\"" else "tap \"두유\""
+        } }).run { wish.words })
+        assertEquals(listOf(2), touched)
+        for (reply in listOf("OPENS or DOES", "OPENS? No, DOES.", "OPENS\nDOES", "", "DOES"))
+            assertFalse(reply, harmless("우유 2,500원") { reply })
     }
 
     @Test fun whatTellsOfAPriceIsPressedOnlyWhenItIsFoundHarmless() {
@@ -729,26 +787,22 @@ class AgentTest {
         val wish = Asked("불 켜 줘")
         val listening = Listening()
         withTimeout(1_000) { listening.settled() }
-        val one = listening.hold()
-        val two = listening.hold()
+        listening.hold()
+        listening.hold()
         val waiting = async(Dispatchers.Default) { listening.settled(); wish.words }
-        listening.release(one)
+        listening.release()
         delay(100)
         assertFalse(waiting.isCompleted)
         wish.change("아니 꺼", "불 꺼 줘")
-        listening.release(two)
+        listening.release()
         assertEquals("불 꺼 줘", withTimeout(1_000) { waiting.await() })
-        // Each sentence has its own time, but one after the other does not keep him from working for ever.
-        val slow = Listening(longest = 200)
-        slow.hold()
-        delay(150)
-        slow.hold()
-        val from = System.nanoTime()
-        slow.settled()
-        assertTrue((System.nanoTime() - from) / 1_000_000 in 150..1_000)
-        val talking = async(Dispatchers.Default) { while (true) { slow.hold(); delay(20) } }
-        withTimeout(2_000) { slow.settled() }
-        talking.cancel()
+        listening.hold()
+        // A new session is independent. Cancelling a wait must not silently release an outstanding sentence.
+        withTimeout(1_000) { Listening().settled() }
+        assertNull(kotlinx.coroutines.withTimeoutOrNull(50) { listening.settled(); true })
+        assertNull(kotlinx.coroutines.withTimeoutOrNull(50) { listening.settled(); true })
+        listening.release()
+        withTimeout(1_000) { listening.settled() }
     }
 
     @Test fun anUnknownAppIsThoughtAboutOnceAndThenAskedFor() {
