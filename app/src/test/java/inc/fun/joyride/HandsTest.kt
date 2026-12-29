@@ -1,11 +1,19 @@
 package inc.`fun`.joyride.skydive
 
+import android.text.InputType
 import org.junit.Assert.*
 import org.junit.Test
 
 class HandsTest {
     private val width = 100
     private fun screen(paint: (Int, Int) -> Int) = ByteArray(width * 200) { paint(it % width, it / width).toByte() }
+
+    @Test fun onlyUriEditorsAreAddressFields() {
+        assertTrue(Hands.addressField(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS))
+        assertFalse(Hands.addressField(InputType.TYPE_CLASS_TEXT))
+        assertFalse(Hands.addressField(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS))
+        assertFalse(Hands.addressField(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT))
+    }
 
     @Test fun aPointCountsAsMovedOnlyWhenSomethingElseIsThere() {
         // Rows of a list, each of its own brightness, above a map that never stands still.

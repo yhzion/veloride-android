@@ -103,6 +103,38 @@ class AgentTest {
         assertEquals("Play 스토어", understand("open Play 스토어", keypad).steps.single().order.getString("name"))
     }
 
+    @Test fun aQuotedWebAddressReachesOnlyTheAddressFieldWithoutWrapperQuotes() {
+        val url = "https://example.org/자료?q=a%22b&n=2#part"
+        val command = "type \"주소\" \"$url\""
+        val screen = view("input|주소|", "input|메모|")
+        screen.getJSONArray("elements").getJSONObject(0).put("uri", true)
+        val sent = mutableListOf<JSONObject>()
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "start" -> screen
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                sent += order.getJSONArray("steps").getJSONObject(0)
+                view("input|$url|", look = 2).put("did", 1)
+            }
+            else -> error("unexpected action")
+        } }, model(command, "done"))
+        assertNull(agent.run("인터넷으로 사이트에 들어가 줘"))
+        assertEquals(1, sent.single().getInt("id"))
+        assertEquals(url, sent.single().getString("text"))
+        assertTrue(agent.done().single().second.single().startsWith("type \"주소\" $url ->"))
+        fun typed(value: String, name: String = "주소", request: String = "") =
+            understand("type \"$name\" $value", screen, request).steps.single().order.getString("text")
+        assertEquals(url, typed(url))
+        assertEquals("HTTP://example.org:8080", typed("\"HTTP://example.org:8080\""))
+        assertEquals("\"$url\"", typed("\"$url\"", "메모"))
+        assertEquals("\"$url\"", typed("\"$url\"", request = "\"$url\" 그대로 입력해 줘"))
+        for (value in listOf("\"검색어\"", "\"https://\"", "\"https://example.org/a b\"", "\"https://example.org/%xy\"",
+            "\"$url", "\"ftp://example.org\"", "\"$url\" 문서", "\"https://a:b@example.org\""))
+            assertEquals(value, typed(value))
+        val append = understand("append \"주소\" ${JSONObject.quote("\"$url\"")}", screen).steps.single()
+        assertEquals("\"$url\"", append.order.getString("text"))
+    }
+
     @Test fun changeOfThePictureAloneIsReported() {
         assertEquals("nothing visible changed", difference(keypad, keypad))
         val zoomed = JSONObject(keypad.toString()).put("repainted", true)

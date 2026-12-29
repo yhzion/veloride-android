@@ -735,6 +735,7 @@ final class Hands implements AutoCloseable {
         Map<Element, String> besides = besides(look);
         for (Element e : look.elements) {
             elements.put(new JSONObject().put("beside", besides.getOrDefault(e, "")).put("doubt", whose(e.label()) == ASK ? e.label() : "").put("role", e.role).put("label", cut(e.label(), 90)).put("head", e.head()).put("state", e.state)
+                    .put("uri", e.node.isEditable() && addressField(e.node.getInputType()))
                     .put("x", per(e.box.centerX(), look.area.left, look.area.width()))
                     .put("y", per(e.box.centerY(), look.area.top, look.area.height())));
         }
@@ -2063,6 +2064,10 @@ final class Hands implements AutoCloseable {
             throw new Refused(LEFT + "unnamed control beside a text field");
     }
 
+    static boolean addressField(int type) {
+        return (type & (InputType.TYPE_MASK_CLASS | InputType.TYPE_MASK_VARIATION)) == (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+    }
+
     /** Whether the enter key of this field gives what is typed to somebody, as in a chat. */
     private boolean sends(AccessibilityNodeInfo input) throws Refused {
         int type = input.getInputType();
@@ -2082,8 +2087,7 @@ final class Hands implements AutoCloseable {
         if (field == null || field.actionLabel != null && (SENDS.matcher(caption(field.actionLabel.toString())).find() || whose(field.actionLabel.toString()) != JOY)) return true;
         int key = field.imeOptions & EditorInfo.IME_MASK_ACTION;
         if (key == EditorInfo.IME_ACTION_SEND) return true;
-        boolean address = (type & (InputType.TYPE_MASK_CLASS | InputType.TYPE_MASK_VARIATION)) == (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        if (address && key == EditorInfo.IME_ACTION_GO) return false;
+        if (addressField(type) && key == EditorInfo.IME_ACTION_GO) return false;
         // In a field of several lines it is a new line or, in a chat, the message; nothing tells which.
         if (input.isMultiLine()) return true;
         // Others do not say so either, and Android itself then calls it "next" or "done". There the button that does it stands beside the field or right under it.

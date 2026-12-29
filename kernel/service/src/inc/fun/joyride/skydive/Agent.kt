@@ -3,6 +3,8 @@ package inc.`fun`.joyride.skydive
 import inc.`fun`.joyride.ServerFailure
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URI
+import java.net.URISyntaxException
 
 private const val HOW = """You operate an Android phone for its owner. Each turn you get his request (often Korean), the steps already done, and the CURRENT screen: a picture and the elements Android reports, as `role "name" (more words) [state] @x,y` (centre, 0-1000 of the picture's width and height). Where several have the same name, `(next to ...)` tells what stands beside each.
 Reply with nothing but the next step, in one of these forms:
@@ -15,7 +17,7 @@ dial 0:02:05        the same for a length of time, always as hours:minutes:secon
 dial 8:15           the same for a time of day, as hours:minutes
 tap X,Y "WHAT"      press a point of the picture, and say what is there: its words, or what it shows; only for things that are not listed
 hold "NAME" | hold X,Y "WHAT"   long press
-type "NAME" TEXT    replace the text of that input
+type "NAME" TEXT    replace that input with the literal text after the name. For web navigation type the bare URL, without quotation marks.
 append "NAME" "TEXT"   add exactly this text at the end of this input, once
 delete "NAME" "TEXT"   remove exactly this nonempty suffix of this input, once; nothing else
 double "NAME"          double tap this element
@@ -223,7 +225,20 @@ private fun keys(value: String, view: JSONObject): List<Int>? {
     return if (found.isEmpty() || -1 in found) null else found.map { it + 1 }
 }
 
-internal fun understand(reply: String, view: JSONObject): Reply {
+private fun typedValue(field: JSONObject, value: String, request: String): String {
+    if (field.getString("role") != "input" || !field.optBoolean("uri") || value.length < 3 ||
+        value.first() != '"' || value.last() != '"' || value in request) return value
+    val address = value.substring(1, value.lastIndex)
+    if (!address.startsWith("https://", true) && !address.startsWith("http://", true)) return value
+    return try {
+        val url = URI(address)
+        if (url.host != null && url.rawUserInfo == null && url.port <= 65535 && !url.rawAuthority.endsWith(':')) address else value
+    } catch (_: URISyntaxException) {
+        value
+    }
+}
+
+internal fun understand(reply: String, view: JSONObject, request: String = ""): Reply {
     val called = names(view)
     val steps = mutableListOf<Step>()
     fun order(what: String, vararg rest: Pair<String, Any>) = JSONObject().put("do", what).apply { rest.forEach { (k, v) -> put(k, v) } }
@@ -307,7 +322,11 @@ internal fun understand(reply: String, view: JSONObject): Reply {
                 val place = placement(elements[n])
                 steps += Step(order(g[1], "id" to n + 1), "${g[1]} ${called[n]}$place", place)
             }
-            type -> add(order("type", "id" to id(g[1]), "text" to g[2]))
+            type -> {
+                val target = id(g[1])
+                val value = typedValue(elements[target - 1], g[2], request)
+                steps += Step(order("type", "id" to target, "text" to value), "type ${g[1]} $value")
+            }
             scroll -> {
                 val step = order("scroll", "way" to g[1])
                 if (g[2].isNotEmpty()) {
@@ -819,7 +838,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             record?.add("step", "app" to view.getString("app"), "screen" to describe(view).take(1500), "asked" to wish, "thinking" to thinking,
                 "model" to answer, "ms" to ms(began))
             if (current() !== turn) return@repeat
-            val proposal = understand(answer, view)
+            val proposal = understand(answer, view, wish)
             // A batch must not bypass a pending count check or replay an unread press.
             val batch = proposal.steps
             val packageName = view.getString("package")
