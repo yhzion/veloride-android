@@ -790,8 +790,8 @@ class AgentTest {
         assertEquals(3, size)
     }
 
-    @Test fun ambiguousOrMalformedCountDecisionCannotAuthorizeAnotherPress() {
-        for (answer in listOf("UNCLEAR", "EXTRA or TOTAL", "")) {
+    @Test fun anUnresolvedCountRevisionCannotAuthorizeAnotherPress() {
+        for (failure in listOf("UNCLEAR", "EXTRA or TOTAL", "", "route unavailable", "scope unavailable")) {
             val wish = Asked("글자 두 단계 더 크게 해 줘")
             var presses = 0
             fun screen() = view("button|크게|", "item|$presses|")
@@ -804,13 +804,20 @@ class AgentTest {
                 }
                 else -> screen()
             } }, { m, _ -> when {
-                m.routing() -> "TASK"
-                m.counting() -> answer
+                m.routing() -> {
+                    if (presses != 0 && failure == "route unavailable") throw inc.`fun`.joyride.ServerFailure("offline")
+                    "TASK"
+                }
+                m.counting() -> {
+                    if (failure == "scope unavailable") throw inc.`fun`.joyride.ServerFailure("timeout")
+                    failure
+                }
                 else -> "tap \"크게\""
             } })
             val said = agent.run(wish)
-            assertEquals(1, presses)
+            assertEquals(failure, 1, presses)
             assertTrue(agent.needsRestatement)
+            assertTrue(agent.done().single().second.single().startsWith("tap \"크게\" -> done"))
             assertEquals("어느 횟수인지 확인하지 못해 멈췄어요. 현재 상태에서 더 할 횟수와 대상을 다시 말씀해 주세요.", said)
         }
     }

@@ -529,6 +529,11 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
     var needsRestatement = false
         private set
 
+    private fun restatePresses(): String {
+        needsRestatement = true
+        return "어느 횟수인지 확인하지 못해 멈췄어요. 현재 상태에서 더 할 횟수와 대상을 다시 말씀해 주세요."
+    }
+
     /** The same with what was done since, for whoever goes on with the request. */
     fun done() = (before + (heard to steps.filter { " -> done" in it || " -> delivered, unconfirmed" in it }))
         .filter { it.second.isNotEmpty() }.takeLast(3)
@@ -584,6 +589,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
     fun run(request: String): String? = run(Asked(request))
 
     fun run(request: Asked, settle: () -> Unit = {}): String? {
+        needsRestatement = false
         revision = request.revision
         val words = { settle(); request.revision }
         // An icon on the current screen must never decide which application a name means.
@@ -659,14 +665,22 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             lastView = view
             if (revision !== turn) {
                 until = System.nanoTime() + LIMIT_MS * 1_000_000
-                val revised = requestRoute(wish) { ask(it, false) }
-                if (current() !== turn) return@repeat
-                val scope = button?.takeIf { successful > 0 && revised !is RequestRoute.App }?.let { repeated ->
-                    val updates = turn.said.subList(revision.said.size, turn.said.size)
-                    val scope = pressScope(heard, repeated, updates, wish) { ask(it, true) }
+                val revised: RequestRoute
+                val scope: PressScope
+                try {
+                    revised = requestRoute(wish) { ask(it, false) }
                     if (current() !== turn) return@repeat
-                    scope
-                } ?: PressScope.KEEP
+                    scope = button?.takeIf { successful > 0 && revised !is RequestRoute.App }?.let { repeated ->
+                        val updates = turn.said.subList(revision.said.size, turn.said.size)
+                        pressScope(heard, repeated, updates, wish) { ask(it, true) }
+                    } ?: PressScope.KEEP
+                } catch (e: ServerFailure) {
+                    if (successful == 0) throw e
+                    // Restarting with only the revised words would forget the presses already made.
+                    record?.add("press revision failed", "status" to e.status)
+                    return restatePresses()
+                }
+                if (current() !== turn) return@repeat
                 panelPending = revised == RequestRoute.MediaPanel
                 rejectedCompletion = false
                 rejectedScreens.clear()
@@ -687,10 +701,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                     PressScope.TOTAL -> beforeExtra = 0
                     PressScope.EXTRA -> beforeExtra = successful
                     PressScope.KEEP -> Unit
-                    PressScope.UNCLEAR -> {
-                        needsRestatement = true
-                        return "어느 횟수인지 확인하지 못해 멈췄어요. 현재 상태에서 더 할 횟수와 대상을 다시 말씀해 주세요."
-                    }
+                    PressScope.UNCLEAR -> return restatePresses()
                 }
                 cleared.clear()
                 kept.clear()

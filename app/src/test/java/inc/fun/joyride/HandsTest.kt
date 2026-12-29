@@ -72,6 +72,10 @@ class HandsTest {
                 assertTrue(label, Hands.protectedAction(label))
             }
         }
+        for (label in listOf("S · end", "Ch · eckout", "Sub\u00adscribe", "Log\u2060out", "Pay\u00ad now")) {
+            assertEquals(label, Hands.OWNER, Hands.whose(label))
+            assertTrue(label, Hands.protectedAction(label))
+        }
     }
 
     @Test fun actionSyllablesCannotBridgeTheBoundaryBetweenOrdinaryWords() {

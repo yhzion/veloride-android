@@ -1779,11 +1779,13 @@ final class Hands implements AutoCloseable {
 
     /** Whose finger a press on something with these words is for. */
     static int whose(String label) {
-        if (FILTER.matcher(label).matches()) return JOY;
-        // A button can expose the number and currency as separate children.
-        String text = label.replace(" · ", " ");
-        String joined = letters(label);
-        if (!joined.equals(label)) {
+        String caption = label.replace("\u00ad", "").replace("\u2060", "");
+        if (FILTER.matcher(caption).matches()) return JOY;
+        // Try a whole split command as well, without joining parts of a longer title.
+        String text = caption.replace(" · ", " ");
+        if (!text.equals(caption) && OWN_HAND.matcher(caption.replace(" · ", "")).matches()) return OWNER;
+        String joined = letters(caption);
+        if (!joined.equals(caption)) {
             return Math.max(classify(joined.replace(" · ", " ")), classify(text));
         }
         return classify(text);
