@@ -403,6 +403,13 @@ private fun same(a: JSONObject, b: JSONObject, elapsed: Long = -1): Boolean {
         }
 }
 
+/**
+ * Which window is in front, if it reports nothing at all: nothing in it can be named or read back. Else null.
+ * Not the list of the app's windows: what else the app holds open may come and go behind the same sheet.
+ */
+private fun silent(view: JSONObject) = if (view.optBoolean("truncated") || view.getJSONArray("elements").length() > 0 || view.getJSONArray("texts").length() > 0) null
+    else "${view.getString("package")} ${view.optInt("window")}"
+
 private const val NOTHING = "nothing visible changed"
 private const val REPAINTED = "done, the picture changed"
 private const val NEARBY = "done, the picture changed a little around that place"
@@ -817,6 +824,11 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         var doubted = false
         var unnamed = false
         var ownHand = false
+        /** The window in front while it reports nothing, the presses it left unanswered, what the last was called, and whether it ever answered one. A correction keeps them. */
+        var silentWindow: String? = null
+        var unanswered = 0
+        var unansweredName = ""
+        var answered = false
         var rejectedCompletion = false
         val rejectedScreens = mutableSetOf<String>()
         val rejectedReplies = mutableSetOf<Pair<String, String>>()
@@ -837,6 +849,12 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             adjustment = null
             while (noted < steps.size) steps[noted++].let { record?.add("result", "of" to it) }
             if (view.has("error")) return blocked(view.getString("error"))
+            val here = silent(view)
+            if (here != silentWindow) {
+                silentWindow = here
+                unanswered = 0
+                answered = false
+            }
             if (System.nanoTime() > until) return if (rejectedCompletion) unconfirmed() else nowhere(places, ownHand)
             val began = System.nanoTime()
             val turn = current()
@@ -924,6 +942,13 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             // Where he has to press himself, saying so is the end.
             if (said != null) {
                 val screen = view
+                // After a press that got no answer here, a reply that leaves it to him or gives up needs no other proof: the screen has nothing to show for it.
+                val early = if (unanswered > 0) verdict(wish, said) else null
+                if (current() !== turn) return@repeat
+                if (early == "HAND" || early == "LOST") {
+                    record?.add("verdict", "is" to early)
+                    return if (early == "HAND") said else pressYourself(unansweredName)
+                }
                 val first = observe(wish, screen)
                 if (current() !== turn) return@repeat
                 val observed = first?.let { refreshed(wish, it) }
@@ -943,7 +968,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                     think = THOUGHTFUL
                     return@repeat
                 }
-                val verdict = verdict(wish, said)
+                val verdict = early ?: verdict(wish, said)
                 if (current() !== turn) return@repeat
                 record?.add("verdict", "is" to verdict)
                 if (verdict == "NAME" && !unnamed) {
@@ -1256,6 +1281,19 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                     record?.add("verification", "is" to evidence)
                     return if (evidence == "VERIFIED") null else unconfirmedButton()
                 }
+                if (silentWindow != null) {
+                    // Only a tap or a hold tries whether the window takes presses. A picture that moves by itself can hide what one did.
+                    val pressed = did.singleOrNull()?.order?.takeIf { it.getString("do") in setOf("tap", "double", "hold") }
+                    if (!dead) {
+                        // A press that did something shows that presses work here. Any other change is another page.
+                        if (pressed != null) answered = true
+                        unanswered = 0
+                    } else if (pressed != null && change == NOTHING && !answered) {
+                        unansweredName = pressed.optString("called")
+                        // Two, since one press may simply have missed.
+                        if (++unanswered >= 2 && current() === turn) return pressYourself(unansweredName)
+                    }
+                }
                 if (!dead) idle = 0 else {
                     think = 1
                     if (++idle == MOST_IDLE) return "눌러 봤지만 화면이 바뀌지 않아 멈췄어요."
@@ -1341,6 +1379,10 @@ Reply VERIFIED or UNKNOWN only."""
         places.isEmpty() -> "어떻게 해야 할지 찾지 못해 멈췄어요."
         else -> "여러 곳을 찾아봤지만 못 찾았어요. 찾아본 곳: " + places.toList().takeLast(6).joinToString(", ")
     }
+
+    /** For presses that a window reporting nothing left unanswered. [name] is what the model called the point. */
+    private fun pressYourself(name: String) = "이 화면은 제가 대신 누를 수 없어요. " +
+        (if (name.isBlank()) "원하시는 항목을" else "‘$name’ 항목을") + " 직접 눌러 주세요."
 
     private fun blocked(error: String) = when {
         "screen sharing" in error -> "전체 화면 공유가 종료되어 멈췄어요."

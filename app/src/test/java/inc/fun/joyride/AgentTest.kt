@@ -1663,4 +1663,119 @@ class AgentTest {
             assertTrue(reply, asked in 4..6)
         }
     }
+
+    private fun blank(window: Int = 0, repainted: Boolean = false) = view(app = "스토어", repainted = repainted).put("window", window)
+
+    /** A sheet that reports nothing. Each press reaches it and brings the next of [screens], then the sheet as it was. */
+    private fun sheet(presses: MutableList<String>, vararg screens: JSONObject, onPress: () -> Unit = {}): (JSONObject) -> JSONObject {
+        var current = blank()
+        return { order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "start", "look" -> current
+            else -> {
+                presses += order.list("steps").single().getString("do")
+                onPress()
+                current = screens.getOrNull(presses.size - 1) ?: blank()
+                JSONObject(current.toString()).put("did", 1)
+            }
+        } }
+    }
+
+    /** Each tap on another point under another name, so that only the count of unanswered presses can end it. */
+    private fun tapping(): (JSONArray, Boolean) -> String {
+        var point = 0
+        return { m, _ -> if (m.routing()) "TASK" else if ("button \"버튼\"" in m.screenPrompt()) "tap \"버튼\""
+            else "tap ${++point * 100},500 \"칸$point\"" }
+    }
+
+    private fun pressHimself(item: String) = "이 화면은 제가 대신 누를 수 없어요. ‘$item’ 항목을 직접 눌러 주세요."
+
+    @Test fun theSecondUnansweredPressInAWindowThatReportsNothingLeavesTheItemToHim() {
+        val presses = mutableListOf<String>()
+        val said = Agent(sheet(presses), { m, _ -> if (m.routing()) "TASK" else "tap 500,485 \"앱 및 기기 관리\"" }).run("해 줘")
+        assertEquals(pressHimself("앱 및 기기 관리"), said)
+        assertEquals(2, presses.size)
+    }
+
+    @Test fun aPointWithoutANameStillMakesASentence() {
+        val presses = mutableListOf<String>()
+        val said = Agent(sheet(presses), { m, _ -> if (m.routing()) "TASK" else "hold 500,485" }).run("해 줘")
+        assertEquals("이 화면은 제가 대신 누를 수 없어요. 원하시는 항목을 직접 눌러 주세요.", said)
+        assertEquals(2, presses.size)
+    }
+
+    @Test fun aDrawnWindowWhoseFirstPressWorksGoesOnThroughLaterMisses() {
+        val presses = mutableListOf<String>()
+        // The first press works, two miss, the fourth opens another window in which none is answered.
+        val said = Agent(sheet(presses, blank(repainted = true), blank(), blank(), blank(1, repainted = true), blank(1), blank(1)),
+            tapping()).run("해 줘")
+        assertEquals(pressHimself("칸6"), said)
+        assertEquals(6, presses.size)
+    }
+
+    @Test fun aCorrectionKeepsTheCountOfUnansweredPresses() {
+        val wish = Asked("관리 열어 줘")
+        val presses = mutableListOf<String>()
+        val said = Agent(sheet(presses) { if (wish.words == wish.first) wish.change("관리 눌러", "관리 눌러 줘") },
+            { m, _ -> when { m.routing() -> "TASK"; m.counting() -> "KEEP"; else -> "tap 500,485 \"관리\"" } }).run(wish)
+        assertEquals(pressHimself("관리"), said)
+        assertEquals(2, presses.size)
+    }
+
+    @Test fun aWindowThatBecomesReadableStartsAfresh() {
+        val presses = mutableListOf<String>()
+        // Its second press brings up words, so presses work there. Back with nothing to read, that is forgotten.
+        val said = Agent(sheet(presses, blank(), view("button|버튼|", app = "스토어").put("window", 0)), tapping()).run("해 줘")
+        assertEquals(pressHimself("칸4"), said)
+        assertEquals(5, presses.size)
+    }
+
+    @Test fun aDragBetweenThePressesIsNotCounted() {
+        val presses = mutableListOf<String>()
+        val said = Agent(sheet(presses), { m, _ -> when {
+            m.routing() -> "TASK"
+            presses.size == 1 -> "drag 500,700 500,300"
+            else -> "tap 500,485 \"관리\""
+        } }).run("해 줘")
+        assertEquals(pressHimself("관리"), said)
+        assertEquals(listOf("tap", "drag", "tap"), presses)
+    }
+
+    @Test fun whatElseTheAppHoldsOpenBehindTheSheetDoesNotStartTheCountAgain() {
+        val presses = mutableListOf<String>()
+        val said = Agent(sheet(presses, blank().put("windows", JSONArray(listOf(0, 7)))),
+            { m, _ -> if (m.routing()) "TASK" else "tap 500,485 \"관리\"" }).run("해 줘")
+        assertEquals(pressHimself("관리"), said)
+        assertEquals(2, presses.size)
+    }
+
+    /** One press that changes nothing on [screen], then [reply], which the reader of the screen does not bear out and is taken for [verdict]. */
+    private fun repliedAfterOnePress(screen: JSONObject, reply: String, verdict: String): String? {
+        var pressed = false
+        return Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> JSONObject(screen.toString()).put("did", 1).also { pressed = true }
+            else -> screen
+        } }, { m, _ -> when {
+            m.routing() -> "TASK"
+            m.judgingReply() -> verdict
+            m.reading() -> m.observed()
+            m.verifying() -> "UNKNOWN"
+            pressed -> "say $reply"
+            else -> "tap 500,485 \"관리\""
+        } }).run("관리 열어 줘")
+    }
+
+    @Test fun afterAnUnansweredPressTheModelMayAskHimToPress() {
+        val reply = "‘관리’ 항목을 직접 눌러 주세요."
+        assertEquals(reply, repliedAfterOnePress(blank(), reply, "HAND"))
+        // Where there is something to read, the reply is checked as any other.
+        assertEquals("요청하신 결과를 확인하지 못했어요.", repliedAfterOnePress(view("button|버튼|"), reply, "HAND"))
+    }
+
+    @Test fun afterAnUnansweredPressGivingUpNamesTheItem() {
+        val reply = "관리 메뉴를 열 수 없어요."
+        assertEquals(pressHimself("관리"), repliedAfterOnePress(blank(), reply, "LOST"))
+        assertEquals("요청하신 내용을 확인할 곳을 찾지 못했어요.", repliedAfterOnePress(view("button|버튼|"), reply, "LOST"))
+    }
 }

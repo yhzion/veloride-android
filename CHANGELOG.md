@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.5
+
+- When a screen Joy can't read ignores his presses, he now stops after two tries and asks you to press that item yourself, by name.
+
 ## 0.5.4
 
 - Joy now closes an open keyboard more directly.
