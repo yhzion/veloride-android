@@ -11,6 +11,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import inc.`fun`.joyride.MainActivity
 import inc.`fun`.joyride.Tailnet
 import inc.`fun`.joyride.TailnetState
+import inc.`fun`.joyride.skydive.names as controlNames
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
@@ -418,6 +419,63 @@ class TouchTest {
         val grid = looked("grid", "더하기").list("elements").groupBy({ it.getString("head") }, { it.getString("beside") })
         assertEquals(listOf("", "", "", ""), grid["찜"])
         assertEquals(listOf("성인, 1", "어린이, 0"), grid["더하기"])
+    }
+
+    @Test fun unnamedButtonsAreBoundToTheirLiveRow() {
+        val view = looked("unnamed", "")
+        val names = controlNames(view)
+        val busan = names.single { "부산" in it }
+        fun tap(view: JSONObject, name: String) = ask("act", "look" to view.getInt("look"),
+            "steps" to JSONArray().put(understand("tap $name", view).steps.single().order))
+        assertTrue(view.list("elements").all { it.getString("head").isEmpty() && it.getString("label").isEmpty() })
+        then("swap")
+        val refused = tap(view, busan)
+        assertEquals(0, refused.getInt("did"))
+        assertTrue("nothing done" in refused.getString("refused"))
+        assertEquals("", hits())
+        val after = tap(refused, busan)
+        assertEquals(1, after.getInt("did"))
+        assertEquals("부산=1", hits())
+        assertTrue("own hand" in tap(after, names.single { "삭제" in it }).getString("refused"))
+        val fresh = ask("look")
+        then("duplicate")
+        val duplicate = tap(fresh, busan)
+        assertEquals(0, duplicate.getInt("did"))
+        assertNotNull(understand("tap $busan", duplicate).wrong)
+        assertEquals("부산=1", hits())
+    }
+
+    @Test fun onlyVisibleElementsBeyondTheLimitCauseTruncation() {
+        val full = looked("limit", "1")
+        assertEquals(120, names(full).size)
+        assertFalse(full.optBoolean("truncated"))
+        then("more")
+        val cut = ask("look")
+        assertEquals(names(full), names(cut))
+        assertTrue(cut.getBoolean("truncated"))
+        then("coverRows")
+        val partial = ask("look")
+        assertFalse("1" in names(partial))
+        assertTrue("121" in names(partial))
+        assertFalse(partial.optBoolean("truncated"))
+    }
+
+    @Test fun aToastBelongsOnlyToTheLastSuccessfulStep() {
+        val view = looked("toast", "저장")
+        val saved = press(view, "저장")
+        assertEquals(1, saved.getInt("did"))
+        assertEquals(names(view), names(saved))
+        assertEquals("저장됨", saved.getString("toast"))
+        val next = ask("look")
+        assertFalse(next.has("toast"))
+        val wait = ask("act", "look" to next.getInt("look"), "steps" to JSONArray()
+            .put(understand("tap \"저장\"", next).steps.single().order).put(JSONObject().put("do", "wait")))
+        assertEquals(2, wait.getInt("did"))
+        assertFalse(wait.has("toast"))
+        val refused = press(wait, "거절", again = true)
+        assertEquals(0, refused.getInt("did"))
+        assertFalse(refused.has("toast"))
+        assertEquals("refused=1, save=2", hits())
     }
 
     @Test fun whatIsDrawnOnTopDecidesWhereAFingerGoes() {
