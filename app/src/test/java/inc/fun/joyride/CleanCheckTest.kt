@@ -257,8 +257,8 @@ class CleanCheckTest {
         assertEquals(2, phone.looks.size)
     }
 
-    @Test fun thePauseAfterALookIsAsLongAsItAndNeverShort() {
-        for ((takes, pause) in listOf(400L to 400L, 10L to 250L)) {
+    @Test fun thePauseAfterALookIsShortHoweverLongItTook() {
+        for (takes in listOf(10L, 400L)) {
             val phone = Phone()
             phone.takes = takes
             // The screen never rests.
@@ -266,9 +266,34 @@ class CleanCheckTest {
             val request = phone.open()
             phone.pass(3000)
             assertTrue(phone.looks.size > 2)
-            phone.looks.zipWithNext { one, next -> assertEquals(pause, next.first - one.last) }
+            phone.looks.zipWithNext { one, next -> assertEquals(250L, next.first - one.last) }
             assertTrue(request.told.isEmpty())
         }
+    }
+
+    /** A node gone under a walk, on a phone on which a walk takes long: a paused second look would end too late. */
+    @Test fun anotherLookFollowsAnUnreadableOneAtOnce() {
+        val phone = Phone()
+        phone.takes = 900
+        phone.first.add(Sight.UNREADABLE)
+        val request = phone.open()
+        phone.pass(3000)
+        request.end()
+        phone.pass(5000)
+        assertEquals(listOf("done"), request.told)
+    }
+
+    @Test fun onlyTheFirstOfTheUnreadableLooksIsHurried() {
+        val phone = Phone()
+        phone.first.addAll(listOf(Sight.UNREADABLE, Sight.CLEAN))
+        phone.sight = Sight.UNREADABLE
+        phone.open()
+        phone.pass(500)
+        phone.check.changed()
+        phone.pass(1000)
+        assertEquals(listOf(0L), phone.looks.take(2).zipWithNext { one, next -> next.first - one.last })
+        val pauses = phone.looks.drop(2).zipWithNext { one, next -> next.first - one.last }
+        assertEquals(listOf(0L, 250L, 250L), pauses.take(3))
     }
 
     @Test fun theEndOfOneTraceDoesNotStopTheLooksOfAnother() {

@@ -102,8 +102,10 @@ internal class CleanCheck(
     /** The oldest moment that no look has begun after, and the oldest one that the running look is for. */
     private var owed = NONE
     private var covering = NONE
-    /** No look begins before this: the pause after one is as long as it took. */
+    /** No look begins before this: a pause after each one, except after the first that could not read. */
     private var rested = 0L
+    /** The last look could not read. */
+    private var unreadable = false
 
     /** Watches from now on for one trace; what it returns ends that with a last look, and then calls `done`. */
     @Synchronized fun begin(spoil: (reason: String) -> Unit): (done: () -> Unit) -> Unit {
@@ -182,7 +184,10 @@ internal class CleanCheck(
     private fun saw(sight: Sight, closing: List<Watched>, began: Long) {
         looking = false
         val now = clock()
-        rested = now + maxOf(PAUSE_MS, now - began)
+        // A node that a moving screen takes away under a walk is most often missing from that walk only, so the
+        // first look that could not read is followed by another at once. What it was for stays owed all the same.
+        rested = if (sight == Sight.UNREADABLE && !unreadable) now else now + PAUSE_MS
+        unreadable = sight == Sight.UNREADABLE
         // NONE if all that this look was for have been spoiled meanwhile.
         val moment = covering
         covering = NONE
@@ -199,6 +204,7 @@ internal class CleanCheck(
 
     /** A spoiled trace needs no further look. */
     private fun spoil(reason: String) {
+        unreadable = false
         val fresh = traces.filter { !it.spoiled }
         for (trace in fresh) {
             trace.spoiled = true
