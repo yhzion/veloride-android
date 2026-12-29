@@ -114,11 +114,13 @@ private val preface = Regex("^.*?[.!?…:]\\s*(?=(?:tap|hold) [\"\\d]|dial \\d|t
     "(?:append|delete|double|hold-drag|slider|wheel|wait (?:appear|gone)) \"|(?:back|home|wait|enter|notifications|done)\\s*$|say \\S)", RegexOption.DOT_MATCHES_ALL)
 /**
  * The stand-ins of the list of commands above, each where its value belongs: a model may send a form back as it is.
- * Change this with the list.
+ * Change these with the list. A line may have several: the point, the names it begins with and a value.
  */
-private val standIn = Regex("^(?:tap|hold|drag(?: \\d+, ?\\d+)?|zoom \\S+|scroll \\S+) \\[?(X, ?Y)\\b|" +
-    "^(?:tap|hold|hold-drag)(?: $NAME)* \"(NAME|FROM|TO)\"|^(?:type|append|delete|double|slider|wheel) \"(NAME)\"|^tap \"(A)\" \"B\" \"C\"$|" +
-    "^(?:open (APP)|say (TEXT)|type $PLACED \"?(TEXT)\"?|(?:append|delete) $PLACED \"(TEXT)\"|wait (?:appear|gone) \"(TEXT)\"|(?:tap|hold) \\d+, ?\\d+ \"?(WHAT)\"?)$")
+private val pointStandIn = Regex("^(?:tap|hold|drag(?: \\d+, ?\\d+)?|zoom \\S+|scroll \\S+) \\[?X, ?Y\\b")
+private val leadingNames = Regex("^(?:(?:tap|hold|hold-drag)(?: $PLACED)+|(?:type|append|delete|double|slider|wheel) $NAME)")
+private val nameStandIn = Regex("\"(NAME|FROM|TO)\"")
+private val valueStandIn = Regex("^(?:tap \"(A)\" \"B\" \"C\"|open (APP)|say \"?(TEXT)\"?|type $PLACED \"?(TEXT)\"?|(?:append|delete) $PLACED \"(TEXT)\"|" +
+    "wait (?:appear|gone) \"(TEXT)\"|(?:tap|hold) \\d+, ?\\d+ \"?(WHAT)\"?)$")
 
 internal fun JSONObject.list(name: String): List<JSONObject> = getJSONArray(name).let { a -> List(a.length()) { a.getJSONObject(it) } }
 private fun JSONObject.words(name: String): List<String> = getJSONArray(name).let { a -> List(a.length()) { a.getString(it) } }
@@ -232,15 +234,18 @@ private fun keys(value: String, view: JSONObject): List<Int>? {
 }
 
 /**
- * The stand-in that [line] has for a value, if it was copied from the list of commands. A button, a text or an app may
- * really be called so: then the screen, his [request] or the list of [apps] has the word.
+ * A stand-in that [line] has for a value, if it was copied from the list of commands. A button, a text or an app may
+ * really be called so: then the screen, what he [said] or the list of [apps] has the word.
  */
-private fun copied(line: String, view: JSONObject, request: String, apps: () -> List<String>): String? {
-    val word = standIn.find(line)?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() } ?: return null
-    if (word.startsWith("X")) return word
-    val real = Regex("(?<![A-Za-z])$word(?![A-Za-z])")
-    if (real.containsMatchIn(request) || real.containsMatchIn(describe(view))) return null
-    return word.takeUnless { line.startsWith("open ") && apps().any(real::containsMatchIn) }
+private fun copied(line: String, view: JSONObject, said: List<String>, apps: () -> List<String>): String? {
+    if (pointStandIn.containsMatchIn(line)) return "X,Y"
+    val words = leadingNames.find(line)?.let { names -> nameStandIn.findAll(names.value).map { it.groupValues[1] }.toList() }.orEmpty() +
+        valueStandIn.find(line)?.groupValues?.drop(1)?.filter { it.isNotEmpty() }.orEmpty()
+    val screen by lazy(LazyThreadSafetyMode.NONE) { describe(view) }
+    return words.firstOrNull { word ->
+        val real = Regex("(?<![A-Za-z])$word(?![A-Za-z])")
+        said.none(real::containsMatchIn) && !real.containsMatchIn(screen) && !(line.startsWith("open ") && apps().any(real::containsMatchIn))
+    }
 }
 
 internal fun understand(reply: String, view: JSONObject, turn: Asked.Revision? = null, apps: () -> List<String> = { emptyList() }): Reply {
@@ -270,7 +275,7 @@ internal fun understand(reply: String, view: JSONObject, turn: Asked.Revision? =
             if (part.isBlank()) return 0
             return (alike.singleOrNull { part in beside(elements[it]).removeSurrounding(" (next to ", ")").split(", ") } ?: -1) + 1
         }
-        val standing = copied(line, view, turn?.words.orEmpty(), apps)
+        val standing = copied(line, view, turn?.let { it.originals + it.words }.orEmpty(), apps)
         if (standing != null) return if (steps.isNotEmpty()) Reply(steps)
             else Reply(wrong = "$standing in $line is a stand-in from the list of commands. Put the real value in its place")
         if (precise.containsMatchIn(line)) {

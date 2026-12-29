@@ -194,13 +194,22 @@ class ActionTest {
     }
 
     @Test fun aStandInFromTheListOfCommandsIsNeitherAStepNorAnAnswer() {
-        for (reply in listOf("tap X,Y \"WHAT\"", "hold X,Y \"WHAT\"", "tap 130,970 \"WHAT\"", "drag X,Y X,Y", "zoom in|out X,Y",
-            "scroll down|up|left|right [X,Y]", "open APP", "say TEXT", "tap \"NAME\"", "type \"NAME\" TEXT", "type \"메모\" TEXT",
-            "append \"메모\" \"TEXT\"", "wait appear \"TEXT\"", "hold-drag \"FROM\" \"TO\"")) {
-            val read = understand(reply, screen)
+        fun refused(reply: String, view: JSONObject = screen) {
+            val read = understand(reply, view)
             assertTrue(reply, read.steps.isEmpty() && !read.done && read.say == null)
             assertTrue(reply, "stand-in" in read.wrong.orEmpty())
         }
+        for (reply in listOf("tap X,Y \"WHAT\"", "hold X,Y \"WHAT\"", "tap 130,970 \"WHAT\"", "drag X,Y X,Y", "zoom in|out X,Y",
+            "scroll down|up|left|right [X,Y]", "open APP", "say TEXT", "say \"TEXT\"", "tap \"NAME\"", "type \"NAME\" TEXT", "type \"메모\" TEXT",
+            "append \"메모\" \"TEXT\"", "wait appear \"TEXT\"", "hold-drag \"FROM\" \"TO\"")) refused(reply)
+        // One word of a line that is really there does not make the others real.
+        fun renamed(from: Int, name: String) = JSONObject(screen.toString()).apply {
+            getJSONArray("elements").getJSONObject(from).put("head", name).put("label", name)
+        }
+        refused("type \"NAME\" TEXT", renamed(0, "NAME"))
+        refused("append \"NAME\" \"TEXT\"", renamed(0, "NAME"))
+        refused("hold-drag \"FROM\" \"TO\"", renamed(3, "TO"))
+        refused("hold-drag \"FROM\" \"TO\"", renamed(3, "FROM"))
         assertEquals(listOf("tap \"A\""), understand("tap \"A\"\ntype \"메모\" TEXT", screen).steps.map { it.words })
     }
 
@@ -211,6 +220,9 @@ class ActionTest {
         assertEquals("TEXT", understand("say TEXT", named).say)
         val asked = Asked("메모에 TEXT라고 써 줘").revision
         assertEquals("TEXT", understand("type \"메모\" TEXT", screen, asked).steps.single().order.getString("text"))
+        // He said the word before he changed the request: the current wording no longer has it.
+        val changed = Asked("메모에 적어 줘", originals = listOf("TEXT라고 써 줘", "아니, 메모에 적어 줘")).revision
+        assertEquals("TEXT", understand("type \"메모\" TEXT", screen, changed).steps.single().order.getString("text"))
         assertEquals("APP", understand("open APP", screen, apps = { listOf("APP") }).steps.single().order.getString("name"))
         assertEquals(3, understand("tap \"A\" \"B\" \"C\"", screen).steps.size)
     }
