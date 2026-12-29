@@ -82,6 +82,7 @@ public final class Stage extends Activity {
             case "corners" -> corners(all);
             case "cart" -> cart(all);
             case "shop" -> shop(all);
+            case "captions" -> captions(all);
             case "submit" -> submit(all);
             case "append", "suffix", "movingEdit", "movingSuffix", "changedOnFocus", "wrapped", "privateEdit", "disabledEdit", "protectedEdit" -> note(all, getIntent().getStringExtra("scene"));
             case "contacts", "afterTap", "afterHold", "acrossPrice" -> contacts(all, getIntent().getStringExtra("scene"));
@@ -488,6 +489,24 @@ public final class Stage extends Activity {
         rows.addView(button("포장 주문하기", () -> count("order")));
         compass = button("상품 · 9,900원 · 5초", () -> count("clock"));
         rows.addView(compass);
+    }
+
+    private void captions(FrameLayout all) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(40, 160, 40, 0);
+        all.addView(rows);
+        for (String caption : new String[] {"Allow", "Alloy"}) {
+            LinearLayout word = new LinearLayout(this);
+            word.setOnClickListener(v -> count(caption));
+            for (int i = 0; i < caption.length(); i++) {
+                android.widget.TextView letter = new android.widget.TextView(this);
+                letter.setText(caption.substring(i, i + 1));
+                letter.setTextSize(26);
+                word.addView(letter);
+            }
+            rows.addView(word);
+        }
     }
 
     /** A low row that goes on to the right, above a list that goes on downwards. */

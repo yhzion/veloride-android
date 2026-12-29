@@ -82,7 +82,7 @@ class ActionTest {
     }
 
     @Test fun aFilterOrBareConfirmationThatAllowsAnOrdinaryTapDoesNotClearAPreciseAction() {
-        for (name in listOf("확인", "포장주문", "Confirm", "Slide to confirm", "밀어서 확정", "승인", "제출", "Payment", "OK")) {
+        for (name in listOf("확인", "포장주문", "Confirm", "Con\u00adfirm", "확\u2060인", "Slide to confirm", "밀어서 확정", "승인", "제출", "Payment", "OK")) {
             if (name == "포장주문") assertEquals(name, Hands.JOY, Hands.whose(name))
             assertTrue(name, Hands.protectedAction(name))
         }

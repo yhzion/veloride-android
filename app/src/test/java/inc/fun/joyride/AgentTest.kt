@@ -1,5 +1,7 @@
 package inc.`fun`.joyride.skydive
 
+import inc.`fun`.joyride.ServerFailure
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -791,34 +793,77 @@ class AgentTest {
     }
 
     @Test fun anUnresolvedCountRevisionCannotAuthorizeAnotherPress() {
-        for (failure in listOf("UNCLEAR", "EXTRA or TOTAL", "", "route unavailable", "scope unavailable")) {
+        for (failure in listOf("UNCLEAR", "EXTRA or TOTAL", "", "route unavailable", "scope unavailable", "next step unavailable", "completion unavailable", "cancelled")) {
             val wish = Asked("글자 두 단계 더 크게 해 줘")
             var presses = 0
             fun screen() = view("button|크게|", "item|$presses|")
+            val cancelled = CancellationException("stopped")
+            fun revise() = wish.change("아니 두 번 더", "글자 두 번 더 크게 해 줘")
             val agent = Agent({ order -> when (order.getString("op")) {
                 "apps" -> JSONObject().put("apps", JSONArray())
                 "act" -> {
                     assertEquals(1, ++presses)
-                    wish.change("아니 두 번 더", "글자 두 번 더 크게 해 줘")
+                    if (failure !in setOf("next step unavailable", "completion unavailable")) revise()
                     screen().put("did", 1)
                 }
                 else -> screen()
             } }, { m, _ -> when {
                 m.routing() -> {
-                    if (presses != 0 && failure == "route unavailable") throw inc.`fun`.joyride.ServerFailure("offline")
+                    if (presses != 0 && failure == "route unavailable") throw ServerFailure("offline")
                     "TASK"
                 }
                 m.counting() -> {
-                    if (failure == "scope unavailable") throw inc.`fun`.joyride.ServerFailure("timeout")
+                    if (failure == "scope unavailable") throw ServerFailure("timeout")
+                    if (failure == "cancelled") throw cancelled
                     failure
                 }
+                m.verifying() -> {
+                    assertEquals("completion unavailable", failure)
+                    revise()
+                    throw ServerFailure("offline")
+                }
+                presses == 1 && failure == "next step unavailable" -> {
+                    revise()
+                    throw ServerFailure("offline")
+                }
+                presses == 1 && failure == "completion unavailable" -> "done"
                 else -> "tap \"크게\""
             } })
+            if (failure == "cancelled") {
+                assertSame(cancelled, assertThrows(CancellationException::class.java) { agent.run(wish) })
+                assertEquals(1, presses)
+                continue
+            }
             val said = agent.run(wish)
             assertEquals(failure, 1, presses)
-            assertTrue(agent.needsRestatement)
             assertTrue(agent.done().single().second.single().startsWith("tap \"크게\" -> done"))
-            assertEquals("어느 횟수인지 확인하지 못해 멈췄어요. 현재 상태에서 더 할 횟수와 대상을 다시 말씀해 주세요.", said)
+            val expected = if (failure.endsWith("unavailable")) "모델 서버 오류로 멈췄어요. 현재 상태에서 할 일을 다시 말씀해 주세요."
+                else "어느 횟수인지 확인하지 못해 멈췄어요. 현재 상태에서 더 할 횟수와 대상을 다시 말씀해 주세요."
+            assertEquals(Agent.Finish(expected, restate = true), agent.finish(wish.revision, said))
+        }
+    }
+
+    @Test fun aLateCorrectionDoesNotRestartAfterAVerifiedPressButCanStartIfNothingWasPressed() {
+        for (alreadyPressed in listOf(true, false)) {
+            val wish = Asked("글자 한 단계 더 크게 해 줘")
+            var presses = 0
+            fun screen() = view("button|크게|", "item|$presses|")
+            val agent = Agent({ order -> when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "act" -> { ++presses; screen().put("did", 1) }
+                else -> screen()
+            } }, { m, _ -> when {
+                m.routing() -> "TASK"
+                m.verifying() -> "VERIFIED"
+                alreadyPressed && presses == 0 -> "tap \"크게\""
+                else -> "done"
+            } })
+            assertNull(agent.run(wish))
+            wish.change("아니 세 단계", "글자 세 단계 더 크게 해 줘")
+            val end = agent.finish(wish.revision, null)
+            if (alreadyPressed) assertEquals(Agent.Finish("바뀐 요청을 이어서 처리하지 못했어요. 현재 상태에서 할 일을 다시 말씀해 주세요.", restate = true), end)
+            else assertNull(end)
+            assertEquals(if (alreadyPressed) 1 else 0, presses)
         }
     }
 

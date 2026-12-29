@@ -281,8 +281,8 @@ object Ride {
         while (true) {
             val began = SystemClock.elapsedRealtime()
             outcome = "working"
-            var known = wish.revision
-            var needsRestatement = false
+            val known = wish.revision
+            var running: Agent? = null
             val record = Record(ax.noBackupFilesDir)
             record.add("request", "words" to known.words)
             val message = try {
@@ -297,11 +297,10 @@ object Ride {
                             if (!active) ax.hands.stop()
                         }
                     }, { messages, think -> ensureActive(); server.ask(messages, think).also { ensureActive() } }, record, before) { Log.i(TAG, it) }
+                    running = agent
                     val work = currentCoroutineContext().job
                     try { agent.run(wish) { runBlocking(work) { pending.settled() }; ensureActive() } } finally {
-                        known = agent.revision
                         before = agent.done()
-                        needsRestatement = agent.needsRestatement
                     }
                 }
             } catch (e: CancellationException) {
@@ -316,14 +315,19 @@ object Ride {
             }
             pending.settled()
             currentCoroutineContext().ensureActive()
-            if (known !== wish.revision && !needsRestatement) continue
-            record.add("end", "said" to (message ?: ""), "ms" to SystemClock.elapsedRealtime() - began)
-            wish.end(message)
-            if (needsRestatement && asked === wish) asked = null
+            val agent = running
+            val finished = if (agent != null) agent.finish(wish.revision, message) ?: continue else {
+                if (known !== wish.revision) continue
+                Agent.Finish(message)
+            }
+            val said = finished.message
+            record.add("end", "said" to (said ?: ""), "ms" to SystemClock.elapsedRealtime() - began)
+            wish.end(said)
+            if (finished.restate && asked === wish) asked = null
             doneAt = SystemClock.elapsedRealtime()
-            outcome = if (message == null) "done" else "said: $message"
-            tell(ax, message)
-            Log.i(TAG, "finished ${if (message == null) "silently" else "with a message"} in ${SystemClock.elapsedRealtime() - began} ms")
+            outcome = if (said == null) "done" else "said: $said"
+            tell(ax, said)
+            Log.i(TAG, "finished ${if (said == null) "silently" else "with a message"} in ${SystemClock.elapsedRealtime() - began} ms")
             return
         }
     }

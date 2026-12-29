@@ -524,6 +524,22 @@ class TouchTest {
         assertEquals("card=1, filter=1", hits())
     }
 
+    @Test fun separateCaptionNodesRetainRepeatedLettersBeforeAPress() {
+        val view = looked("captions", "A")
+        fun tap(on: JSONObject, caption: String): JSONObject {
+            val i = on.list("elements").indexOfFirst { it.getString("label") == caption }
+            assertTrue("Caption not found: $caption", i >= 0)
+            return ask("act", "look" to on.getInt("look"), "cleared" to JSONArray(listOf(caption)),
+                "steps" to JSONArray().put(JSONObject().put("do", "tap").put("id", i + 1)))
+        }
+        val result = tap(view, "A · l · l · o · w")
+        assertTrue(result.optString("refused"), "own hand" in result.optString("refused"))
+        assertEquals(0, result.getInt("did"))
+        assertEquals("", hits())
+        assertEquals(1, tap(ask("look"), "A · l · l · o · y").getInt("did"))
+        assertEquals("Alloy=1", hits())
+    }
+
     @Test fun aPriceCheckDoesNotAuthorizeAChangedTargetOrAPathToPay() {
         val clock = "상품 · 9,900원 · 5초"
         for (action in listOf("tap", "hold", "drag", "name")) {

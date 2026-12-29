@@ -186,7 +186,7 @@ final class Hands implements AutoCloseable {
         /** The element around it, if any. */
         final Element around;
         final Spot spot;
-        final Set<String> words = new LinkedHashSet<>();
+        final List<String> words = new ArrayList<>();
         String state = "";
         String wheelValue;
         String context = "";
@@ -200,9 +200,13 @@ final class Hands implements AutoCloseable {
             this.spot = spot;
         }
 
+        void addWords(String text) {
+            if ((text.length() == 1 && Character.isLetter(text.charAt(0))) || !words.contains(text)) words.add(text);
+        }
+
         String label() { return String.join(" · ", words); }
 
-        String head() { return words.isEmpty() ? "" : words.iterator().next(); }
+        String head() { return words.isEmpty() ? "" : words.get(0); }
 
         boolean inside(Element other) {
             for (Element e = around; e != null; e = e.around) if (e == other) return true;
@@ -966,7 +970,7 @@ final class Hands implements AutoCloseable {
                 pane.rows.add(words);
                 for (Pane p = pane.parent; p != null; p = p.parent) p.nestedRows.add(words);
             }
-            if (here != null) here.words.add(words);
+            if (here != null) here.addWords(words);
             else if (!covered) {
                 look.texts.add(words);
                 look.loose.add(new Loose(box, words, look.layers.size() - 1, spot));
@@ -982,7 +986,7 @@ final class Hands implements AutoCloseable {
     /** The words of an element as {@link #walk} collects them. */
     private static void say(AccessibilityNodeInfo n, Element e) {
         String words = words(n);
-        if (!words.isEmpty()) e.words.add(words);
+        if (!words.isEmpty()) e.addWords(words);
         if (n == e.node) e.state = state(n);
         for (int i = 0; i < n.getChildCount(); i++) {
             AccessibilityNodeInfo child = n.getChild(i);
@@ -1371,7 +1375,8 @@ final class Hands implements AutoCloseable {
     }
 
     static boolean protectedAction(String words) {
-        return whose(words) != JOY || SENDS.matcher(words).find() || CONFIRMS.matcher(words).find() || ONCE.matcher(words).find();
+        String caption = caption(words);
+        return captionOwner(caption) != JOY || SENDS.matcher(caption).find() || CONFIRMS.matcher(caption).find() || ONCE.matcher(caption).find();
     }
 
     private static void reserve(CharSequence words) throws Refused {
@@ -1779,11 +1784,19 @@ final class Hands implements AutoCloseable {
 
     /** Whose finger a press on something with these words is for. */
     static int whose(String label) {
-        String caption = label.replace("\u00ad", "").replace("\u2060", "");
+        return captionOwner(caption(label));
+    }
+
+    private static String caption(String label) {
+        return label.replace("\u00ad", "").replace("\u2060", "").replace("\u200d", "").replace("\ufeff", "");
+    }
+
+    private static int captionOwner(String caption) {
         if (FILTER.matcher(caption).matches()) return JOY;
         // Try a whole split command as well, without joining parts of a longer title.
         String text = caption.replace(" · ", " ");
-        if (!text.equals(caption) && OWN_HAND.matcher(caption.replace(" · ", "")).matches()) return OWNER;
+        String whole = caption.replace(" · ", "").replace("\u200b", "");
+        if (!whole.equals(caption) && OWN_HAND.matcher(whole).matches()) return OWNER;
         String joined = letters(caption);
         if (!joined.equals(caption)) {
             return Math.max(classify(joined.replace(" · ", " ")), classify(text));
@@ -1993,7 +2006,7 @@ final class Hands implements AutoCloseable {
         }
         if (e != null) spare(e.label());
         String name = e != null ? e.label() : in.optString("called");
-        boolean once = ONCE.matcher(name).find();
+        boolean once = ONCE.matcher(caption(name)).find();
         // Unless nothing at all came of the first press.
         if (once && pressedOnce && !in.optBoolean("again")) throw new Refused("already pressed for this request; it is under way: " + cut(name, 40));
         point(at[0], at[1], true, 100);
@@ -2051,7 +2064,7 @@ final class Hands implements AutoCloseable {
             SystemClock.sleep(30);
             field = method.getCurrentInputEditorInfo();
         }
-        if (field == null || field.actionLabel != null && (SENDS.matcher(field.actionLabel).find() || whose(field.actionLabel.toString()) != JOY)) return true;
+        if (field == null || field.actionLabel != null && (SENDS.matcher(caption(field.actionLabel.toString())).find() || whose(field.actionLabel.toString()) != JOY)) return true;
         int key = field.imeOptions & EditorInfo.IME_MASK_ACTION;
         if (key == EditorInfo.IME_ACTION_SEND) return true;
         boolean address = (type & (InputType.TYPE_MASK_CLASS | InputType.TYPE_MASK_VARIATION)) == (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
@@ -2066,10 +2079,10 @@ final class Hands implements AutoCloseable {
         Rect near = new Rect(0, box.top, Integer.MAX_VALUE, box.bottom + dp(48));
         for (Element e : now.elements) {
             if (e.node.equals(input) || e.node.isEditable() || !Rect.intersects(near, e.box)) continue;
-            if (SENDS.matcher(e.label()).find() || whose(e.label()) == OWNER) return true;
+            if (SENDS.matcher(caption(e.label())).find() || whose(e.label()) == OWNER) return true;
             if (e.label().isEmpty() && besideField(box, e.box)) return true;
         }
-        for (Loose l : now.loose) if (Rect.intersects(near, l.box) && SENDS.matcher(l.words).find()) return true;
+        for (Loose l : now.loose) if (Rect.intersects(near, l.box) && SENDS.matcher(caption(l.words)).find()) return true;
         return false;
     }
 

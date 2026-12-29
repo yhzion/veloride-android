@@ -526,8 +526,18 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
     private val before = before.toMutableList()
     private val steps = mutableListOf<String>()
 
-    var needsRestatement = false
-        private set
+    private var successful = 0
+    private var needsRestatement = false
+
+    data class Finish(val message: String?, val restate: Boolean = false)
+
+    /** A new agent can pick up a late revision only if it would not forget a press count. */
+    fun finish(latest: Asked.Revision, message: String?): Finish? = when {
+        needsRestatement -> Finish(message, restate = true)
+        latest === revision -> Finish(message)
+        successful > 0 -> Finish("바뀐 요청을 이어서 처리하지 못했어요. 현재 상태에서 할 일을 다시 말씀해 주세요.", restate = true)
+        else -> null
+    }
 
     private fun restatePresses(): String {
         needsRestatement = true
@@ -591,6 +601,18 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
     fun run(request: Asked, settle: () -> Unit = {}): String? {
         needsRestatement = false
         revision = request.revision
+        successful = 0
+        return try {
+            perform(request, settle)
+        } catch (e: ServerFailure) {
+            if (successful == 0) throw e
+            record?.add("model failed after pressing", "status" to e.status)
+            needsRestatement = true
+            "모델 서버 오류로 멈췄어요. 현재 상태에서 할 일을 다시 말씀해 주세요."
+        }
+    }
+
+    private fun perform(request: Asked, settle: () -> Unit): String? {
         val words = { settle(); request.revision }
         // An icon on the current screen must never decide which application a name means.
         revision = words()
@@ -650,7 +672,6 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         val rejectedScreens = mutableSetOf<String>()
         val rejectedReplies = mutableSetOf<Pair<String, String>>()
         var button: String? = null
-        var successful = 0
         var beforeExtra = 0
         var noted = 0
         var lastView: JSONObject? = null
@@ -665,21 +686,12 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             lastView = view
             if (revision !== turn) {
                 until = System.nanoTime() + LIMIT_MS * 1_000_000
-                val revised: RequestRoute
-                val scope: PressScope
-                try {
-                    revised = requestRoute(wish) { ask(it, false) }
-                    if (current() !== turn) return@repeat
-                    scope = button?.takeIf { successful > 0 && revised !is RequestRoute.App }?.let { repeated ->
-                        val updates = turn.said.subList(revision.said.size, turn.said.size)
-                        pressScope(heard, repeated, updates, wish) { ask(it, true) }
-                    } ?: PressScope.KEEP
-                } catch (e: ServerFailure) {
-                    if (successful == 0) throw e
-                    // Restarting with only the revised words would forget the presses already made.
-                    record?.add("press revision failed", "status" to e.status)
-                    return restatePresses()
-                }
+                val revised = requestRoute(wish) { ask(it, false) }
+                if (current() !== turn) return@repeat
+                val scope = button?.takeIf { successful > 0 && revised !is RequestRoute.App }?.let { repeated ->
+                    val updates = turn.said.subList(revision.said.size, turn.said.size)
+                    pressScope(heard, repeated, updates, wish) { ask(it, true) }
+                } ?: PressScope.KEEP
                 if (current() !== turn) return@repeat
                 panelPending = revised == RequestRoute.MediaPanel
                 rejectedCompletion = false

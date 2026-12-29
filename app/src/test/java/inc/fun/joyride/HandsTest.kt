@@ -72,7 +72,7 @@ class HandsTest {
                 assertTrue(label, Hands.protectedAction(label))
             }
         }
-        for (label in listOf("S · end", "Ch · eckout", "Sub\u00adscribe", "Log\u2060out", "Pay\u00ad now")) {
+        for (label in listOf("S · end", "Ch · eckout", "Sub\u00adscribe", "Sub\u200dscribe", "Sub\ufeffscribe", "Log\u2060out", "로그\u200b아웃", "Pay\u00ad now")) {
             assertEquals(label, Hands.OWNER, Hands.whose(label))
             assertTrue(label, Hands.protectedAction(label))
         }
@@ -83,7 +83,7 @@ class HandsTest {
             assertEquals(label, Hands.JOY, Hands.whose(label))
             assertEquals(label, Hands.JOY, Hands.whose(label.replace(" ", " · ")))
         }
-        for (label in listOf("At World's End", "Summer’s End", "Vitamin C · All", "We're Set"))
+        for (label in listOf("At World's End", "Summer’s End", "Vitamin C · All", "We're Set", "아동\u200b의류"))
             assertEquals(label, Hands.JOY, Hands.whose(label))
         for (label in listOf("어린이 체험", "아동 의류 · 29,900원", "지불 내역", "전자결재", "결재 문서", "전세 사기"))
             assertEquals(label, Hands.ASK, Hands.whose(label))
