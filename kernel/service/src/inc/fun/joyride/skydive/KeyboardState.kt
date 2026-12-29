@@ -6,7 +6,7 @@ internal enum class KeyboardState {
     companion object {
         @JvmStatic
         fun observed(frontFound: Boolean, complete: Boolean, visibleIme: Boolean, changedDuringRead: Boolean): KeyboardState =
-            if (!frontFound || !complete || changedDuringRead) UNKNOWN
-            else if (visibleIme) SHOWN else HIDDEN
+            if (changedDuringRead) UNKNOWN
+            else if (visibleIme) SHOWN else if (frontFound && complete) HIDDEN else UNKNOWN
     }
 }

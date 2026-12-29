@@ -249,7 +249,8 @@ final class Hands implements AutoCloseable {
             Set<Integer> ids = new HashSet<>();
             int focused = 0;
             for (WindowMark w : entries) {
-                if (w.id < 0 || w.type <= 0 || w.layer < 0 || !ids.add(w.id) || !w.visible || w.active != (w.id == front)) complete = false;
+                // Some system windows report an unknown type (-1). Such a window is not an input method.
+                if (w.id < 0 || w.type == 0 || w.type < -1 || w.layer < 0 || !ids.add(w.id) || !w.visible || w.active != (w.id == front)) complete = false;
                 if (w.focused && ++focused > 1) complete = false;
                 if (w.id == front && w.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD) found = true;
                 if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD && w.visible) ime = true;
