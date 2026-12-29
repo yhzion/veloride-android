@@ -36,6 +36,9 @@ public final class Stage extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        // However the phone lies.
+        setRequestedOrientation(getIntent().getBooleanExtra("side", false) ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         FrameLayout all = new FrameLayout(this);
         all.setBackgroundColor(Color.WHITE);
         setContentView(all);
@@ -54,6 +57,13 @@ public final class Stage extends Activity {
             case "webhead" -> web(all, true);
             case "late" -> late(all);
             case "chips", "few" -> chips(all);
+            case "fields" -> fields(all);
+            case "posts" -> posts(all);
+            case "grid" -> grid(all);
+            case "corners" -> corners(all);
+            case "cart" -> cart(all);
+            case "shop" -> shop(all);
+            case "submit" -> submit(all);
             default -> { }
         }
     }
@@ -172,6 +182,196 @@ public final class Stage extends Activity {
         dialog.show();
     }
 
+    private android.widget.EditText field(LinearLayout rows, String name, int key, int kind) {
+        android.widget.EditText field = new android.widget.EditText(this);
+        field.setHint(name);
+        field.setInputType(kind);
+        field.setImeOptions(key);
+        field.setOnEditorActionListener((v, id, e) -> {
+            if (e == null || e.getAction() == android.view.KeyEvent.ACTION_DOWN) count("enter " + name);
+            return true;
+        });
+        rows.addView(field, new LinearLayout.LayoutParams(0, 150, 1));
+        return field;
+    }
+
+    /** Fields whose enter key searches, sends as it says, and sends without saying so. */
+    private void fields(FrameLayout all) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(40, 160, 40, 0);
+        all.addView(rows);
+        int text = android.text.InputType.TYPE_CLASS_TEXT;
+        int key = android.view.inputmethod.EditorInfo.IME_ACTION_UNSPECIFIED;
+        for (String name : new String[] {"Find", "Says send", "Chat", "Short chat", "Plain field"}) {
+            LinearLayout row = new LinearLayout(this);
+            field(row, name, switch (name) {
+                case "Find" -> android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH;
+                case "Says send" -> android.view.inputmethod.EditorInfo.IME_ACTION_SEND;
+                default -> key;
+            }, name.equals("Chat") ? text | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE : text);
+            if (name.equals("Short chat")) row.addView(button("전송", () -> count("sent")));
+            LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            at.bottomMargin = name.equals("Short chat") ? 100 : 20;
+            rows.addView(row, at);
+        }
+    }
+
+    /** Fields that give their words away with a button of another name, or without a name; and two that do not. */
+    private void posts(FrameLayout all) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(40, 160, 40, 0);
+        all.addView(rows);
+        int text = android.text.InputType.TYPE_CLASS_TEXT;
+        for (String name : new String[] {"Post", "Arrow", "Address", "Words"}) {
+            LinearLayout row = new LinearLayout(this);
+            boolean address = name.equals("Address");
+            field(row, name, address ? android.view.inputmethod.EditorInfo.IME_ACTION_GO : android.view.inputmethod.EditorInfo.IME_ACTION_UNSPECIFIED,
+                    address ? text | android.text.InputType.TYPE_TEXT_VARIATION_URI : text);
+            if (name.equals("Post") || address) row.addView(button("등록", () -> count("posted")));
+            if (name.equals("Arrow")) row.addView(new android.widget.ImageButton(this), new LinearLayout.LayoutParams(140, 140));
+            LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            at.bottomMargin = name.equals("Words") ? 0 : 180;
+            rows.addView(row, at);
+        }
+        rows.addView(button("hello 주문 제작", () -> count("suggestion")));
+    }
+
+    private void submit(FrameLayout all) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(40, 160, 40, 0);
+        all.addView(rows);
+        for (String name : new String[] {"Send link", "Same text", "Unnamed"}) {
+            LinearLayout row = new LinearLayout(this);
+            boolean link = name.equals("Send link");
+            field(row, name, link ? android.view.inputmethod.EditorInfo.IME_ACTION_SEND : android.view.inputmethod.EditorInfo.IME_ACTION_DONE,
+                    android.text.InputType.TYPE_CLASS_TEXT | (link ? android.text.InputType.TYPE_TEXT_VARIATION_URI : 0));
+            rows.addView(row);
+            if (name.equals("Same text")) rows.addView(button("등록", () -> count("posted")));
+            if (name.equals("Unnamed")) rows.addView(new android.widget.ImageButton(this), new LinearLayout.LayoutParams(140, 140));
+            rows.addView(new View(this), new LinearLayout.LayoutParams(1, 180));
+        }
+    }
+
+    /** Goods in two columns with a heart on each picture and the words below it, and two steppers. */
+    private void grid(FrameLayout all) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(40, 160, 40, 0);
+        all.addView(rows);
+        String[][] goods = {{"식빵", "우유"}, {"두유", "계란"}};
+        for (String[] two : goods) {
+            LinearLayout row = new LinearLayout(this);
+            for (String g : two) {
+                LinearLayout cell = new LinearLayout(this);
+                cell.setOrientation(LinearLayout.VERTICAL);
+                FrameLayout picture = new FrameLayout(this);
+                View image = new View(this);
+                image.setContentDescription("사진 " + g);
+                image.setOnClickListener(v -> count("picture " + g));
+                image.setBackgroundColor(Color.LTGRAY);
+                picture.addView(image);
+                picture.addView(button("찜", () -> count("heart " + g)), new FrameLayout.LayoutParams(160, 130, Gravity.TOP | Gravity.END));
+                cell.addView(picture, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 300));
+                android.widget.TextView t = new android.widget.TextView(this);
+                t.setText(g);
+                t.setTextSize(18);
+                cell.addView(t);
+                row.addView(cell, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            }
+            rows.addView(row);
+        }
+        for (String who : new String[] {"성인", "어린이"}) {
+            LinearLayout row = new LinearLayout(this);
+            android.widget.TextView name = new android.widget.TextView(this);
+            android.widget.TextView value = new android.widget.TextView(this);
+            int[] n = {who.equals("성인") ? 1 : 0};
+            name.setText(who);
+            value.setText(String.valueOf(n[0]));
+            row.addView(name, new LinearLayout.LayoutParams(0, 130, 1));
+            for (int by : new int[] {-1, 1}) {
+                row.addView(button(by < 0 ? "빼기" : "더하기", () -> value.setText(String.valueOf(n[0] += by))));
+                if (by < 0) row.addView(value, new LinearLayout.LayoutParams(120, 130));
+            }
+            rows.addView(row);
+        }
+    }
+
+    /** Another colour in each corner. */
+    private void corners(FrameLayout all) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        all.addView(rows);
+        for (int[] two : new int[][] {{Color.RED, Color.GREEN}, {Color.BLUE, Color.YELLOW}}) {
+            LinearLayout row = new LinearLayout(this);
+            for (int colour : two) {
+                View part = new View(this);
+                part.setBackgroundColor(colour);
+                row.addView(part, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
+            }
+            rows.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        }
+        all.addView(button("Plain", () -> count("plain")), new FrameLayout.LayoutParams(400, 150, Gravity.CENTER));
+    }
+
+    /** Rows whose buttons all have the same name, and change it when pressed. */
+    private void cart(FrameLayout all) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(40, 160, 40, 0);
+        all.addView(rows);
+        android.widget.TextView head = new android.widget.TextView(this);
+        head.setText("장바구니 0개");
+        head.setTextSize(20);
+        rows.addView(head);
+        int[] n = {0};
+        for (String[] g : new String[][] {{"식빵", "2,900원"}, {"우유", "2,500원"}, {"두유", "3,100원"}, {"계란", "6,900원"}}) {
+            LinearLayout row = new LinearLayout(this);
+            for (String s : g) {
+                android.widget.TextView t = new android.widget.TextView(this);
+                t.setText(s);
+                t.setTextSize(18);
+                row.addView(t, new LinearLayout.LayoutParams(0, 160, 1));
+            }
+            Button b = button("담기", null);
+            b.setOnClickListener(v -> {
+                boolean in = "담기".contentEquals(b.getText());
+                if (in) count("cart " + g[0]); else synchronized (this) { counts.remove("cart " + g[0]); }
+                n[0] += in ? 1 : -1;
+                b.setText(in ? "빼기" : "담기");
+                head.setText("장바구니 " + n[0] + "개");
+            });
+            row.addView(b);
+            rows.addView(row);
+        }
+    }
+
+    /** What he may leave to Joy, and what he may not. */
+    private void shop(FrameLayout all) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(40, 160, 40, 0);
+        all.addView(rows);
+        bus = button("포장주문", () -> count("filter"));
+        rows.addView(bus);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setOnClickListener(v -> count("card"));
+        for (String line : new String[] {"라온테이블", "돈까스 12,000원", "리뷰 120"}) {
+            android.widget.TextView t = new android.widget.TextView(this);
+            t.setText(line);
+            t.setTextSize(18);
+            card.addView(t);
+        }
+        rows.addView(card);
+        rows.addView(button("12,000원", () -> count("price")));
+        rows.addView(button("포장 주문하기", () -> count("order")));
+        compass = button("상품 · 9,900원 · 5초", () -> count("clock"));
+        rows.addView(compass);
+    }
+
     /** A low row that goes on to the right, above a list that goes on downwards. */
     private void chips(FrameLayout all) {
         LinearLayout rows = new LinearLayout(this);
@@ -275,6 +475,10 @@ public final class Stage extends Activity {
                 compass.setText("North " + renamed * 20);
             }
             case "cover" -> cover.setVisibility(View.VISIBLE);
+            case "pay" -> {
+                bus.setText("결제하기");
+                compass.setText("상품 · 9,900원 · 4초");
+            }
             default -> { }
         }
     }

@@ -36,7 +36,7 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
     private val rocking = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = CursorIdle.PERIOD_MS
         repeatCount = ValueAnimator.INFINITE
-        addUpdateListener { cursor.rotation = idle.angle(it.currentPlayTime) }
+        addUpdateListener { cursor.rotation = idle.angle(it.currentPlayTime) + idle.shake(it.currentPlayTime) }
     }
     private val pulse = object : View(context) {
         private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -116,6 +116,13 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
             cursor.alpha = 0f
             stopIdle()
         }
+    }
+
+    fun pass() {
+        if (rocking.isStarted) return idle.pass(rocking.currentPlayTime)
+        // Without animations he only holds his head askew for a moment.
+        cursor.rotation = 12f
+        postDelayed({ if (!rocking.isStarted) cursor.rotation = 0f }, 800)
     }
 
     private fun stopIdle() {

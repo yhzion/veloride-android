@@ -1,5 +1,10 @@
 package inc.`fun`.joyride.skydive
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -479,23 +484,33 @@ class AgentTest {
         val wish = Asked("일반으로 가 줘")
         val asked = mutableListOf<String>()
         val replies = mutableListOf("open 설정", "tap \"일반\"", "tap \"휴대전화 정보\"", "done")
+        var left = 0
         val orders = mutableListOf<String>()
         val phone = settings()
         assertNull(Agent({ order -> order.optJSONArray("steps")?.let { orders += it.toString() }; phone(order) }, { messages, _ ->
             if (messages.routing()) "TASK" else if (messages.verifying()) {
                 val prompt = messages.screenPrompt()
                 assertTrue("안드로이드 버전 17" in prompt)
-                assertFalse("1. open 설정" in prompt || "open 설정 ->" in prompt)
+                // What was done for the old request is told as that, not as evidence for the new one.
+                assertTrue("(when his request was still: 일반으로 가 줘) open 설정 -> done" in prompt)
+                assertTrue("not wanted any more: 일반 화면." in prompt)
                 "VERIFIED"
+            } else if (messages.getJSONObject(0).optString("content").startsWith("A phone assistant was at work on a request when")) {
+                assertTrue(messages.getJSONObject(messages.length() - 1).getString("content").startsWith("Old request: 일반으로 가 줘\nNow: 휴대전화 정보로 가 줘\nSteps done:\nopen 설정 -> done"))
+                left++
+                "일반 화면"
             } else {
                 asked += messages.getJSONObject(messages.length() - 1).getJSONArray("content").getJSONObject(1).getString("text")
-                if (asked.size == 2) wish.add("아니 휴대전화 정보로")
+                if (asked.size == 2) wish.change("아니 휴대전화 정보로", "휴대전화 정보로 가 줘")
                 replies.removeAt(0)
             }
-        }).run(wish.first) { wish.words })
+        }).run { wish.words })
         // The press that was chosen before he said it is not carried out.
         assertEquals(2, orders.size)
-        assertTrue("아니 휴대전화 정보로" in asked[2] && "일반으로 가 줘" in asked[2])
+        assertTrue("\nRequest: 휴대전화 정보로 가 줘\n(Made for his old request and not wanted any more: 일반 화면." in asked[2])
+        assertEquals(1, left)
+        // What was done already is told apart from what is done for the new request.
+        assertTrue("1. (when his request was still: 일반으로 가 줘) open 설정 -> done" in asked[2])
     }
 
     @Test fun aCorrectionCanRetryAnActionThatReachedTheOldLimit() {
@@ -517,12 +532,12 @@ class AgentTest {
             else -> {
                 if (attempts == 2 && !offeredCorrection && "already tried here" in m.screenPrompt()) {
                     offeredCorrection = true
-                    wish.add("지금 다시 켜 줘")
+                    wish.change("지금 다시 켜 줘")
                 }
                 "tap \"조명\""
             }
         } })
-        assertNull(agent.run(wish.first) { wish.words })
+        assertNull(agent.run { wish.words })
         assertTrue(offeredCorrection)
         assertEquals(3, attempts)
     }
@@ -576,6 +591,218 @@ class AgentTest {
             " 여덟 시 알람 만들어 줘 "
         })
         assertEquals("여덟 시 것도", joined("여덟 시 것도", done) { "" })
+    }
+
+    @Test fun buttonsWithTheSameNameAreToldApartByWhatStandsBesideThem() {
+        fun cart(vararg rows: Pair<String, String>) = view(*rows.map { "button|${it.second}|" }.toTypedArray(), app = "장보기").also { v ->
+            rows.forEachIndexed { i, (goods, _) -> v.getJSONArray("elements").getJSONObject(i).put("beside", goods) }
+        }
+        val before = cart("식빵" to "담기", "우유" to "담기", "두유" to "담기")
+        assertTrue("button \"담기\"#2 (next to 우유) @" in describe(before))
+        val step = understand("tap \"담기\"#2", before).steps.single()
+        assertEquals("tap \"담기\"#2 (next to 우유)", step.words)
+        assertEquals("\"담기\"#2 (next to 우유)", step.button)
+        // The number is an old one, or was left out: what stands beside it tells which one is meant.
+        fun ids(reply: String, on: JSONObject = before) = understand(reply, on).steps.map { it.order.getInt("id") }
+        assertEquals(listOf(2), ids("tap \"담기\" (next to 우유)"))
+        assertEquals(listOf(2), ids("tap \"담기\"#3 (next to 우유)"))
+        assertTrue("nothing called \"담기\"#2 (next to 계란)" in understand("tap \"담기\"#2 (next to 계란)", before).wrong!!)
+        val priced = cart("우유식빵, 2,900원" to "담기", "우유, 2,500원" to "담기")
+        assertNotNull(understand("tap \"담기\" (next to 우유, 2,400원)", priced).wrong)
+        assertEquals(listOf(2), ids("tap \"담기\" (next to 우유)", priced))
+        val other = cart("딸기우유, 2,900원" to "담기", "식빵, 2,900원" to "담기")
+        assertNotNull(understand("tap \"담기\" (next to 우유)", other).wrong)
+        val episodes = cart("1화" to "받기", "2화" to "받기", "3화" to "받기")
+        assertEquals(listOf(3), ids("tap \"받기\"#2 (next to 3화)", episodes))
+        assertNotNull(understand("tap \"받기\"#2 (next to 4화)", episodes).wrong)
+        val alarms = cart("오전 6:30" to "알림", "오전 7:30" to "알림")
+        assertEquals(listOf(2), ids("tap \"알림\" (next to 오전 7:30)", alarms))
+        val fields = cart("제목" to "입력", "내용 (선택)" to "입력")
+        val typed = understand("type \"입력\"#2 (next to 내용 (선택)) 회의 (3시) 준비", fields).steps.single()
+        assertEquals(2, typed.order.getInt("id"))
+        assertEquals("회의 (3시) 준비", typed.order.getString("text"))
+        assertEquals(listOf(1), ids("tap \"담기\"#1 (next to 우유식빵)", priced))
+        // Quotes beside it do not end the name, and what is typed stays as it is.
+        val screens = cart("27\" 모니터" to "담기", "32\" 모니터" to "담기")
+        assertEquals(listOf(2), ids(understand("tap \"담기\"#2", screens).steps.single().words, screens))
+        assertEquals("Meet (next to station)", understand("type \"담기\" Meet (next to station)", before).steps.single().order.getString("text"))
+        // Copied from the steps that are listed, alone and in a row.
+        assertEquals(listOf(2, 3), understand("tap \"담기\"#2 (next to 우유) \"담기\"#3 (next to 두유)", before).steps.map { it.order.getInt("id") })
+        val after = cart("식빵" to "담기", "우유" to "빼기", "두유" to "담기")
+        assertEquals("done, appeared: \"빼기 (next to 우유)\"; gone: \"담기 (next to 우유)\"", difference(before, after))
+        // Whether it is on comes before a long neighbour is cut.
+        fun switches(state: String) = view("switch|알림|$state", "switch|알림|off").also { v ->
+            listOf("카카오톡, 모든 알림과 소리 받기", "메일, 모든 알림과 소리 받기").forEachIndexed { i, app -> v.getJSONArray("elements").getJSONObject(i).put("beside", app) }
+        }
+        assertTrue(difference(switches("off"), switches("on")).startsWith("done, appeared: \"알림 [on] (next to"))
+    }
+
+    /** Two steppers, with [adults] at the first one and what is beside each of its buttons. */
+    private fun steppers(adults: Int) = view("button|더하기|", "button|더하기|", app = "예약").also { v ->
+        v.put("texts", JSONArray(listOf("성인", "$adults", "어린이", "0")))
+        listOf("성인, $adults", "어린이, 0").forEachIndexed { i, who -> v.getJSONArray("elements").getJSONObject(i).put("beside", who) }
+    }
+
+    @Test fun pressesAreCountedBesideAValueThatTheyChange() {
+        for (corrected in listOf(false, true)) {
+            var adults = 1
+            val wish = Asked("성인 ${if (corrected) "세" else "네"} 명으로 해 줘")
+            assertNull(Agent({ order -> when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "act" -> { adults++; steppers(adults).put("did", 1) }
+                else -> steppers(adults)
+            } }, { m, _ ->
+                val asked = m.getJSONObject(m.length() - 1).get("content").toString()
+                when {
+                    m.routing() -> "TASK"
+                    m.verifying() -> if (adults == 4) "VERIFIED" else "MORE"
+                    asked.startsWith("Old request: ") -> "NONE"
+                    "\nPressed: " in asked -> {
+                        // What was pressed before he corrected himself counts as well.
+                        if (corrected && adults == 3) wish.change("아니 네 명", "성인 네 명으로 해 줘")
+                        if ("Pressed: 3 times" in asked) "ALL" else "MORE"
+                    }
+                    else -> "tap \"더하기\""
+                }
+            }).run { wish.words })
+            assertEquals(4, adults)
+        }
+    }
+
+    @Test fun oneMoreIsNotCreditedWithThePressBeforeItWasAskedFor() {
+        var size = 1
+        val wish = Asked("글자 크게 해 줘")
+        fun screen() = view("button|크게|", "item|$size|")
+        assertNull(Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                if (++size == 2) wish.change("조금만 더", "글자 조금 더 크게 해 줘")
+                screen().put("did", 1)
+            }
+            else -> screen()
+        } }, { m, _ -> when {
+            m.routing() -> "TASK"
+            m.verifying() -> "VERIFIED"
+            m.getJSONObject(m.length() - 1).optString("content").startsWith("Old request:") -> "NONE"
+            m.getJSONObject(m.length() - 1).optString("content").contains("Pressed:") -> "ALL"
+            else -> "tap \"크게\""
+        } }).run { wish.words })
+        assertEquals(3, size)
+    }
+
+    @Test fun aCorrectionDuringAPriceCheckSupersedesThePendingPress() {
+        val wish = Asked("우유 보여 줘")
+        val shop = view("button|우유|", "button|두유|").also { it.list("elements")[0].put("doubt", "우유 2,500원") }
+        val touched = mutableListOf<Int>()
+        assertNull(Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> {
+                touched += order.list("steps").single().getInt("id")
+                view("item|두유|").put("did", 1)
+            }
+            else -> shop
+        } }, { m, _ -> when {
+            m.routing() -> "TASK"
+            m.verifying() -> "VERIFIED"
+            m.getJSONObject(0).getString("content").startsWith("A phone assistant is about to press") -> {
+                wish.change("아니 두유", "두유 보여 줘")
+                "OPENS"
+            }
+            touched.isNotEmpty() -> "done"
+            else -> if (wish.words == wish.first) "tap \"우유\"" else "tap \"두유\""
+        } }).run { wish.words })
+        assertEquals(listOf(2), touched)
+        for (reply in listOf("OPENS or DOES", "OPENS? No, DOES.", "OPENS\nDOES", "", "DOES"))
+            assertFalse(reply, harmless("우유 2,500원") { reply })
+    }
+
+    @Test fun whatTellsOfAPriceIsPressedOnlyWhenItIsFoundHarmless() {
+        val card = "라온테이블 · 12,000원"
+        for ((atOnce, harmless) in listOf(true to true, true to false, false to true, false to false)) {
+            var asked = 0
+            var opened = false
+            val shop = view("button|라온테이블|", app = "주문").also { if (atOnce) it.getJSONArray("elements").getJSONObject(0).put("doubt", card) }
+            val said = Agent({ order -> when (order.getString("op")) {
+                "apps" -> JSONObject().put("apps", JSONArray())
+                "act" -> if (order.getJSONArray("cleared").let { c -> (0 until c.length()).any { c.getString(it) == card } })
+                    view("item|돈까스|", app = "주문", look = 2).put("did", 1).also { opened = true }
+                    else JSONObject(shop.toString()).put("did", 0).put("refused", "left to the user's own hand: $card").put("doubt", card)
+                else -> if (opened) view("item|돈까스|", app = "주문") else shop
+            } }, { m, _ -> when {
+                m.routing() -> "TASK"
+                m.verifying() -> "VERIFIED"
+                m.getJSONObject(0).optString("content").startsWith("A phone assistant is about to press") -> {
+                    assertEquals(card, m.getJSONObject(m.length() - 1).getString("content"))
+                    asked++
+                    if (harmless) "OPENS." else "DOES"
+                }
+                opened -> "done"
+                else -> {
+                    // Being asked about is no failure of the press.
+                    if (harmless) assertFalse("FAILED" in m.screenPrompt())
+                    "tap \"라온테이블\""
+                }
+            } }).run("라온테이블 보여 줘")
+            assertEquals(harmless, opened)
+            assertEquals(if (harmless) null else "남은 버튼은 직접 눌러 주세요.", said)
+            assertEquals(1, asked)
+        }
+    }
+
+    @Test fun whatWasDoneIsKnownToWhoeverGoesOnWithTheRequest() {
+        val phone = settings()
+        val first = Agent(phone, { m, _ -> if (m.routing()) "TASK" else if (m.screenPrompt().contains("open 설정 -> done")) throw inc.`fun`.joyride.ServerFailure("no answer") else "open 설정" })
+        assertThrows(inc.`fun`.joyride.ServerFailure::class.java) { first.run("일반으로 가 줘") }
+        assertEquals("일반으로 가 줘", first.done().single().first)
+        var told = ""
+        // Nobody says what is left over: that does not end the request.
+        assertNull(Agent(phone, { m, _ -> when {
+            m.routing() -> "TASK"
+            m.verifying() -> "VERIFIED"
+            m.getJSONObject(m.length() - 1).get("content").toString().startsWith("Old request: ") -> throw inc.`fun`.joyride.ServerFailure("no answer")
+            else -> { told = m.screenPrompt(); "done" }
+        } }, before = first.done()).run("휴대전화 정보로 가 줘"))
+        assertTrue("1. (when his request was still: 일반으로 가 줘) open 설정 -> done" in told)
+    }
+
+    @Test fun aSentenceDuringTheWorkMakesOneRequest() {
+        val wish = Asked("내일 7시 알람 맞춰 줘")
+        wish.change("아니 8시", changed("아니 8시", wish) { messages ->
+            assertEquals("Request: 내일 7시 알람 맞춰 줘\nHe says: 아니 8시", messages.getJSONObject(messages.length() - 1).getString("content"))
+            " 내일 8시 알람 맞춰 줘 "
+        })
+        assertEquals("내일 8시 알람 맞춰 줘", wish.words)
+        // Nobody could tell what it is now: his words are kept instead of being lost.
+        wish.change("이름은 약", "")
+        assertEquals("내일 8시 알람 맞춰 줘\nWhile you were at it he added: 이름은 약", wish.words)
+        assertEquals("내일 7시 알람 맞춰 줘", wish.first)
+        // He may go back to what he said first.
+        changed("아니 처음 시간으로", wish) { messages ->
+            assertTrue("\nHe said before: 내일 7시 알람 맞춰 줘 / 아니 8시 / 이름은 약\nHe says: 아니 처음 시간으로" in messages.getJSONObject(messages.length() - 1).getString("content"))
+            ""
+        }
+    }
+
+    @Test fun nothingIsDecidedWhileASentenceIsBeingUnderstood() = runBlocking {
+        val wish = Asked("불 켜 줘")
+        val listening = Listening()
+        withTimeout(1_000) { listening.settled() }
+        listening.hold()
+        listening.hold()
+        val waiting = async(Dispatchers.Default) { listening.settled(); wish.words }
+        listening.release()
+        delay(100)
+        assertFalse(waiting.isCompleted)
+        wish.change("아니 꺼", "불 꺼 줘")
+        listening.release()
+        assertEquals("불 꺼 줘", withTimeout(1_000) { waiting.await() })
+        listening.hold()
+        // A new session is independent. Cancelling a wait must not silently release an outstanding sentence.
+        withTimeout(1_000) { Listening().settled() }
+        assertNull(kotlinx.coroutines.withTimeoutOrNull(50) { listening.settled(); true })
+        assertNull(kotlinx.coroutines.withTimeoutOrNull(50) { listening.settled(); true })
+        listening.release()
+        withTimeout(1_000) { listening.settled() }
     }
 
     @Test fun anUnknownAppIsThoughtAboutOnceAndThenAskedFor() {

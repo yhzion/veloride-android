@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.2
+
+- When you correct a request in progress, as with "아니, 8시", Joy uses the new time and keeps the rest. He checks what he has already done and what still needs undoing. If only you can delete something, he can tell you what remains.
+- Joy tells buttons with the same name apart by what stands beside them, such as "담기" in each row of a list. Where nothing beside them is clearly theirs, he goes by their order as before.
+- Joy decides on nothing new while he is still understanding what you just said. Presses that he had already begun may still be carried out.
+- Joy shakes his head when he heard something but didn't take it for a request.
+- Joy can use filters such as "포장주문". He checks whether a card with a price only opens or selects something. Buttons that name a payment, order or message submission stay yours, as does Enter in a message field.
+- Joy keeps the shared picture available when the screen turns.
+- Joy distinguishes asking to close an app from asking to open it.
+
 ## 0.4.1
 
 - Joy presses like a finger. Buttons that only listen for touches, as in maps, now react to him.

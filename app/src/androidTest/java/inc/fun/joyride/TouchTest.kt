@@ -20,7 +20,8 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 
-/** Joy's real hands on the [inc.fun.joyride.touch.Stage] of another app. On an unlocked emulator only: it switches accessibility services off and on. */
+/** Joy's real hands on the [inc.fun.joyride.touch.Stage] of another app. On an emulator, or on a
+ * phone that its owner has lent for it: `-e lent MODEL`. It adds its own accessibility service to those that are on, and takes it away again. */
 class TouchTest {
     private val driver = InstrumentationRegistry.getInstrumentation()
     private val app get() = driver.targetContext
@@ -38,15 +39,25 @@ class TouchTest {
         fail(what)
     }
 
-    /** A session as he starts it, but without a server: nothing here asks a model. */
+    /** The accessibility settings as they were found. */
+    private lateinit var found: List<Pair<String, String>>
+
     @Before fun begin() {
-        assumeTrue("not an emulator", Build.HARDWARE == "ranchu")
+        assumeTrue("neither an emulator nor lent", Build.HARDWARE == "ranchu" || InstrumentationRegistry.getArguments().getString("lent") == Build.MODEL)
+        found = listOf("enabled_accessibility_services", "accessibility_enabled").map { it to command("settings get secure $it").trim() }
+        session()
+    }
+
+    /** A session as he starts it, but without a server: nothing here asks a model. */
+    private fun session() {
+        command("input keyevent WAKEUP")
+        command("wm dismiss-keyguard")
         command("appops set ${app.packageName} PROJECT_MEDIA allow")
         for (p in listOf("RECORD_AUDIO", "POST_NOTIFICATIONS")) command("pm grant ${app.packageName} android.permission.$p")
         // The same value again would not bind a service whose process has ended.
-        command("settings delete secure enabled_accessibility_services")
+        services(others())
         SystemClock.sleep(500)
-        command("settings put secure enabled_accessibility_services ${app.packageName}/${SkydiveWindows::class.java.name}")
+        services(others() + "${app.packageName}/${SkydiveWindows::class.java.name}")
         command("settings put secure accessibility_enabled 1")
         until("app control is off") { SkydiveWindows.instance != null }
         @Suppress("UNCHECKED_CAST")
@@ -64,7 +75,11 @@ class TouchTest {
             }
             for (i in 1..150) {
                 SystemClock.sleep(100)
-                if (Ride.active && !Ride.connecting) return
+                if (Ride.active && !Ride.connecting) {
+                    // What is said in the room is none of its business.
+                    driver.runOnMainSync { Ride.mute(true) }
+                    return
+                }
                 if (i > 30 && !Ride.active) break
             }
             command("am start -W -n ${app.packageName}/${MainActivity::class.java.name}")
@@ -73,14 +88,30 @@ class TouchTest {
     }
 
     @After fun end() {
-        if (!::home.isInitialized) return
-        driver.runOnMainSync { Ride.end() }
-        home.close()
-        command("input keyevent HOME")
+        if (!::found.isInitialized) return
+        try {
+            driver.runOnMainSync { Ride.end() }
+            if (::home.isInitialized) home.close()
+        } finally {
+            for ((name, value) in found) command(if (value.isEmpty() || value == "null") "settings delete secure $name" else "settings put secure $name $value")
+            command("input keyevent HOME")
+        }
     }
 
-    private fun stage(scene: String) {
-        command("am start -W -S -n ${driver.context.packageName}/inc.fun.joyride.touch.Stage --es scene $scene")
+    /** The accessibility services that are on, but for the one under test. */
+    private fun others() = command("settings get secure enabled_accessibility_services").trim().split(':')
+        .filter { it.isNotEmpty() && it != "null" && !it.startsWith("${app.packageName}/") }
+
+    private fun services(on: List<String>) {
+        command(if (on.isEmpty()) "settings delete secure enabled_accessibility_services" else "settings put secure enabled_accessibility_services ${on.joinToString(":")}")
+    }
+
+    private fun stage(scene: String, side: Boolean = false) {
+        command("am start -W -S -n ${driver.context.packageName}/inc.fun.joyride.touch.Stage --es scene $scene --ez side $side")
+        until("test stage did not settle in the requested orientation") {
+            val bounds = app.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds
+            (bounds.width() > bounds.height()) == side && hits() != "?"
+        }
         SystemClock.sleep(1500)
     }
 
@@ -98,21 +129,22 @@ class TouchTest {
 
     private fun names(view: JSONObject) = view.list("elements").map { it.getString("head") }
 
-    private fun press(view: JSONObject, name: String, again: Boolean = false): JSONObject {
+    private fun press(view: JSONObject, name: String, again: Boolean = false, cleared: List<String> = emptyList()): JSONObject {
         val id = names(view).indexOf(name) + 1
         return if (id == 0) JSONObject().put("missing", name)
-        else ask("act", "look" to view.getInt("look"), "steps" to JSONArray().put(JSONObject().put("do", "tap").put("id", id).put("again", again)))
+        else ask("act", "look" to view.getInt("look"), "cleared" to JSONArray(cleared),
+            "steps" to JSONArray().put(JSONObject().put("do", "tap").put("id", id).put("again", again)))
     }
 
-    private fun looked(scene: String, name: String): JSONObject {
-        stage(scene)
+    private fun looked(scene: String, name: String, side: Boolean = false): JSONObject {
+        stage(scene, side)
         var view = ask("start", "look" to true)
         // A web page tells Android of its content a while after it is drawn.
         for (i in 1..20) if (!view.has("elements") || name !in names(view)) {
             SystemClock.sleep(500)
             view = ask("look")
         }
-        assertTrue("$name is not in ${if (view.has("elements")) names(view) else view.optString("error")}", view.has("elements") && name in names(view))
+        assertTrue("$name is not in ${if (view.has("elements")) "${names(view)} ${view.getJSONArray("texts")} of ${view.getString("package")}" else view.optString("error")}", view.has("elements") && name in names(view))
         return view
     }
 
@@ -165,6 +197,88 @@ class TouchTest {
     private fun scroll(view: JSONObject, way: String) =
         ask("act", "look" to view.getInt("look"), "steps" to JSONArray().put(JSONObject().put("do", "scroll").put("way", way)))
 
+    @Test fun enterSearchesButNeverSends() {
+        enter("fields", mapOf("Find" to false, "Says send" to true, "Chat" to true, "Short chat" to true, "Plain field" to false))
+        assertEquals("enter Find=1, enter Plain field=1", hits())
+        // A button of another name, or without one; and what an address and a suggestion have beside them.
+        enter("posts", mapOf("Post" to true, "Arrow" to true, "Address" to false, "Words" to false))
+        assertEquals("enter Address=1, enter Words=1", hits())
+        enter("submit", mapOf("Send link" to true, "Same text" to true, "Unnamed" to true))
+        assertEquals("", hits())
+    }
+
+    /** Types into each field and presses enter, which [fields] tell to be left to the owner or not. */
+    private fun enter(scene: String, fields: Map<String, Boolean>) {
+        var view = looked(scene, fields.keys.first())
+        for ((name, mine) in fields) {
+            val id = names(view).indexOf(name) + 1
+            assertTrue(name, id > 0)
+            fun act(vararg what: Pair<String, Any>) = ask("act", "look" to view.getInt("look"), "steps" to JSONArray().put(JSONObject().apply { what.forEach { (k, v) -> put(k, v) } }))
+            view = act("do" to "type", "id" to id, "text" to if (name == "Same text") "등록" else "hello")
+            assertEquals(name, 1, view.optInt("did"))
+            SystemClock.sleep(1500) // The keyboard comes up.
+            view = ask("look")
+            val done = act("do" to "enter")
+            assertEquals("$name: ${done.optString("refused")} ${done.optString("error")}", mine, "own hand" in done.optString("refused"))
+            assertEquals(name, if (mine) 0 else 1, done.optInt("did", -1))
+            view = ask("look")
+        }
+    }
+
+    @Test fun aCardWithAPriceAndAFilterArePressedButNothingIsOrdered() {
+        var view = looked("shop", "포장주문")
+        for ((name, mine) in listOf("포장주문" to false, "12,000원" to true, "포장 주문하기" to true)) {
+            // Also when somebody says that it is harmless.
+            val result = press(view, name, cleared = listOf(name))
+            assertEquals(name, mine, "own hand" in result.optString("refused"))
+            assertEquals(name, if (mine) 0 else 1, result.optInt("did", -1))
+            assertEquals("filter=1", hits())
+            view = ask("look")
+        }
+        // A card tells of a price: pressed only once it is found harmless.
+        val card = view.list("elements").first { it.getString("head") == "라온테이블" }.getString("doubt")
+        assertEquals("라온테이블 · 돈까스 12,000원 · 리뷰 120", card)
+        val asked = press(view, "라온테이블")
+        assertEquals(card, asked.optString("doubt"))
+        assertEquals(0, asked.getInt("did"))
+        assertEquals(1, press(asked, "라온테이블", cleared = listOf(card)).optInt("did"))
+        assertEquals("card=1, filter=1", hits())
+    }
+
+    @Test fun aPriceCheckDoesNotAuthorizeAChangedTargetOrAPathToPay() {
+        val clock = "상품 · 9,900원 · 5초"
+        for (action in listOf("tap", "hold", "drag", "name")) {
+            val view = looked("shop", "포장주문")
+            val target = view.list("elements").first { it.getString("head") == "포장주문" }
+            then("pay")
+            val result = if (action == "name") press(view, clock, cleared = listOf(clock)) else {
+                val x = target.getInt("x")
+                val y = target.getInt("y")
+                val step = JSONObject().put("do", action).put("called", "포장주문").put("x", x).put("y", if (action == "drag") y - 42 else y)
+                if (action == "drag") step.put("x2", x).put("y2", y)
+                ask("act", "look" to view.getInt("look"), "steps" to JSONArray().put(step))
+            }
+            assertEquals(action, 0, result.optInt("did", -1))
+            if (action == "name") assertEquals("상품 · 9,900원 · 4초", result.optString("doubt"))
+            else assertTrue(action, "own hand" in result.optString("refused"))
+            assertEquals("", hits())
+        }
+    }
+
+    @Test fun buttonsWithTheSameNameAreToldApartByTheirRow() {
+        val view = looked("cart", "담기")
+        val rows = listOf("식빵, 2,900원", "우유, 2,500원", "두유, 3,100원", "계란, 6,900원")
+        assertEquals(rows, view.list("elements").map { it.getString("beside") })
+        val after = ask("act", "look" to view.getInt("look"), "steps" to JSONArray().put(JSONObject().put("do", "tap").put("id", 2)))
+        // Also where only one of them has that name.
+        assertEquals("done, appeared: \"빼기 (next to 우유, 2,500원)\"; gone: \"담기 (next to 우유, 2,500원)\"", difference(view, after))
+        assertEquals("cart 우유=1", hits())
+        // A heart on a picture is not named for the goods above it, and a stepper is by whose it is.
+        val grid = looked("grid", "더하기").list("elements").groupBy({ it.getString("head") }, { it.getString("beside") })
+        assertEquals(listOf("", "", "", ""), grid["찜"])
+        assertEquals(listOf("성인, 1", "어린이, 0"), grid["더하기"])
+    }
+
     @Test fun whatIsDrawnOnTopDecidesWhereAFingerGoes() {
         val view = looked("late", "One more")
         assertTrue(names(view).indexOf("Order bar") < names(view).indexOf("One more"))
@@ -211,7 +325,7 @@ class TouchTest {
         val view = looked("late", "Click only")
         val size = app.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds
         val above = view.list("elements").first { it.getString("head") == "North 5" }.getInt("y")
-        fun at(y: Int) = ask("act", "look" to ask("look").getInt("look"), "steps" to JSONArray().put(JSONObject().put("do", "tap").put("x", 500).put("y", y)))
+        fun at(y: Int) = ask("act", "look" to ask("look").getInt("look"), "steps" to JSONArray().put(JSONObject().put("do", "tap").put("called", "By distance").put("x", 500).put("y", y)))
         val choice = above + (64 + 80) * 1000 / size.height()
         // Beside it nothing happens, and Joy's own cursor is no sign.
         assertFalse(at(choice + 300 * 1000 / size.height()).optBoolean("nearby"))
@@ -236,6 +350,27 @@ class TouchTest {
         assertEquals("ok=1", hits())
     }
 
+    @Test fun aScreenOnItsSideIsReadAndPressedToo() {
+        // Turned while Joy is there, and back again.
+        for (n in 1..8) {
+            val side = n % 2 == 1
+            val view = looked("corners", "Plain", side)
+            // The picture is not only there, but fills the screen.
+            val bytes = android.util.Base64.decode(view.getString("image"), android.util.Base64.DEFAULT)
+            val picture = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            assertEquals("${picture.width} by ${picture.height}, turned ${app.getSystemService(android.hardware.display.DisplayManager::class.java).getDisplay(0).rotation}", side, picture.width > picture.height)
+            val seen = listOf(15 to 15, 85 to 15, 15 to 85, 85 to 85).map { (x, y) ->
+                picture.getPixel(picture.width * x / 100, picture.height * y / 100).let { p -> listOf(16, 8, 0).map { (p shr it and 255) > 127 } }
+            }
+            assertEquals(listOf(listOf(true, false, false), listOf(false, true, false), listOf(false, false, true), listOf(true, true, false)), seen)
+            assertEquals("", press(view, "Plain").optString("refused"))
+            assertEquals("plain=1", hits())
+        }
+        val sheet = looked("sheet", "OK", true)
+        assertEquals("", press(sheet, "OK").optString("refused"))
+        assertEquals("ok=1", hits())
+    }
+
     @Test fun onlyTheDialogIsOfferedWhileItIsOpen() {
         val view = looked("dialog", "OK")
         assertEquals(listOf("By distance", "OK"), names(view))
@@ -252,7 +387,7 @@ class TouchTest {
             val row = view.list("elements").first { it.getString("head") == "Row" }
             // The drawn button starts where the row ends.
             val after = ask("act", "look" to view.getInt("look"), "steps" to JSONArray().put(JSONObject().put("do", "tap")
-                .put("x", 240 * 1000 / size.width()).put("y", row.getInt("y") + (130 + 80) * 1000 / size.height())))
+                .put("called", "Drawn").put("x", 240 * 1000 / size.width()).put("y", row.getInt("y") + (130 + 80) * 1000 / size.height())))
             assertEquals("", after.optString("refused"))
         }
         assertEquals("drawn=5", hits())

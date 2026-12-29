@@ -52,6 +52,9 @@ object Ride {
     /** What is being carried out, or was last. */
     private var asked: Asked? = null
     private var doneAt = 0L
+    private var listening = Listening()
+    /** When Joy last showed that a sentence was not for him. */
+    private var passedAt = 0L
 
     fun start(request: String): Boolean {
         val ax = SkydiveWindows.instance ?: return false
@@ -69,6 +72,8 @@ object Ride {
         val mine = ++sessions
         number = mine
         asked = null
+        listening = Listening()
+        passedAt = 0L
         voice = true
         connecting = true
         running.value = true
@@ -158,78 +163,121 @@ object Ride {
         val mine = number
         val earlier = latest
         val ended = SystemClock.elapsedRealtime()
+        // He may be correcting what is being done: nothing more is decided before that is known.
+        val pending = listening
+        pending.hold()
         latest = scope.launch {
-            var failure: String? = null
-            val text = try {
-                connected(ax)
-                withContext(Dispatchers.IO) { ModelServer(ax).hear(wav(sound)) }
-            } catch (e: ServerFailure) {
-                failure = e.message
-                ""
-            }
-            val understood = SystemClock.elapsedRealtime() - ended
-            Log.i(TAG, "heard ${sound.size * 1000 / Utterances.RATE} ms, understood in $understood ms")
-            // What it is about depends on what became of the sentence before it.
-            earlier?.join()
-            if (mine != number) return@launch
-            if (text.isEmpty()) {
-                if (failure != null && job?.isActive != true) job = scope.launch { tell(ax, failure) }
-                return@launch
-            }
-            val working = job?.isActive == true
-            // Shortly after a request a sentence may still be about it.
-            val about = asked?.takeIf { working || SystemClock.elapsedRealtime() - doneAt < FOLLOWS_MS }
-            val meaning = try {
-                withContext(Dispatchers.IO) {
-                    val server = ModelServer(ax)
-                    if (working && text == about?.first) Heard.NONE else sort(text, about?.words, working) { server.ask(it, false) }
-                }
-            } catch (e: ServerFailure) {
-                // Nobody can tell whether it was said to Joy or only a sound: it is not carried out.
-                Record(ax.noBackupFilesDir).add("heard", "words" to text, "failed" to e.message)
-                if (mine == number && !working) job = scope.launch { tell(ax, e.message) }
-                return@launch
-            }
-            val decision = if (meaning == Heard.STOP && (job?.isActive != true || about?.ended != false || asked !== about)) Heard.NONE else meaning
-            Log.i(TAG, "taken for $decision after ${SystemClock.elapsedRealtime() - ended} ms")
-            Record(ax.noBackupFilesDir).add("heard", "words" to text, "length" to sound.size * 1000 / Utterances.RATE, "understood" to understood,
-                "about" to about?.words, "working" to working, "taken" to decision.name, "ms" to SystemClock.elapsedRealtime() - ended)
-            if (decision == Heard.NONE || mine != number) return@launch
-            if (decision == Heard.MORE && about != null) {
-                if (job?.isActive == true && !about.ended) {
-                    about.add(text)
-                    return@launch
-                }
-                val whole = try {
-                    withContext(Dispatchers.IO) { ModelServer(ax).let { server -> joined(text, about) { server.ask(it, false) } } }
-                } catch (e: ServerFailure) {
-                    if (mine == number) job = scope.launch { tell(ax, e.message) }
-                    return@launch
-                }
-                if (mine != number) return@launch
-                // Only the last message about the finished request may still be on its way.
-                job?.cancel()
-                val wish = Asked(whole).also { asked = it }
-                job = scope.launch { carryOut(ax, wish) }
-                return@launch
-            }
-            if (job?.isActive == true) {
-                ax.hands.halt()
-                outcome = "stopped"
-            }
-            // Not waited for: it may still be asking the model, but touches nothing any more.
+            try { attend(ax, sound, mine, earlier, ended) } finally { pending.release() }
+        }
+    }
+
+    private fun misunderstood(ax: SkydiveWindows, message: String?) {
+        if (job?.isActive == true) {
+            ax.hands.halt()
             job?.cancel()
-            // A request that was stopped is over: nothing said later is about it.
             asked = null
-            if (decision == Heard.NEW) {
-                val wish = Asked(text).also { asked = it }
-                job = scope.launch { carryOut(ax, wish) }
+            outcome = "stopped"
+        }
+        job = scope.launch { tell(ax, message ?: "말씀을 확인하지 못해 멈췄어요. 다시 말씀해 주세요.") }
+    }
+
+    private suspend fun attend(ax: SkydiveWindows, sound: ShortArray, mine: Int, earlier: Job?, ended: Long) {
+        var failure: String? = null
+        val text = try {
+            connected(ax)
+            withContext(Dispatchers.IO) { ModelServer(ax).hear(wav(sound)) }
+        } catch (e: ServerFailure) {
+            failure = e.message
+            ""
+        }
+        val understood = SystemClock.elapsedRealtime() - ended
+        Log.i(TAG, "heard ${sound.size * 1000 / Utterances.RATE} ms, understood in $understood ms")
+        // What it is about depends on what became of the sentence before it.
+        earlier?.join()
+        if (mine != number) return
+        if (text.isEmpty()) {
+            if (failure != null) misunderstood(ax, failure)
+            return
+        }
+        val working = job?.isActive == true
+        // Shortly after a request a sentence may still be about it.
+        val about = asked?.takeIf { working || SystemClock.elapsedRealtime() - doneAt < FOLLOWS_MS }
+        val meaning = try {
+            withContext(Dispatchers.IO) {
+                val server = ModelServer(ax)
+                if (working && text == about?.words) Heard.NONE else sort(text, about?.words, working) { server.ask(it, false) }
             }
+        } catch (e: ServerFailure) {
+            // Nobody can tell whether it was said to Joy or only a sound: it is not carried out.
+            Record(ax.noBackupFilesDir).add("heard", "words" to text, "failed" to e.message)
+            if (mine == number) misunderstood(ax, e.message)
+            return
+        }
+        val decision = if (meaning == Heard.STOP && (job?.isActive != true || about?.ended != false || asked !== about)) Heard.NONE else meaning
+        Log.i(TAG, "taken for $decision after ${SystemClock.elapsedRealtime() - ended} ms")
+        Record(ax.noBackupFilesDir).add("heard", "words" to text, "length" to sound.size * 1000 / Utterances.RATE, "understood" to understood,
+            "about" to about?.words, "working" to working, "taken" to decision.name, "ms" to SystemClock.elapsedRealtime() - ended)
+        if (mine != number) return
+        if (decision == Heard.NONE) {
+            // Not a word, since it may have been the radio; and not at every sentence of others who go on talking.
+            if (text != about?.words && SystemClock.elapsedRealtime() - passedAt > PASSES_MS) {
+                passedAt = SystemClock.elapsedRealtime()
+                ax.hands.pass()
+            }
+            return
+        }
+        if (decision == Heard.MORE && about != null) {
+            if (job?.isActive == true && !about.ended) {
+                val whole = try {
+                    withContext(Dispatchers.IO) { ModelServer(ax).let { server -> changed(text, about) { server.ask(it, false) } } }
+                } catch (e: ServerFailure) {
+                    if (mine == number) misunderstood(ax, e.message)
+                    return
+                }
+                if (whole.isBlank()) {
+                    if (mine == number) misunderstood(ax, null)
+                    return
+                }
+                if (mine != number) return
+                // Unless it came to its end while the server took its time: then it is a request of its own.
+                if (!about.ended) {
+                    about.change(text, whole)
+                    Record(ax.noBackupFilesDir).add("changed", "to" to about.words)
+                    return
+                }
+            }
+            val whole = try {
+                withContext(Dispatchers.IO) { ModelServer(ax).let { server -> joined(text, about) { server.ask(it, false) } } }
+            } catch (e: ServerFailure) {
+                if (mine == number) job = scope.launch { tell(ax, e.message) }
+                return
+            }
+            if (mine != number) return
+            // Only the last message about the finished request may still be on its way.
+            job?.cancel()
+            val wish = Asked(whole).also { asked = it }
+            job = scope.launch { carryOut(ax, wish) }
+            return
+        }
+        if (job?.isActive == true) {
+            ax.hands.halt()
+            outcome = "stopped"
+        }
+        // Not waited for: it may still be asking the model, but touches nothing any more.
+        job?.cancel()
+        // A request that was stopped is over: nothing said later is about it.
+        asked = null
+        if (decision == Heard.NEW) {
+            val wish = Asked(text).also { asked = it }
+            job = scope.launch { carryOut(ax, wish) }
         }
     }
 
     /** Does what was asked and says what there is to say, and once more if he added something too late to count. */
     private suspend fun carryOut(ax: SkydiveWindows, wish: Asked) {
+        val pending = listening
+        // What was done for it before he said something else.
+        var before = emptyList<Pair<String, List<String>>>()
         while (true) {
             val began = SystemClock.elapsedRealtime()
             outcome = "working"
@@ -247,8 +295,12 @@ object Ride {
                             // Stopped just as the cursor was coming up: it goes again.
                             if (!active) ax.hands.stop()
                         }
-                    }, { messages, think -> ensureActive(); server.ask(messages, think).also { ensureActive() } }, record) { Log.i(TAG, it) }
-                    try { agent.run(wish.first) { wish.words } } finally { known = agent.heard }
+                    }, { messages, think -> ensureActive(); server.ask(messages, think).also { ensureActive() } }, record, before) { Log.i(TAG, it) }
+                    val work = currentCoroutineContext().job
+                    try { agent.run { runBlocking(work) { pending.settled() }; ensureActive(); wish.words } } finally {
+                        known = agent.heard
+                        before = agent.done()
+                    }
                 }
             } catch (e: CancellationException) {
                 record.add("cancelled", "ms" to SystemClock.elapsedRealtime() - began)
@@ -260,6 +312,7 @@ object Ride {
                 record.add("failed", "why" to e.toString())
                 "Something went wrong, so I stopped."
             }
+            pending.settled()
             currentCoroutineContext().ensureActive()
             if (known != wish.words) continue
             record.add("end", "said" to (message ?: ""), "ms" to SystemClock.elapsedRealtime() - began)
@@ -325,6 +378,7 @@ object Ride {
     private const val TAG = "Ride"
     private const val CONNECT_MS = 10_000L
     private const val FOLLOWS_MS = 30_000L
+    private const val PASSES_MS = 10_000L
 }
 
 /**

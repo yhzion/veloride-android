@@ -10,14 +10,25 @@ internal class CursorIdle {
         private const val FADE_OUT_MS = 150f
         private const val REST_MS = 240L
         private const val FADE_IN_MS = 480f
+        const val SHAKE_MS = 900f
     }
 
     private var riseAt = 0L
     private var fallAt = 0L
     private var resumeAt = 0L
+    private var shakenAt = -1L
 
     fun reset() {
         resumeAt = 0L
+        shakenAt = -1L
+    }
+
+    fun pass(now: Long) { shakenAt = now }
+
+    /** Three times to and fro, less and less. Small enough to stay where Hands leaves the cursor out of a picture. */
+    fun shake(now: Long): Float {
+        val part = (now - shakenAt) / SHAKE_MS
+        return if (shakenAt < 0 || part !in 0f..1f) 0f else (8 * (1 - part) * sin(6 * PI * part)).toFloat()
     }
 
     fun move(now: Long, duration: Long) {

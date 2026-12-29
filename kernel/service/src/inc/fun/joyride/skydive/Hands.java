@@ -3,6 +3,7 @@ package inc.fun.joyride.skydive;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityService.GestureResultCallback;
 import android.accessibilityservice.GestureDescription;
+import android.accessibilityservice.InputMethod;
 import android.app.KeyguardManager;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -27,11 +28,17 @@ import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction;
 import android.view.accessibility.AccessibilityWindowInfo;
+import android.view.inputmethod.EditorInfo;
 import android.widget.Toast;
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
@@ -39,6 +46,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -58,10 +66,35 @@ final class Hands implements AutoCloseable {
     private static final int COARSE = 4;
     /** What these words name cannot be taken back or reaches other people: left to the user's own finger. */
     private static final Pattern OWN_HAND = Pattern.compile(
-            "삭제|제거|초기화|재설정|비우기|버리기|저장 ?안 ?함|저장하지 않|보내기|전송|전화 ?걸기|통화|결제|구매|주문|송금|이체|신청|로그아웃|탈퇴|공유|게시|업로드|동의|수락|허용"
-                    + "|\\b(delete|remove|erase|reset|discard|don.t save|send|call|pay|buy|purchase|order|transfer|uninstall|log ?out|sign ?out|share|post|publish|upload|agree|accept|allow)\\b"
-                    + "|[₩$€¥]\\s?\\d|\\d\\s?원",
+            "삭제|제거|초기화|재설정|비우기|버리기|저장 ?안 ?함|저장하지 않|보내기|보내세요|발송|전송|전화 ?걸기|통화|결제|구매|주문|송금|이체|신청|로그아웃|탈퇴|공유|게시|업로드|동의|수락|허용"
+                    + "|(?:댓글|답글|답장|문의|후기|리뷰) ?(?:등록|남기기|작성 ?완료|올리기)|제출|작성 ?완료|예약 ?확정|(?:구독|입찰|응찰|후원|기부|호출|충전|결제|예매|발권|송금|납부|환불) ?하기|무료 ?체험 ?시작|택시 ?(?:호출|부르기)"
+                    + "|\\b(delete|remove|erase|reset|discard|don.t save|send|call|pay|buy|purchase|order|transfer|uninstall|log ?out|sign ?out|share|post|publish|upload|agree|accept|allow|subscribe|submit|place bid|check ?out|donate)\\b",
             Pattern.CASE_INSENSITIVE);
+    /** The same words where they need not name what a press does: a way to order that lists are filtered by, what is over, what a card tells. */
+    private static final Pattern NO_ACT = Pattern.compile(
+            "(?:포장|배달|매장|픽업|방문|전화) ?주문(?! ?(?:하기|하고|할|해|합|완료|접수|확정|확인|진행|넣기|서))|최소 ?주문(?: ?금액)?|주문 ?제작|재(?:구매|주문)율|공동 ?구매"
+                    + "|(?:주문|구매|결제|통화|송금|이체|전송|신청) ?(?:내역|목록|기록|이력|현황|조회|많은 ?순)|구매 ?(?:후기|평|리뷰)|결제 ?가능|만나서 ?결제"
+                    + "|(?:주문|구매) ?(?:가능|시(?![가-힣])|하면|하신)|(?:주문|구매)(?:수|량|자|건수)? ?\\d[\\d.,]* ?(?:[만천](?! ?원) ?\\+?|\\+|건|회|명|이상)"
+                    + "|\\d[\\d.,]* ?(?:[만천]\\+?|[만천]?명)(?: ?이상)?이? ?구매(?:했어요|함|중)?(?! ?하)"
+                    + "|\\b(?:order|purchase|call|transfer) (?:history|log|list|details?)\\b|\\bsort order\\b",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern PRICE = Pattern.compile("(?:\\b[A-Z]{1,3})?[₩￦$€¥]\\s?\\d[\\d.,]*(?:\\s?(?:USD|KRW)\\b)?|\\d[\\d.,]*\\s?(?:[십백천만억]*\\s?원|(?:USD|KRW)\\b)", Pattern.CASE_INSENSITIVE);
+    /** What stands beside a price without giving a name to anything. */
+    private static final Pattern PRICED = Pattern.compile("(?<![가-힣])(?:총액?|합계|금액|가격|할인가|정가|최저가|특가|최대|최소|[월년연주일]|부터|까지|버튼|포함|별도|부가세|배송비)(?![가-힣])"
+            + "|\\b(?:month(?:ly)?|mo|week(?:ly)?|wk|year(?:ly)?|yr|per|total|from|only|vat|button)\\b", Pattern.CASE_INSENSITIVE);
+    /** An action on a price or an order. A condition such as free cancellation is not itself a cancellation. */
+    private static final Pattern ACT = Pattern.compile("(?<!무료 )취소(?! 가능)|지우|철회|환불|확정|접수|승인|등록|올리기|요청|시작|계속|납부|입금|출금|채우기|충전(?!기| ?케이블)|매수|매도|호출|부르기|발권|구독(?!자)|입찰|응찰|체험|^대여 ?\\d|에 ?대여|예매|정기 ?후원|(?:하기|받기|할게요|하세요)(?![가-힣])"
+            + "|\\b(?:rent|confirm|request|reserve|unlock|renew|deposit|withdraw|tip|redeem|trial|go premium|cancel|refund|clear|upgrade|bid|top ?up|start(?! with)|continue)\\b",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern POSSIBLE_ACT = Pattern.compile("구독|발권|입찰|납부|출금|입금|충전|호출|체험|등록|답장|답글|댓글|남기기|올리기|\\b(?:reply|comment|reserve|renew|bid|trial)\\b", Pattern.CASE_INSENSITIVE);
+    /** A way to order that a list is filtered by, and nothing else: the owner has left these to Joy. */
+    private static final Pattern FILTER = Pattern.compile("(?:포장|배달|매장|픽업|방문) ?주문(?: ?가능)?");
+    /** From one price to another: a choice, since nothing costs both. */
+    private static final Pattern RANGE = Pattern.compile("\\d ?[십백천만억]*원?\\s?[~∼〜–-]\\s?[₩￦$€¥]?\\d");
+    /** Whose finger a press is for: {@link #ASK} where the words alone do not tell, and somebody has to say that it is harmless. */
+    static final int JOY = 0, ASK = 1, OWNER = 2;
+    /** Beside a field, these give what is typed there to somebody. */
+    private static final Pattern SENDS = Pattern.compile("보내|전송|발송|등록|답장|답글|댓글|작성 ?완료|남기기|게시|올리기|제출|공유|신청|주문(?! ?제작)|결제|구매|송금|이체|\\b(?:send|reply|comment|submit|post|publish|share|pay|order|buy|transfer)\\b", Pattern.CASE_INSENSITIVE);
     private static final String LEFT = "left to the user's own hand: ";
 
     /** Goes on by itself once pressed; a second press would start it for something else. */
@@ -76,6 +109,10 @@ final class Hands implements AutoCloseable {
     private final Handler main = new Handler(Looper.getMainLooper());
     private SkydiveOverlays overlays; // main thread only
     private boolean pressedOnce;
+    /** Words that were found to be harmless although they tell of a price or an order. */
+    private final Set<String> cleared = new HashSet<>();
+    /** What the keyboard was told about the field that was left for the one that is typed into. */
+    private EditorInfo stale;
     private long lastEvent;
     private long lastMotion;
     private volatile int motionChanges;
@@ -103,6 +140,16 @@ final class Hands implements AutoCloseable {
     private static class Refused extends Exception {
         private static final long serialVersionUID = 1;
         Refused(String why) { super(why); }
+    }
+
+    /** Refused as long as nobody has said that a press on these words is harmless. */
+    private static final class Doubt extends Refused {
+        private static final long serialVersionUID = 1;
+        final String words;
+        Doubt(String words) {
+            super(LEFT + cut(words, 40));
+            this.words = words;
+        }
     }
 
     private static final class Moved extends Refused {
@@ -136,14 +183,16 @@ final class Hands implements AutoCloseable {
 
         String label() { return String.join(" · ", words); }
 
+        String head() { return words.isEmpty() ? "" : words.iterator().next(); }
+
         boolean inside(Element other) {
             for (Element e = around; e != null; e = e.around) if (e == other) return true;
             return false;
         }
     }
 
-    /** Words that belong to nothing that can be pressed, as far as Android tells. */
-    private record Loose(Rect box, String words, int layer) {}
+    /** Words with no clickable owner. Their position in the tree can still identify their row. */
+    private record Loose(Rect box, String words, int layer, Spot spot) {}
 
     /** The brightness of a picture, {@link #COARSE} times smaller. */
     private record Grey(byte[] luma, int width, int height) {}
@@ -206,6 +255,9 @@ final class Hands implements AutoCloseable {
         stopped = true;
         synchronized (changed) { changed.notifyAll(); }
     }
+
+    /** Joy shakes his head: he heard something and takes it for nothing that was said to him. */
+    void pass() { main.post(() -> { if (overlays != null) overlays.pass(); }); }
 
     /** The end of the session: the cursor goes too. */
     void stop() {
@@ -434,10 +486,62 @@ final class Hands implements AutoCloseable {
         }
     }
 
+    /** What tells elements with the same name, or with none, from each other. */
+    private static Map<Element, String> besides(Look look) {
+        Map<Element, String> all = new IdentityHashMap<>();
+        Map<Element, List<Element>> groups = new IdentityHashMap<>();
+        for (Element e : look.elements) {
+            boolean narrow = e.box.width() * 2 < look.area.width();
+            // Of all the "add" in a column one may be called "remove": whose that is matters just as much.
+            List<Element> alike = look.elements.stream().filter(o -> o != e && o.layer == e.layer
+                    && (o.head().equals(e.head()) || narrow && o.role.equals(e.role) && inColumn(o.box, e.box))).collect(Collectors.toList());
+            if (alike.isEmpty() && !e.head().isEmpty()) continue;
+            groups.put(e, alike);
+            all.put(e, cut(beside(look, e, alike), 50));
+        }
+        // The same beside two of them tells nothing.
+        Set<Element> vain = Collections.newSetFromMap(new IdentityHashMap<>());
+        groups.forEach((e, alike) -> { if (alike.stream().anyMatch(o -> e.head().equals(o.head()) && all.get(e).equals(all.get(o)))) vain.add(e); });
+        all.keySet().removeAll(vain);
+        return all;
+    }
+
+    /** Use the nearest card or row we can identify, not a caption that may belong to the picture above. */
+    private static String beside(Look look, Element e, List<Element> alike) {
+        for (Element card = e.around; card != null; card = card.around) {
+            Element on = card;
+            if (alike.stream().anyMatch(o -> o.head().equals(e.head()) && o.inside(on))) break;
+            if (!card.words.isEmpty()) return card.label();
+        }
+        boolean columns = alike.stream().anyMatch(o -> inRow(o.box, e.box));
+        List<Loose> row = new ArrayList<>();
+        for (Loose l : look.loose) {
+            // Words that cover a good part of the screen describe a page.
+            if (l.layer != e.layer || l.box.height() > look.area.height() / 6) continue;
+            if (!inRow(l.box, e.box)) continue;
+            // With several buttons across, the nearest one can be in the next column. Require a shared parent of their own.
+            if (columns && (l.spot.parent != e.spot.parent || alike.stream().anyMatch(o -> inRow(o.box, e.box) && o.spot.parent == e.spot.parent))) continue;
+            row.add(l);
+        }
+        row.sort(Comparator.comparingInt(l -> gap(l.box, e.box)));
+        return row.stream().limit(2).sorted(Comparator.comparingInt((Loose l) -> l.box.top).thenComparingInt(l -> l.box.left)).map(Loose::words).collect(Collectors.joining(", "));
+    }
+
+    /** One under the other, and about as wide. */
+    private static boolean inColumn(Rect a, Rect b) {
+        return !inRow(a, b) && Math.abs(a.left - b.left) * 4 <= b.width() && Math.abs(a.right - b.right) * 4 <= b.width();
+    }
+
+    private static boolean inRow(Rect a, Rect b) { return (Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)) * 2 >= Math.min(a.height(), b.height()); }
+
+    /** How far apart they are from left to right; less than 0 if one is above the other. */
+    private static int gap(Rect a, Rect b) { return Math.max(a.left - b.right, b.left - a.right); }
+
     private static JSONObject tell(Look look, JSONObject out) throws JSONException {
         JSONArray elements = new JSONArray();
+        Map<Element, String> besides = besides(look);
         for (Element e : look.elements) {
-            elements.put(new JSONObject().put("role", e.role).put("label", cut(e.label(), 90)).put("head", e.words.isEmpty() ? "" : e.words.iterator().next()).put("state", e.state)
+            elements.put(new JSONObject().put("beside", besides.getOrDefault(e, "")).put("doubt", whose(e.label()) == ASK ? e.label() : "").put("role", e.role).put("label", cut(e.label(), 90)).put("head", e.head()).put("state", e.state)
                     .put("x", per(e.box.centerX(), look.area.left, look.area.width()))
                     .put("y", per(e.box.centerY(), look.area.top, look.area.height())));
         }
@@ -635,7 +739,7 @@ final class Hands implements AutoCloseable {
             if (here != null) here.words.add(words);
             else if (!covered) {
                 look.texts.add(words);
-                look.loose.add(new Loose(box, words, look.layers.size() - 1));
+                look.loose.add(new Loose(box, words, look.layers.size() - 1, spot));
             }
         }
         for (int i = 0; i < n.getChildCount(); i++) {
@@ -715,6 +819,9 @@ final class Hands implements AutoCloseable {
         if (on == null || in.getInt("look") != on.serial) throw new Refused("not the screen that was looked at");
         if (on.capture != shared()) throw new Refused("screen sharing changed");
         JSONArray steps = in.getJSONArray("steps");
+        JSONArray harmless = in.optJSONArray("cleared");
+        cleared.clear();
+        for (int i = 0; harmless != null && i < harmless.length(); i++) cleared.add(harmless.getString(i));
         long t = SystemClock.elapsedRealtime();
         long begun = t;
         long finished = t;
@@ -750,6 +857,7 @@ final class Hands implements AutoCloseable {
             }
         } catch (Refused e) {
             out.put("refused", e.getMessage());
+            if (e instanceof Doubt d) out.put("doubt", d.words);
         } catch (TimeoutException e) {
             // The finger is on its way, only the word of it is late: told as a failure, it would be done a second time.
             did++;
@@ -778,10 +886,10 @@ final class Hands implements AutoCloseable {
     private void still(Look on, JSONObject in) throws Exception {
         int[] at = point(on, in, "x", "y");
         int reach = dp(24);
-        if (on.motion == motionChanges) return;
         Look now = read(Integer.MAX_VALUE);
         if (now.window != on.window) throw new Moved();
         spare(now, at[0], at[1]);
+        if (on.motion == motionChanges) return;
         if (again(on, at[0], at[1])) return;
         Element meant = at(on, at[0], at[1]);
         Element there = at(now, at[0], at[1]);
@@ -810,8 +918,7 @@ final class Hands implements AutoCloseable {
             case "drag" -> {
                 int[] from = point(on, step, "x", "y");
                 int[] to = point(on, step, "x2", "y2");
-                // What is slid to send or to pay stands on the way or around it.
-                for (int i = 0; i <= 24; i++) spare(on, from[0] + (to[0] - from[0]) * i / 24, from[1] + (to[1] - from[1]) * i / 24);
+                checkDrag(on, from, to);
                 gesture(stroke(from[0], from[1], to[0], to[1], 450));
             }
             case "scroll" -> scroll(on, step);
@@ -819,6 +926,9 @@ final class Hands implements AutoCloseable {
             case "type" -> type(on, step);
             case "enter" -> {
                 AccessibilityNodeInfo input = ax.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                if (input != null && (input.getWindowId() != on.window || sends(input))) throw new Refused(LEFT + "enter, which sends what is typed here");
+                if (input != null && (!input.refresh() || !input.isFocused() || !input.isEditable())) throw new Moved();
+                shared();
                 if (input == null || !input.performAction(AccessibilityAction.ACTION_IME_ENTER.getId())) throw new Refused("no text field to confirm");
             }
             case "back" -> ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
@@ -937,21 +1047,74 @@ final class Hands implements AutoCloseable {
         return found;
     }
 
-    /** Words for the user's own finger that belong to no element but stand at this point; null if there are none. */
-    private static String kept(Look on, int x, int y) {
+    /** Words that keep Joy from pressing here and belong to no element; null if there are none. */
+    private String kept(Look on, int x, int y) {
         int layer = on.layerAt(x, y);
         // Words that cover a good part of the screen describe a page, not a button.
-        for (Loose l : on.loose)
-            if ((layer < 0 || l.layer == layer) && l.box.contains(x, y) && l.box.height() < on.area.height() / 6 && OWN_HAND.matcher(l.words).find()) return l.words;
+        for (Loose l : on.loose) {
+            if (layer >= 0 && l.layer != layer || !l.box.contains(x, y) || l.box.height() >= on.area.height() / 6) continue;
+            int who = whose(l.words);
+            if (who == OWNER || who == ASK && !cleared.contains(l.words)) return l.words;
+        }
         return null;
     }
 
-    /** Refuses a point whose words say that it is for the user's own finger, also where Android reports no button. */
-    private static void spare(Look on, int x, int y) throws Refused {
+    /** Whose finger a press on something with these words is for. */
+    static int whose(String label) {
+        if (FILTER.matcher(label).matches()) return JOY;
+        // A button can expose the number and currency as separate children.
+        String text = label.replace(" · ", " ");
+        String left = NO_ACT.matcher(text).replaceAll(" ");
+        if (OWN_HAND.matcher(left).find()) return OWNER;
+        boolean price = PRICE.matcher(left).find();
+        if (!price && left.equals(text)) return POSSIBLE_ACT.matcher(text).find() ? ASK : JOY;
+        if (price && PRICE.matcher(left.strip()).matches() && (text.startsWith("최소주문") || text.startsWith("최소 주문"))) return ASK;
+        if (ACT.matcher(left).find()) return OWNER;
+        // A card tells what it is besides what it costs. What names nothing but a price is a button that takes it.
+        if (price && !RANGE.matcher(left).find() && PRICED.matcher(PRICE.matcher(left).replaceAll(" ")).replaceAll(" ").codePoints().noneMatch(Character::isLetter)) return OWNER;
+        return ASK;
+    }
+
+    /** Refuses what is for the user's own finger, and what may be as long as nobody has said that it is harmless. */
+    private void spare(String words) throws Refused {
+        int whose = whose(words);
+        if (whose == OWNER) throw new Refused(LEFT + cut(words, 40));
+        if (whose == ASK && !cleared.contains(words)) throw new Doubt(words);
+    }
+
+    /** The same for a point, also where Android reports no button. */
+    private void spare(Look on, int x, int y) throws Refused {
         Element e = at(on, x, y);
-        if (e != null && OWN_HAND.matcher(e.label()).find()) throw new Refused(LEFT + cut(e.label(), 40));
+        if (e != null) spare(e.label());
         String words = kept(on, x, y);
-        if (words != null) throw new Refused(LEFT + cut(words, 40));
+        if (words != null) spare(words);
+    }
+
+    private Look current(Look on) throws Refused {
+        Look now = read(Integer.MAX_VALUE);
+        if (now.window != on.window || !now.area.equals(on.area)) throw new Moved();
+        return now;
+    }
+
+    /** A drag can submit at either end or anywhere along its path. Check even thin controls between the endpoints. */
+    private void checkDrag(Look on, int[] from, int[] to) throws Refused {
+        Look now = current(on);
+        for (Look view : List.of(on, now)) {
+            for (Element e : view.elements) if (crosses(e.box, from, to)) spare(e.label());
+            for (Loose l : view.loose) if (l.box.height() < view.area.height() / 6 && crosses(l.box, from, to)) spare(l.words);
+        }
+    }
+
+    private static boolean crosses(Rect box, int[] a, int[] b) {
+        if (box.contains(a[0], a[1]) || box.contains(b[0], b[1])) return true;
+        int left = Math.max(box.left, Math.min(a[0], b[0]));
+        int right = Math.min(box.right, Math.max(a[0], b[0]));
+        if (left > right) return false;
+        if (a[0] == b[0]) return Math.max(a[1], b[1]) >= box.top && Math.min(a[1], b[1]) <= box.bottom;
+        double slope = (double) (b[1] - a[1]) / (b[0] - a[0]);
+        double y1 = a[1] + (left - a[0]) * slope;
+        double y2 = a[1] + (right - a[0]) * slope;
+        return Math.max(y1, y2) >= box.top && Math.min(y1, y2) <= box.bottom;
     }
 
     /** Where a finger reaches this element and nothing else: its middle, or else the largest part that is free. Null if there is none. */
@@ -966,7 +1129,7 @@ final class Hands implements AutoCloseable {
         for (Element other : now.elements) {
             if (other == e || other.layer != e.layer || e.inside(other) || !other.inside(e) && over(e, other) > 0) continue;
             // It may stand on this one, like a button on a map, or lie under it: see unsure().
-            if (behind(now, other, e) && !OWN_HAND.matcher(other.label()).find()) continue;
+            if (behind(now, other, e) && whose(other.label()) == JOY) continue;
             free.op(other.box, Region.Op.DIFFERENCE);
         }
         int[] at = {e.box.centerX(), e.box.centerY()};
@@ -1035,13 +1198,19 @@ final class Hands implements AutoCloseable {
         boolean touch = !on.systemPanel;
         if (in.has("id")) {
             e = element(on, in);
+            spare(e.label());
+            Look now = current(on);
+            Element there = now.elements.stream().filter(n -> n.node.equals(e.node)).findFirst().orElseThrow(Moved::new);
+            spare(there.label());
+            if (!e.box.equals(there.box) || !there.state.equals(e.state)) throw new Moved();
+            if (!ticked(e.label(), there.label(), now.at - on.at) && !(again(on, there.box.centerX(), there.box.centerY()) && renumbered(e.label(), there.label()))) throw new Moved();
+            String row = besides(on).get(e);
+            if (row != null && !row.isEmpty()) {
+                String currentRow = besides(now).get(there);
+                if (!row.equals(currentRow)) throw new Moved();
+            }
             at = null;
             if (touch) {
-                // What is on top of it at this moment counts, also what the model was not told about.
-                Look now = read(Integer.MAX_VALUE);
-                Element there = null;
-                for (Element n : now.elements) if (n.node.equals(e.node)) there = n;
-                if (now.window != on.window || there == null) throw new Moved();
                 at = exposed(now, there);
                 if (at != null && (hold ? there.node.isLongClickable() : there.node.isClickable()) && unsure(now, there) != in.optBoolean("again")) at = null;
             }
@@ -1050,12 +1219,15 @@ final class Hands implements AutoCloseable {
         } else {
             at = point(on, in, "x", "y");
             spare(on, at[0], at[1]);
-            e = at(on, at[0], at[1]);
+            Look now = current(on);
+            spare(now, at[0], at[1]);
+            e = at(now, at[0], at[1]);
             // Where Android knows of no button, it is one by what the model reads on it.
             String called = in.optString("called");
-            if (OWN_HAND.matcher(called).find()) throw new Refused(LEFT + cut(called, 40));
+            if (called.isBlank() && (e == null || e.label().isEmpty())) throw new Refused("name what is drawn at this point before pressing it");
+            spare(called);
         }
-        if (e != null && OWN_HAND.matcher(e.label()).find()) throw new Refused(LEFT + cut(e.label(), 40));
+        if (e != null) spare(e.label());
         String name = e != null ? e.label() : in.optString("called");
         boolean once = ONCE.matcher(name).find();
         // Unless nothing at all came of the first press.
@@ -1083,6 +1255,44 @@ final class Hands implements AutoCloseable {
         }
     }
 
+    /** Whether the enter key of this field gives what is typed to somebody, as in a chat. */
+    private boolean sends(AccessibilityNodeInfo input) throws Refused {
+        int type = input.getInputType();
+        if (!input.isEditable() || input.isPassword() || sensitive(type)) return true;
+        InputMethod method = ax.getInputMethod();
+        EditorInfo field = method == null ? null : method.getCurrentInputEditorInfo();
+        long until = SystemClock.elapsedRealtime() + 500;
+        // The keyboard can add suggestion flags. Class, variation and line mode must still match the focused field.
+        int relevant = InputType.TYPE_MASK_CLASS | InputType.TYPE_MASK_VARIATION | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
+        while (method != null && (field == null || field == stale || ((field.inputType ^ type) & relevant) != 0
+                || !String.valueOf(input.getPackageName()).equals(field.packageName)
+                || field.hintText != null && input.getHintText() != null && !field.hintText.toString().contentEquals(input.getHintText()))) {
+            if (SystemClock.elapsedRealtime() >= until) return true;
+            SystemClock.sleep(30);
+            field = method.getCurrentInputEditorInfo();
+        }
+        if (field == null || field.actionLabel != null && (SENDS.matcher(field.actionLabel).find() || whose(field.actionLabel.toString()) != JOY)) return true;
+        int key = field.imeOptions & EditorInfo.IME_MASK_ACTION;
+        if (key == EditorInfo.IME_ACTION_SEND) return true;
+        boolean address = (type & (InputType.TYPE_MASK_CLASS | InputType.TYPE_MASK_VARIATION)) == (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        if (address && key == EditorInfo.IME_ACTION_GO) return false;
+        // In a field of several lines it is a new line or, in a chat, the message; nothing tells which.
+        if (input.isMultiLine()) return true;
+        // Others do not say so either, and Android itself then calls it "next" or "done". There the button that does it stands beside the field or right under it.
+        Look now = read(Integer.MAX_VALUE);
+        // From the same look as what is around it: the keyboard may just be pushing everything up.
+        Rect box = now.elements.stream().filter(e -> e.node.equals(input)).map(e -> e.box).findFirst().orElse(null);
+        if (box == null) return true;
+        Rect near = new Rect(0, box.top, Integer.MAX_VALUE, box.bottom + dp(48));
+        for (Element e : now.elements) {
+            if (e.node.equals(input) || e.node.isEditable() || !Rect.intersects(near, e.box)) continue;
+            if (SENDS.matcher(e.label()).find()) return true;
+            if (e.label().isEmpty() && e.box.left <= box.right + dp(72) && e.box.right >= box.left - dp(72)) return true;
+        }
+        for (Loose l : now.loose) if (Rect.intersects(near, l.box) && SENDS.matcher(l.words).find()) return true;
+        return false;
+    }
+
     private static boolean sensitive(int type) {
         return switch (type & (InputType.TYPE_MASK_CLASS | InputType.TYPE_MASK_VARIATION)) {
             case 0x81, 0x91, 0xe1, 0x12 -> true; // password, visible password, web password, numeric password
@@ -1094,6 +1304,8 @@ final class Hands implements AutoCloseable {
         Element e = element(on, in);
         if (!e.node.isEditable() || e.node.isPassword() || sensitive(e.node.getInputType())) throw new Refused("not a text field for this");
         shared();
+        InputMethod method = ax.getInputMethod();
+        stale = e.node.isFocused() || method == null ? null : method.getCurrentInputEditorInfo();
         e.node.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
         Bundle text = new Bundle();
         shared();

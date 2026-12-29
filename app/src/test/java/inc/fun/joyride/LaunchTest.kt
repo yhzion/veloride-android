@@ -49,6 +49,12 @@ class LaunchTest {
         assertEquals(listOf("example.bird/Main", "example.bird/Main"), opened)
     }
 
+    @Test fun aCorrectionToLaunchOnlyPreservesTheTaskDespiteEarlierActions() {
+        val history = listOf("알림 찾아 줘" to listOf("open 설정 -> done"))
+        assertNull(Agent(::phone, replies("APP Tori"), before = history).run("Open Tori"))
+        assertEquals(listOf("example.bird/Main"), opened)
+    }
+
     @Test fun aMissingNameNeedsNeitherTheScreenNorTheCatalog() {
         val agent = Agent({ order ->
             assertEquals("start", order.getString("op"))
@@ -91,9 +97,9 @@ class LaunchTest {
         val wish = Asked(request)
         val model = replies("APP 토리", "Tori", "Tori = 토리")
         val agent = Agent(::phone, { messages, think -> model(messages, think).also {
-            if (it == "Tori = 토리") wish.add("아니 다른 거")
+            if (it == "Tori = 토리") wish.change("아니 다른 거")
         } })
-        agent.run(request) { wish.words }
+        agent.run { wish.words }
         assertTrue(opened.isEmpty())
         assertNotEquals(wish.words, agent.heard)
     }
