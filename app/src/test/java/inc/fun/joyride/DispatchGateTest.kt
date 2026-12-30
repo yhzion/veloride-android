@@ -3,14 +3,17 @@ package inc.`fun`.joyride.skydive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -150,6 +153,40 @@ class DispatchGateTest {
             assertEquals(1, sent.get())
             assertFalse(ticket.grant())
         }
+    }
+
+    @Test fun `a throwing effect fails its caller, not the queue, and never runs twice`() {
+        val boom = IllegalArgumentException("boom")
+        val sent = AtomicInteger()
+        val effect = Runnable {
+            sent.incrementAndGet()
+            throw boom
+        }
+        val ticket = DispatchGate().ticket()
+        val calls = listOf<() -> Unit>(
+            { ticket.handOff({ queue.put(it) }, effect) },
+            { DispatchGate.runOn({ queue.put(it) }, effect) },
+        )
+        for ((index, call) in calls.withIndex()) {
+            val result = pool.submit(Callable { call() })
+            val callback = queued()
+            // Would throw here if the failure leaked to the queue's thread.
+            callback.run()
+            callback.run()
+            val failure = assertThrows(ExecutionException::class.java) { result.get(5, TimeUnit.SECONDS) }.cause
+            assertTrue(failure is IllegalStateException)
+            assertSame(boom, failure?.cause)
+            assertEquals(index + 1, sent.get())
+        }
+    }
+
+    @Test fun `a post that is not taken fails at once, and its effect never runs`() {
+        val sent = AtomicInteger()
+        val effect = Runnable { sent.incrementAndGet() }
+        val rejecting = DispatchGate.posting { false }
+        assertThrows(RejectedExecutionException::class.java) { DispatchGate().ticket().handOff(rejecting, effect) }
+        assertThrows(RejectedExecutionException::class.java) { DispatchGate.runOn(rejecting, effect) }
+        assertEquals(0, sent.get())
     }
 
     @Test fun `no grant is won after a hold on another thread has returned`() {

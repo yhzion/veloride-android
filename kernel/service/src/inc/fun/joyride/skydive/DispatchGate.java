@@ -1,12 +1,15 @@
 package inc.fun.joyride.skydive;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 
 /**
  * Orders what reaches the phone against what is said meanwhile. A hold, a release, a stop and a grant each are one
@@ -35,6 +38,40 @@ final class DispatchGate {
     Ticket ticket() {
         State now = state.get();
         return new Ticket(this, now.holds == 0 && !now.stopped ? now.epoch : -1);
+    }
+
+    /** A queue over a post that answers false when it does not take the work, as Android's Handler does. */
+    static Executor posting(Predicate<Runnable> post) {
+        return work -> {
+            if (!post.test(work)) throw new RejectedExecutionException("the queue did not take the work");
+        };
+    }
+
+    /**
+     * For an effect that no order stands behind: queues it and waits until it has run, once. What it throws is thrown
+     * here, not on the thread of the queue. Not to be called on that thread.
+     */
+    static void runOn(Executor queue, Runnable effect) {
+        AtomicBoolean taken = new AtomicBoolean();
+        CompletableFuture<Void> done = new CompletableFuture<>();
+        queue.execute(() -> {
+            if (!taken.compareAndSet(false, true)) return;
+            try {
+                effect.run();
+                done.complete(null);
+            } catch (Throwable e) {
+                done.completeExceptionally(e);
+            }
+        });
+        try {
+            done.join();
+        } catch (CompletionException e) {
+            throw failed(e.getCause());
+        }
+    }
+
+    private static IllegalStateException failed(Throwable cause) {
+        return new IllegalStateException("queued effect failed: " + cause, cause);
     }
 
     static final class Ticket {
@@ -68,7 +105,7 @@ final class DispatchGate {
         /**
          * Queues {@code effect}, which is granted only when its turn comes, and waits for that. False if it was
          * refused: then it has not run and never will. A hold or a stop ends the wait for a turn that has not come.
-         * Not to be called on the thread of the queue.
+         * What the effect throws is thrown here, not on the thread of the queue. Not to be called on that thread.
          */
         boolean handOff(Executor queue, Runnable effect) throws InterruptedException {
             AtomicBoolean taken = new AtomicBoolean();
@@ -78,8 +115,9 @@ final class DispatchGate {
                 boolean granted = grant();
                 try {
                     if (granted) effect.run();
-                } finally {
                     done.complete(granted);
+                } catch (Throwable e) {
+                    done.completeExceptionally(e);
                 }
             });
             try {
@@ -90,7 +128,7 @@ final class DispatchGate {
                         // Only a turn that has not come is given up. One that runs may have been granted.
                         if (!valid() && taken.compareAndSet(false, true)) return false;
                     } catch (ExecutionException e) {
-                        throw new IllegalStateException(e);
+                        throw failed(e.getCause());
                     }
                 }
             } finally {
