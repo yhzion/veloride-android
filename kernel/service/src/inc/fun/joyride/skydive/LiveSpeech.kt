@@ -14,13 +14,16 @@ internal data class SpeechContext(val session: Int, val request: Asked?, val rev
 private const val MOST_WAITING = 4
 /** How often a sentence is understood again because what it may be about has changed meanwhile. */
 private const val MOST_AGAIN = 2
+/** The id of a [Speech.Reset] for sound that came faster than it could be taken. Any other reset is silent. */
+private const val OVERLOAD = -1L
 
 private fun Heard.cancels() = this == Heard.STOP || this == Heard.NEW
 
-private fun SpeechContext.sameWork(other: SpeechContext) =
-    session == other.session && request === other.request && working == other.working && owner === other.owner
+/** A request is being carried out, and what is said may still be about it. */
+private val SpeechContext.live get() = working && request?.ended == false
 
-private fun SpeechContext.same(other: SpeechContext) = sameWork(other) && revision === other.revision
+private fun SpeechContext.same(other: SpeechContext) = session == other.session && request === other.request &&
+    revision === other.revision && working == other.working && owner === other.owner
 
 /**
  * Understands what is said while it is said, and hands on what was meant once it has ended. From its onset until it
@@ -38,6 +41,8 @@ internal class LiveSpeech(
     /** With null, the work is to be stopped and he is to say it again. */
     private val failed: (Throwable?) -> Unit,
     private val timing: (String) -> Unit = {},
+    /** Sorts unfinished words in place of [classify]. When it fails there is no guess, and [classify] is not tried. */
+    private val previewClassify: (suspend (String, SpeechContext, VoiceCall) -> Heard)? = null,
 ) {
     private class Guess(val words: String, val context: SpeechContext, val meaning: Heard)
 
@@ -50,6 +55,10 @@ internal class LiveSpeech(
         /** The unfinished words that were last asked about, and what came of that. */
         var asked: Pair<String, SpeechContext>? = null
         var guess: Guess? = null
+        /** It was cut off: nothing of it is understood, and in its turn he is asked to say it again. */
+        var cutOff = false
+        /** It cancels or replaces, with no request alive: it lets the sentences before it be understood first. */
+        var overtaking = false
 
         fun letGo() {
             release?.also { release = null }?.invoke()
@@ -106,7 +115,7 @@ internal class LiveSpeech(
                 quiet(it)
                 abandon(it)
             }
-            is Speech.Reset -> reset()
+            is Speech.Reset -> if (event.id == OVERLOAD) overload() else reset()
         }
     }
 
@@ -149,7 +158,10 @@ internal class LiveSpeech(
         utterance.asked = words to context
         guesses.cancel(utterance)
         guesses.offer(utterance) { calls ->
-            val meaning = classify(words, context, calls, null)
+            // It may have waited for its place: by now these words may be for no model of the owner's own.
+            val now = state()
+            if (speaking[utterance.id] !== utterance || !now.local || !now.same(context)) return@offer
+            val meaning = previewClassify?.let { it(words, context, calls) } ?: classify(words, context, calls, null)
             if (!calls.cancelled && speaking[utterance.id] === utterance) utterance.guess = Guess(words, context, meaning)
         }
     }
@@ -162,19 +174,55 @@ internal class LiveSpeech(
     private fun ended(utterance: Utterance, sound: ShortArray, truncated: Boolean) {
         quiet(utterance)
         timing("speech ${utterance.id} ended after ${since(utterance.began)} ms")
-        // A sentence that was cut off is no instruction, and neither is one too many.
-        if (truncated || waiting.size == MOST_WAITING) return giveUp(utterance)
+        // A sentence that was cut off is no instruction, and takes nothing from those said before it.
+        if (truncated) return askAgain(utterance)
+        // One too many gives up all of them.
+        if (waiting.count { !it.cutOff } == MOST_WAITING) {
+            val all = waiting + utterance
+            waiting.clear()
+            return giveUp(all)
+        }
         waiting += utterance
         val job = scope.launch(start = CoroutineStart.LAZY) { understand(utterance, sound) }.releasing(utterance.trace)
         utterance.job = job
         job.start()
     }
 
-    /** Nothing of what waits is carried out: he is asked, once, to say it again. */
-    private fun giveUp(last: Utterance) {
-        val all = waiting + last
+    /** Puts [utterance] in line to be asked for again. One such question is enough, at the place of the latest. */
+    private fun askAgain(utterance: Utterance) {
+        val earlier = waiting.find { it.cutOff }
+        utterance.cutOff = true
+        waiting += utterance
+        if (earlier != null) {
+            waiting.remove(earlier)
+            abandon(earlier)
+        }
+        settle()
+    }
+
+    /** Asks for a sentence that was cut off, once all that was said before it is disposed of. */
+    private fun settle() {
+        val cut = waiting.firstOrNull()?.takeIf { it.cutOff } ?: return
+        // What cancels or replaces is about to go ahead, and makes the question needless.
+        if (waiting.getOrNull(1)?.overtaking == true) return
+        waiting.remove(cut)
+        if (state().session == cut.session) failed(null)
+        abandon(cut)
+    }
+
+    private fun overload() {
+        val all = waiting + speaking.values
         waiting.clear()
-        all.forEach { it.calls.cancel() }
+        speaking.clear()
+        giveUp(all)
+    }
+
+    /** Nothing of [all] is carried out: he is asked, once, to say it again. */
+    private fun giveUp(all: List<Utterance>) {
+        all.forEach {
+            quiet(it)
+            it.calls.cancel()
+        }
         // Everything is still held, so that nothing goes on before the old work is stopped.
         failed(null)
         all.asReversed().forEach(::abandon)
@@ -205,18 +253,26 @@ internal class LiveSpeech(
             var again = 0
             while (true) {
                 ensureWanted(utterance)
-                // What cancels or replaces waits for nothing; the rest is taken in the order in which it was said.
+                // What cancels or replaces a live request waits for nothing; the rest is taken in the order in which
+                // it was said. With no request alive, what sounds new may only correct what was said just before.
                 if (!meaning.cancels()) turn(utterance)
+                else if (!context.live && !state().live) sentencesBefore(utterance)
                 val now = state()
                 if (now.session != utterance.session) return
-                val unchanged = if (meaning.cancels()) context.sameWork(now) else context.same(now)
+                val unchanged = context.same(now)
                 context = now
                 if (unchanged) break
-                if (++again > MOST_AGAIN) return failed(null)
+                if (++again > MOST_AGAIN) {
+                    // A question that is already due asks for this one too.
+                    if (waiting.none { it.cutOff }) failed(null)
+                    return
+                }
                 meaning = meant(utterance, words, context)
             }
             timing("speech ${utterance.id} intent ${since(began)} ms" + if (guessed != null && again == 0) ", guessed" else "")
             if (meaning.cancels()) supersede(utterance)
+            ensureWanted(utterance)
+            currentCoroutineContext().ensureActive()
             commit(words, meaning, context, utterance.calls, utterance.trace)
             timing("speech ${utterance.id} acted ${since(began)} ms")
         } catch (e: Exception) {
@@ -227,6 +283,7 @@ internal class LiveSpeech(
             if (state().session == utterance.session) failed(e)
         } finally {
             waiting.remove(utterance)
+            settle()
             utterance.letGo()
         }
     }
@@ -244,11 +301,23 @@ internal class LiveSpeech(
 
     /** Waits until all that was said before [utterance] is disposed of. */
     private suspend fun turn(utterance: Utterance) {
+        utterance.overtaking = false
         while (true) {
             ensureWanted(utterance)
+            settle()
             val first = waiting.first()
             if (first === utterance) return
             first.over.join()
+        }
+    }
+
+    /** Waits for the sentences said before [utterance], but not for the question about one that was cut off. */
+    private suspend fun sentencesBefore(utterance: Utterance) {
+        utterance.overtaking = true
+        while (true) {
+            ensureWanted(utterance)
+            val before = waiting.takeWhile { it !== utterance }.firstOrNull { !it.cutOff } ?: return
+            before.over.join()
         }
     }
 

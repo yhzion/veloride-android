@@ -11,6 +11,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 class LiveSpeechTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -26,7 +27,9 @@ class LiveSpeechTest {
     private class Done(val words: String, val meaning: Heard, val context: SpeechContext)
 
     /** Every answer is given by the test, so the order of all that happens is the test's. */
-    private class Rig(local: Boolean = false, private val replay: Replay? = null) {
+    private class Rig(local: Boolean = false, private val replay: Replay? = null,
+                      /** Calls return only when answered, however long ago they were given up. */
+                      private val stubborn: Boolean = false, previewed: Boolean = false) {
         val request = Asked("find shoes")
         var context = SpeechContext(1, request, request.revision, true, Any(), local)
         val recognitions = mutableListOf<Recognition>()
@@ -37,8 +40,20 @@ class LiveSpeechTest {
         /** Keeps a commit of these words suspended. */
         val gates = mutableMapOf<String, CompletableDeferred<Unit>>()
         var onCommit: (String) -> Unit = {}
+        var onFailure: () -> Unit = {}
+        /** Commits and failures in the order in which they came. */
+        val log = mutableListOf<String>()
+        val previewSortings = mutableListOf<Sorting>()
         var held = 0
         var releases = 0
+
+        private val previewer: suspend (String, SpeechContext, VoiceCall) -> Heard = { words, context, calls ->
+            answered(Sorting(words, context, calls, null).also { previewSortings += it }.meaning)
+        }
+
+        private suspend fun <T> answered(answer: Deferred<T>): T =
+            if (stubborn) withContext(NonCancellable) { answer.await() } else answer.await()
+
         val speech = LiveSpeech(
             CoroutineScope(SupervisorJob() + Dispatchers.Unconfined), { context },
             {
@@ -52,19 +67,25 @@ class LiveSpeechTest {
                 }
                 release
             },
-            { sound, preview, calls, trace -> Recognition(sound[0].toInt(), preview, calls, trace).also { recognitions += it }.words.await() },
-            { words, context, calls, trace -> Sorting(words, context, calls, trace).also { sortings += it }.meaning.await() },
+            { sound, preview, calls, trace ->
+                answered(Recognition(sound[0].toInt(), preview, calls, trace).also { recognitions += it }.words)
+            },
+            { words, context, calls, trace -> answered(Sorting(words, context, calls, trace).also { sortings += it }.meaning) },
             { replay?.open() },
             { words, meaning, context, _, _ ->
                 gates[words]?.await()
                 currentCoroutineContext().ensureActive()
                 commits += Done(words, meaning, context)
+                log += words
                 onCommit(words)
             },
             {
                 heldAtFailure += held
                 failures += it
+                log += "failed"
+                onFailure()
             },
+            previewClassify = previewer.takeIf { previewed },
         )
 
         fun onset(id: Long) = speech.accept(Speech.Onset(id))
@@ -111,13 +132,18 @@ class LiveSpeechTest {
         val previewing = CountDownLatch(1)
         val recognizing = CountDownLatch(1)
         val answer = CountDownLatch(1)
+        val returned = CountDownLatch(1)
+        val entered = AtomicLong()
+        var sent = 0L
         val speech = LiveSpeech(
             CoroutineScope(SupervisorJob() + serial), { SpeechContext(1, null, null, true, null) }, { {} },
             { _, preview, _, _ ->
+                if (!preview) entered.set(System.nanoTime())
                 withContext(Dispatchers.IO) {
                     if (preview) {
                         previewing.countDown()
                         answer.await(10, TimeUnit.SECONDS)
+                        returned.countDown()
                     } else recognizing.countDown()
                     ""
                 }
@@ -130,9 +156,14 @@ class LiveSpeechTest {
                 speech.accept(Speech.Partial(1, ShortArray(1)))
             }
             assertTrue(previewing.await(5, TimeUnit.SECONDS))
-            runBlocking(serial) { speech.accept(Speech.Final(1, ShortArray(1))) }
+            runBlocking(serial) {
+                sent = System.nanoTime()
+                speech.accept(Speech.Final(1, ShortArray(1)))
+            }
             assertTrue(recognizing.await(5, TimeUnit.SECONDS))
-            assertEquals(1L, answer.count)
+            assertEquals(1L, returned.count)
+            // Reported, not asserted: a loaded build machine says nothing about the phone.
+            println("final dispatched in ${(entered.get() - sent) / 1_000_000.0} ms with the preview blocked (plan: < 150 ms)")
         } finally {
             answer.countDown()
             executor.shutdown()
@@ -306,6 +337,236 @@ class LiveSpeechTest {
         assertEquals(listOf<Throwable?>(null), rig.failures)
         assertEquals(listOf(1), rig.heldAtFailure)
         assertEquals(0, rig.held)
+    }
+
+    private fun cutOff(rig: Rig, id: Long) {
+        rig.onset(id)
+        rig.end(id, truncated = true)
+    }
+
+    @Test fun cutOffSentenceWaitsForAStalledOlderOne() {
+        val rig = Rig()
+        rig.say(1)
+        cutOff(rig, 2)
+        assertTrue(rig.failures.isEmpty())
+        assertEquals(1, rig.recognitions.size)
+        assertFalse(rig.recognitions[0].calls.cancelled)
+        assertEquals(2, rig.held)
+        rig.understood("black ones", Heard.MORE)
+        assertEquals(listOf("black ones", "failed"), rig.log)
+        // The older one lets go only after the question has been put.
+        assertEquals(listOf(2), rig.heldAtFailure)
+        assertEquals(0, rig.held)
+        assertEquals(2, rig.releases)
+    }
+
+    @Test fun severalCutOffSentencesAreAskedForOnce() {
+        val rig = Rig()
+        rig.say(1)
+        cutOff(rig, 2)
+        cutOff(rig, 3)
+        assertEquals(1, rig.releases)
+        rig.understood("black ones", Heard.MORE)
+        assertEquals(listOf("black ones", "failed"), rig.log)
+        assertEquals(3, rig.releases)
+        assertEquals(0, rig.held)
+    }
+
+    @Test fun laterStopOrNewTakesThePlaceOfTheQuestion() {
+        for (meaning in listOf(Heard.STOP, Heard.NEW)) {
+            val rig = Rig()
+            rig.say(1)
+            cutOff(rig, 2)
+            rig.say(3)
+            rig.understood("enough", meaning)
+            assertEquals(listOf("enough" to meaning), rig.taken)
+            rig.recognitions[0].words.complete("late")
+            assertTrue(rig.failures.isEmpty())
+            assertEquals(3, rig.releases)
+            assertEquals(0, rig.held)
+        }
+    }
+
+    @Test fun cutOffSentencesTakeNoPlaceAmongThoseWaiting() {
+        val rig = Rig()
+        for (id in 1L..4L) rig.say(id)
+        cutOff(rig, 5)
+        assertTrue(rig.failures.isEmpty())
+        assertTrue(rig.recognitions.none { it.calls.cancelled })
+        rig.say(6)
+        assertEquals(listOf<Throwable?>(null), rig.failures)
+        assertEquals(6, rig.releases)
+        assertEquals(0, rig.held)
+    }
+
+    @Test fun stopOrNewIsSortedAgainWhenTheRequestChangesMeanwhile() {
+        for (meaning in listOf(Heard.STOP, Heard.NEW)) {
+            val rig = Rig()
+            rig.say(1)
+            rig.recognitions[0].words.complete("enough")
+            rig.request.change("black ones", "find black shoes")
+            rig.context = rig.context.copy(revision = rig.request.revision)
+            rig.sortings[0].meaning.complete(meaning)
+            assertTrue(rig.commits.isEmpty())
+            assertEquals(2, rig.sortings.size)
+            assertSame(rig.request.revision, rig.sortings[1].context.revision)
+            rig.sortings[1].meaning.complete(meaning)
+            assertSame(rig.request.revision, rig.commits.single().context.revision)
+        }
+    }
+
+    @Test fun stopSortedForAnEndedSessionIsDropped() {
+        val rig = Rig()
+        rig.say(1)
+        rig.recognitions[0].words.complete("enough")
+        rig.context = rig.context.copy(session = 2)
+        rig.sortings[0].meaning.complete(Heard.STOP)
+        assertTrue(rig.commits.isEmpty())
+        assertEquals(0, rig.held)
+    }
+
+    /** Nothing is asked for yet. "open the camera" starts a request once it is carried out. */
+    private fun idle() = Rig().also { rig ->
+        val next = Asked("open the camera")
+        rig.context = SpeechContext(1, null, null, false, null)
+        rig.onCommit = { if (it == "open the camera") rig.context = SpeechContext(1, next, next.revision, true, Any()) }
+    }
+
+    @Test fun quickCorrectionDoesNotReplaceAFirstRequestStillBeingHeard() {
+        val rig = idle()
+        rig.say(1)
+        rig.say(2)
+        rig.understood("the front one", Heard.NEW)
+        assertTrue(rig.commits.isEmpty())
+        assertFalse(rig.recognitions[0].calls.cancelled)
+        rig.recognitions[0].words.complete("open the camera")
+        rig.sortings.last().meaning.complete(Heard.NEW)
+        assertEquals("the front one", rig.sortings.last().words)
+        assertEquals("open the camera", rig.sortings.last().context.request?.words)
+        rig.sortings.last().meaning.complete(Heard.MORE)
+        assertEquals(listOf("open the camera" to Heard.NEW, "the front one" to Heard.MORE), rig.taken)
+        assertEquals(0, rig.held)
+    }
+
+    @Test fun newOneWaitingForAnOlderSentenceStillTakesThePlaceOfTheQuestion() {
+        val rig = idle()
+        rig.say(1)
+        cutOff(rig, 2)
+        rig.say(3)
+        rig.understood("open the map", Heard.NEW)
+        assertTrue(rig.commits.isEmpty())
+        rig.recognitions[0].words.complete("noise")
+        rig.sortings.last().meaning.complete(Heard.NONE)
+        assertEquals(listOf("noise" to Heard.NONE, "open the map" to Heard.NEW), rig.taken)
+        assertTrue(rig.failures.isEmpty())
+        assertEquals(3, rig.releases)
+        assertEquals(0, rig.held)
+    }
+
+    @Test fun questionComesFirstWhenTheWaitingOneTurnsOutToBeACorrection() {
+        val rig = idle()
+        rig.say(1)
+        cutOff(rig, 2)
+        rig.say(3)
+        rig.understood("the front one", Heard.NEW)
+        rig.recognitions[0].words.complete("open the camera")
+        rig.sortings.last().meaning.complete(Heard.NEW)
+        assertTrue(rig.failures.isEmpty())
+        rig.sortings.last().meaning.complete(Heard.MORE)
+        assertEquals(listOf("open the camera", "failed", "the front one"), rig.log)
+        assertEquals(3, rig.releases)
+        assertEquals(0, rig.held)
+    }
+
+    @Test fun callsThatReturnAfterTheyWereGivenUpDoNothing() {
+        val rig = Rig(stubborn = true)
+        rig.say(1)
+        rig.say(2)
+        rig.understood("enough", Heard.STOP)
+        assertEquals(listOf("enough" to Heard.STOP), rig.taken)
+        assertEquals(0, rig.held)
+        rig.recognitions[0].words.completeExceptionally(IOException("synthetic"))
+        rig.say(3)
+        rig.recognitions.last().words.complete("open the camera")
+        rig.speech.reset()
+        rig.sortings.last().meaning.complete(Heard.NEW)
+        assertEquals(1, rig.commits.size)
+        assertTrue(rig.failures.isEmpty())
+        assertEquals(3, rig.releases)
+        assertEquals(0, rig.held)
+    }
+
+    @Test fun overloadGivesUpEverythingAndAsksOnce() {
+        val rig = Rig()
+        rig.onset(1)
+        rig.say(2)
+        rig.say(3)
+        rig.speech.accept(Speech.Reset(-1L))
+        assertEquals(listOf<Throwable?>(null), rig.failures)
+        assertEquals(listOf(3), rig.heldAtFailure)
+        assertEquals(3, rig.releases)
+        assertEquals(0, rig.held)
+        rig.recognitions.forEach { it.words.complete("stop") }
+        rig.end(1)
+        assertTrue(rig.sortings.isEmpty())
+        // What was lost may never have got this far.
+        rig.speech.accept(Speech.Reset(-1L))
+        assertEquals(2, rig.failures.size)
+        rig.say(4)
+        rig.understood("open the camera", Heard.NEW)
+        assertEquals(listOf("open the camera" to Heard.NEW), rig.taken)
+    }
+
+    @Test fun resetFromWithinTheQuestionReleasesEachHoldOnce() {
+        val rig = Rig()
+        rig.onFailure = { rig.speech.reset() }
+        rig.say(1)
+        cutOff(rig, 2)
+        rig.onset(3)
+        rig.understood("black ones", Heard.MORE)
+        assertEquals(1, rig.failures.size)
+        assertEquals(3, rig.releases)
+        assertEquals(0, rig.held)
+    }
+
+    @Test fun guessUsesThePreviewClassifierAlone() {
+        val rig = Rig(local = true, previewed = true)
+        rig.onset(1)
+        rig.partial(1)
+        rig.recognitions.last().words.complete("stop")
+        assertTrue(rig.sortings.isEmpty())
+        rig.previewSortings.single().meaning.complete(Heard.STOP)
+        rig.end(1)
+        rig.recognitions.last().words.complete("stop")
+        assertTrue(rig.sortings.isEmpty())
+        assertEquals(listOf("stop" to Heard.STOP), rig.taken)
+    }
+
+    @Test fun failedPreviewClassifierHasNoFallbackAndHoldsNothingUp() {
+        val rig = Rig(local = true, previewed = true)
+        rig.onset(1)
+        rig.partial(1)
+        rig.recognitions.last().words.complete("stop")
+        rig.previewSortings.single().meaning.completeExceptionally(IOException("synthetic"))
+        assertTrue(rig.sortings.isEmpty())
+        assertTrue(rig.failures.isEmpty())
+        rig.end(1)
+        rig.understood("stop", Heard.STOP)
+        assertEquals(1, rig.sortings.size)
+        assertEquals(listOf("stop" to Heard.STOP), rig.taken)
+    }
+
+    @Test fun waitingGuessIsNotAskedOnceTheModelIsNotHisOwn() {
+        val rig = Rig(local = true, previewed = true)
+        rig.onset(1)
+        rig.partial(1)
+        rig.recognitions.last().words.complete("open")
+        rig.partial(1)
+        rig.recognitions.last().words.complete("open the camera")
+        rig.context = rig.context.copy(local = false)
+        rig.previewSortings.single().meaning.complete(Heard.NEW)
+        assertEquals(1, rig.previewSortings.size)
+        assertTrue(rig.sortings.isEmpty())
     }
 
     @Test fun resetDropsEverythingAndReleasesEachHoldOnce() {
