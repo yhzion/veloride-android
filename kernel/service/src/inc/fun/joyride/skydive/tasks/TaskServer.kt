@@ -72,7 +72,8 @@ internal class TaskServer private constructor(
     val address: String = requireNotNull(host.hostAddress)
     private val listener = ServerSocket()
     val port get() = listener.localPort
-    private val workers = Executors.newFixedThreadPool(1 + PEERS) { Thread(it, "Task TLS").apply { isDaemon = true } }
+    private var acceptor: Thread? = null
+    private val workers = Executors.newFixedThreadPool(PEERS) { Thread(it, "Task TLS").apply { isDaemon = true } }
     private val timers = ScheduledThreadPoolExecutor(if (network == null) 1 else 2) { task: Runnable ->
         Thread(task, "Task deadline").apply { isDaemon = true }
     }.apply { removeOnCancelPolicy = true }
@@ -111,7 +112,7 @@ internal class TaskServer private constructor(
     @Synchronized fun serve(exchange: (String) -> String, onLost: () -> Unit) {
         check(this.onLost == null)
         this.onLost = onLost
-        if (!closed) workers.execute { accept(exchange) }
+        if (!closed) acceptor = thread(isDaemon = true, name = "Task listener") { accept(exchange) }
         else if (lost) thread(isDaemon = true, name = "Task lost", block = onLost)
     }
 
@@ -208,6 +209,8 @@ internal class TaskServer private constructor(
             for (peer in peers) peer.disconnect()
             workers.shutdownNow()
             timers.shutdownNow()
+            // A close can wake accept before the kernel has released the port. Never wait for an exchange here.
+            acceptor?.join()
             try {
                 notify?.invoke()
             } finally {
