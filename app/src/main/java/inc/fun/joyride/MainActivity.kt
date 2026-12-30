@@ -20,6 +20,8 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextUtils
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.*
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.animation.DecelerateInterpolator
@@ -347,21 +349,54 @@ open class MainActivity internal constructor(
     }
 
     private fun chooseModel(view: ModelView, models: List<String>) {
-        dialog = AlertDialog.Builder(this).setTitle(R.string.model_choose)
-            .setSingleChoiceItems(models.toTypedArray(), models.indexOf(server.model)) { chosen, which ->
-                chosen.dismiss()
-                view.show(getString(R.string.model_testing, models[which]), busy = true)
-                testingModel = lifecycleScope.launch {
-                    try {
-                        val ms = withContext(Dispatchers.IO) { server.choose(models[which]) { ensureActive() } }
-                        view.chosen(getString(R.string.model_ready, models[which], ms / 1000f))
-                    } catch (e: ServerFailure) {
-                        view.show(e.inEnglish(this@MainActivity), failed = true)
-                    } catch (_: org.json.JSONException) {
-                        view.show(getString(R.string.server_not_opencodex), failed = true)
-                    }
+        val filter = EditText(this).apply {
+            hint = getString(R.string.model_filter_hint)
+            setSingleLine()
+        }
+        val adapter = ArrayAdapter(this, android.R.layout.simple_list_item_single_choice, models.toMutableList())
+        val list = ListView(this).apply {
+            this.adapter = adapter
+            setEmptyView(TextView(this@MainActivity).apply {
+                text = getString(R.string.model_no_matches)
+                setPadding(dp(24), dp(16), dp(24), dp(16))
+            })
+            val current = models.indexOf(server.model)
+            if (current >= 0) setItemChecked(current, true)
+        }
+        filter.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                val shown = filterModels(models, s?.toString().orEmpty())
+                adapter.clear()
+                adapter.addAll(shown)
+                adapter.notifyDataSetChanged()
+                val current = shown.indexOf(server.model)
+                if (current >= 0) list.setItemChecked(current, true)
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+        list.setOnItemClickListener { _, _, which, _ ->
+            val chosen = adapter.getItem(which) ?: return@setOnItemClickListener
+            dialog?.dismiss()
+            view.show(getString(R.string.model_testing, chosen), busy = true)
+            testingModel = lifecycleScope.launch {
+                try {
+                    val ms = withContext(Dispatchers.IO) { server.choose(chosen) { ensureActive() } }
+                    view.chosen(getString(R.string.model_ready, chosen, ms / 1000f))
+                } catch (e: ServerFailure) {
+                    view.show(e.inEnglish(this@MainActivity), failed = true)
+                } catch (_: org.json.JSONException) {
+                    view.show(getString(R.string.server_not_opencodex), failed = true)
                 }
-            }.setNegativeButton(android.R.string.cancel, null).show()
+            }
+        }
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(filter, LinearLayout.LayoutParams(MATCH_PARENT, dp(56)))
+            addView(list, LinearLayout.LayoutParams(MATCH_PARENT, dp(360)))
+        }
+        dialog = AlertDialog.Builder(this).setTitle(R.string.model_choose).setView(layout)
+            .setNegativeButton(android.R.string.cancel, null).show()
     }
 
     private fun changeDecision(address: String, token: String) {

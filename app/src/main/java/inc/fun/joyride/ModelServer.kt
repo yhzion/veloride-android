@@ -40,6 +40,12 @@ internal fun screenModels(answer: String): List<String> {
         .sortedWith(compareBy({ !it.startsWith("local/") }, { it }))
 }
 
+/** The models whose name contains [query], in the order given; an empty query keeps them all. */
+internal fun filterModels(models: List<String>, query: String): List<String> {
+    val needle = query.trim().lowercase()
+    return if (needle.isEmpty()) models else models.filter { it.lowercase().contains(needle) }
+}
+
 /** A retry needs time to reason even when the selected model supports the direct-answer hint. */
 internal fun modelRequest(model: String, supportsDirect: Boolean, messages: JSONArray, think: Boolean): JSONObject {
     val direct = supportsDirect && !think

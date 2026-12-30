@@ -75,6 +75,8 @@
     <string name="server_no_models">This server has no model that can look at a screen.</string>
     <string name="server_not_opencodex">This doesn’t look like an OpenCodeX server.</string>
     <string name="model_choose">Choose a model</string>
+    <string name="model_filter_hint">Filter by model name</string>
+    <string name="model_no_matches">No model matches.</string>
     <string name="model_testing">Testing %1$s with a picture…</string>
     <string name="model_ready">%1$s is ready. It read a test picture in %2$.1f s.</string>
     <string name="listening">Listening</string>
