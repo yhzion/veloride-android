@@ -8,6 +8,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
@@ -247,6 +248,108 @@ class SteeringTest {
         }) { "append \"메모\" \"x\"" }
         assertEquals("RESULT_UNCONFIRMED", agent.run(Asked("메모에 x 붙여 줘"), settle))
         assertEquals(1, deliveries)
+    }
+
+    /** Waits for [thread] to block without a time limit, which a polling sleep never does. */
+    private fun awaitParked(thread: Thread) {
+        val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (thread.state != Thread.State.WAITING) {
+            assertTrue("Not waiting for a signal", System.nanoTime() < until)
+            Thread.yield()
+        }
+    }
+
+    @Test fun aCheckOfACorrectedTapThatHeSpokeOverIsMadeAgainWithoutPressing() {
+        val verifying = CountDownLatch(1)
+        val spoken = CountDownLatch(1)
+        var look = 0
+        var taps = 0
+        val checkedAt = mutableListOf<Int>()
+        fun button(name: String) = flowElement("button", name).put("beside", "").put("doubt", "")
+        fun screen(): JSONObject {
+            val view = flowScreen(button("모양"), button("색상")).put("windows", JSONArray().put(7)).put("look", ++look)
+            return if (taps == 0) view.put("image", "YmVmb3Jl")
+                else view.put("image", "YWZ0ZXI=").put("texts", JSONArray().put("색상 선택"))
+        }
+        val agent = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> { taps++; screen().put("did", 1) }
+            else -> screen()
+        } }, { messages, _ -> when {
+            // The reading of the button's name from the picture.
+            messages.length() == 1 -> "색상"
+            messages.system().startsWith("Decide what the owner wants") -> "TASK"
+            messages.system().startsWith("You operate") -> "tap \"색상\""
+            messages.verifying() -> {
+                checkedAt += look
+                if (checkedAt.size == 1) {
+                    verifying.countDown()
+                    assertTrue(spoken.await(5, TimeUnit.SECONDS))
+                    "VERIFIED"
+                } else "MORE"
+            }
+            else -> error("Unexpected model request")
+        } }, phrase = { it.told.name }).steer(steering)
+        val running = FutureTask<String?> { agent.run(Asked("색쌍 버튼 눌러 줘", "색쌍 버튼 눌러 줘")) }
+        val worker = Thread(running).apply { isDaemon = true; start() }
+        assertTrue(verifying.await(5, TimeUnit.SECONDS))
+        steering.hold()
+        spoken.countDown()
+        awaitParked(worker)
+        steering.release()
+        // The success read before he spoke counts for nothing.
+        assertEquals("PRESS_UNCONFIRMED", running.get(5, TimeUnit.SECONDS))
+        assertEquals(1, taps)
+        assertEquals(2, checkedAt.size)
+        assertTrue(checkedAt[1] > checkedAt[0])
+    }
+
+    @Test fun aCorrectionHeardAfterAHeldPartOfABatchKeepsWhatWasPressed() {
+        val pressed = mutableListOf<Int>()
+        var corrected = ""
+        val wish = Asked("123 눌러 줘")
+        fun screen() = view("button|1", "button|2", "button|3", "item|입력 ${pressed.size}")
+        val agent = agent({ screen() }, { ids ->
+            if (pressed.isEmpty()) {
+                steering.hold()
+                pressed += ids.take(2)
+                screen().put("did", 2).put("held", true)
+            } else {
+                pressed += ids
+                screen().put("did", ids.size)
+            }
+        }) { m ->
+            when {
+                m.verifying() -> "VERIFIED"
+                m.scoping() -> "KEEP"
+                m.leftovers() -> "NONE"
+                pressed.isEmpty() -> "tap \"1\" \"2\" \"3\""
+                pressed.size == 2 -> { corrected = m.prompt(); "tap \"3\"" }
+                else -> "done"
+            }
+        }
+        // The new wording arrives where the run next looks for it, after part of the batch was pressed.
+        assertNull(agent.run(wish) {
+            if (steering.held) {
+                wish.change("아니 천천히", "123 천천히 눌러 줘")
+                steering.release()
+            }
+        })
+        assertEquals(listOf(1, 2, 3), pressed)
+        assertTrue("(when his request was still: 123 눌러 줘) tap \"1\" ; tap \"2\" -> done" in corrected)
+    }
+
+    @Test fun aStopWakesAWaitingWorker() {
+        var settles = 0
+        val agent = agent({ view("button|시작") }, { error("Pressed after the stop") }) { error("Asked while he was speaking") }
+        steering.hold()
+        val running = FutureTask<String?> { agent.run(Asked("시작해 줘")) { settles++ } }
+        val worker = Thread(running).apply { isDaemon = true; start() }
+        awaitParked(worker)
+        steering.stop()
+        val failure = assertThrows(ExecutionException::class.java) { running.get(5, TimeUnit.SECONDS) }
+        assertTrue(failure.cause is CancellationException)
+        assertEquals(1, settles)
     }
 
     @Test fun aStopEndsTheRunBeforeAnyInput() {

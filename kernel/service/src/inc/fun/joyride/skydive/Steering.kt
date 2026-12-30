@@ -1,6 +1,8 @@
 package inc.`fun`.joyride.skydive
 
 import inc.`fun`.joyride.VoiceCall
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * Lets what the owner says reach the request that is being carried out. The main thread holds, releases and stops.
@@ -9,6 +11,9 @@ import inc.`fun`.joyride.VoiceCall
  */
 internal class Steering {
     val gate = DispatchGate()
+    private val lock = ReentrantLock()
+    /** Signalled by the last release and by a stop. Waiting for it gives up [lock]. */
+    private val free = lock.newCondition()
     private var holds = 0
 
     @Volatile var calls = VoiceCall()
@@ -17,32 +22,45 @@ internal class Steering {
         private set
     @Volatile var stopped = false
         private set
-    @get:Synchronized val held: Boolean get() = holds > 0
+    val held: Boolean get() = lock.withLock { holds > 0 }
 
     /** He may be saying something: no further input, and what was asked of the model is given up. */
-    @Synchronized fun hold() {
-        holds++
-        gate.hold()
-        calls.cancel()
+    fun hold() {
+        lock.withLock {
+            holds++
+            gate.hold()
+            calls.cancel()
+        }
     }
 
-    @Synchronized fun release() {
-        if (holds == 0) return
-        holds--
-        gate.release()
+    fun release() {
+        lock.withLock {
+            if (holds == 0) return
+            holds--
+            gate.release()
+            if (holds == 0) free.signalAll()
+        }
     }
 
-    @Synchronized fun stop() {
-        stopped = true
-        gate.stop()
-        calls.cancel()
+    fun stop() {
+        lock.withLock {
+            stopped = true
+            gate.stop()
+            calls.cancel()
+            free.signalAll()
+        }
+    }
+
+    /** Blocks while he is speaking and not stopped. Interruptible. Never for the main thread. */
+    fun awaitRelease() {
+        lock.withLock { while (!stopped && holds > 0) free.await() }
     }
 
     /** Binds the next attempt. False while he is speaking and once stopped. No hold can come between the check and the binding. */
-    @Synchronized fun refresh(): Boolean {
+    fun refresh(): Boolean = lock.withLock {
         if (stopped || holds > 0) return false
         if (calls.cancelled) calls = VoiceCall()
         if (!ticket.valid()) ticket = gate.ticket()
-        return ticket.valid()
+        ticket.valid()
     }
 }
