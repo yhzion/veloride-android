@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.0
+
+- The model picker can be filtered by model name, so a long server list can be narrowed down before choosing.
+- The model is given Android UI basics up front: the element list is an accessibility report that can miss web pages and custom-drawn views, coordinates are relative to the picture, and the keyboard and system dialogs behave differently from app controls.
+
 ## 0.9.0
 
 - You can correct Joy, ask for something else or say “stop” while Joy is working, even during a result check. When Joy detects speech, the next press is put on hold. A press already sent to Android can still finish.

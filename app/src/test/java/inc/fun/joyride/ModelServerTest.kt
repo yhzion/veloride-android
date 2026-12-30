@@ -86,6 +86,16 @@ class ModelServerTest {
         assertEquals(listOf("local/eyes", "a/cloud"), screenModels(answer))
     }
 
+    @Test fun filterMatchesModelNamesCaseInsensitivelyInOrder() {
+        val models = listOf("local/dmvm-flash", "opencode-go/kimi-k3", "coralbricks/deepseek-v4.1-flash-value", "opencode-go/deepseek-v4.1-flash")
+        assertEquals(models, filterModels(models, ""))
+        assertEquals(models, filterModels(models, "  "))
+        assertEquals(listOf("local/dmvm-flash"), filterModels(models, "DMVM"))
+        assertEquals(listOf("coralbricks/deepseek-v4.1-flash-value", "opencode-go/deepseek-v4.1-flash"), filterModels(models, "deepseek"))
+        assertEquals(listOf("opencode-go/kimi-k3", "opencode-go/deepseek-v4.1-flash"), filterModels(models, "opencode-go/"))
+        assertEquals(emptyList<String>(), filterModels(models, "no-such-model"))
+    }
+
     @Test fun unfinishedModelRepliesThrowDedicatedSubclass() {
         for (answer in listOf(
             """{"choices":[{"finish_reason":"length","message":{"content":"NEW"}}]}""",
