@@ -40,9 +40,11 @@ import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
@@ -157,10 +159,23 @@ final class Hands implements AutoCloseable {
     /** Counts what was said and begun since, so that the end of one message closes nothing newer. Main thread only. */
     private int told;
     private JSONObject ms;
+    /** The ticket of the voice order under way; null for every other order. */
+    private DispatchGate.Ticket order;
+    /** Input of the step under way has gone to the phone. */
+    private boolean delivered;
+    /** What came of an interrupted order is being looked at: once, without waiting, and the hold does not end that. */
+    private boolean observing;
+    private static final String INTERRUPTED = "interrupted after input was sent";
 
     private static class Refused extends Exception {
         private static final long serialVersionUID = 1;
         Refused(String why) { super(why); }
+    }
+
+    /** A hold or a stop overtook the order: no failure of it. A kind of refusal, so that a contact that is down is released. */
+    private static final class Held extends Refused {
+        private static final long serialVersionUID = 1;
+        Held() { super("held"); }
     }
 
     /** Refused as long as nobody has said that a press on these words is harmless. */
@@ -434,6 +449,40 @@ final class Hands implements AutoCloseable {
 
     private void dispatched() { toast = new StepToast(seen.app, SystemClock.uptimeMillis()); }
 
+    private boolean gave() { return order != null && !order.valid(); }
+
+    /** Ends waiting and reading for an order that was overtaken. */
+    private void interrupted() throws Held {
+        if (!observing && gave()) throw new Held();
+    }
+
+    /** The last word before a call that changes something on the phone. Nothing that waits may come between the two. */
+    private void grant() throws Held {
+        if (order != null && !order.grant()) throw new Held();
+    }
+
+    /** {@link #grant} for input that counts as done, unlike moving the focus, the caret or out of this app. */
+    private void deliver() throws Held {
+        grant();
+        delivered = true;
+    }
+
+    /** For what is only shown: dropped if the order was overtaken before the main thread came to it. */
+    private void post(Runnable work) {
+        DispatchGate.Ticket ticket = order;
+        main.post(() -> { if (ticket == null || ticket.grant()) work.run(); });
+    }
+
+    /**
+     * Runs {@code work} on the main thread and waits for it; what it throws, or a post that is not taken, is thrown
+     * here. For a voice order it is granted there, or never runs.
+     */
+    private void onMain(Runnable work) throws Exception {
+        Executor queue = DispatchGate.posting(main::post);
+        if (order == null) DispatchGate.runOn(queue, work);
+        else if (!order.handOff(queue, work)) throw new Held();
+    }
+
     void happened(AccessibilityEvent event) {
         ScrollTrace trace = scrollTrace;
         if (trace != null && event.getEventType() == AccessibilityEvent.TYPE_VIEW_SCROLLED) trace.notice(event);
@@ -511,11 +560,27 @@ final class Hands implements AutoCloseable {
     }
 
     synchronized JSONObject ask(JSONObject in) {
+        return carryOut(in, null);
+    }
+
+    /**
+     * A voice order: once {@code ticket} is overtaken nothing more of it reaches the phone. The answer then has
+     * {@code held} and {@code did}, the number of steps that went, and what is known of what came of those.
+     */
+    synchronized JSONObject ask(JSONObject in, DispatchGate.Ticket ticket) {
+        return carryOut(in, Objects.requireNonNull(ticket));
+    }
+
+    private JSONObject carryOut(JSONObject in, DispatchGate.Ticket ticket) {
+        order = ticket;
+        delivered = false;
+        observing = false;
         ms = new JSONObject();
         long start = SystemClock.elapsedRealtime();
         JSONObject out = new JSONObject();
         try {
             try {
+                interrupted();
                 switch (in.getString("op")) {
                     case "apps" -> out.put("apps", new JSONArray(launchable().keySet()));
                     case "launchers" -> {
@@ -533,23 +598,18 @@ final class Hands implements AutoCloseable {
                         Pane scrolled = act(out, in);
                         // A conditional wait returned the very observation that met the condition.
                         if (out.has("look")) break;
+                        // Nothing went: whoever held it looks again when he may go on.
+                        if (out.has("held") && out.getInt("did") == 0) break;
+                        observing = out.has("held");
                         if (out.getInt("did") > 0 && own()) out.put("self", true);
                         else try {
-                            look(out);
-                            ScrollTrace trace = scrollTrace;
-                            Pane moved = trace == null ? null : trace.moved;
-                            if (scrolled != null && moved != null) scrolled = moved;
-                            if (scrolled != null) for (Pane next : seen.panes) if (next.node.equals(scrolled.node)) {
-                                if (moved != null) {
-                                    scrolled.rows.addAll(scrolled.nestedRows);
-                                    next.rows.addAll(next.nestedRows);
-                                }
-                                out.put("scroll", new JSONObject().put("list", next.node.getWindowId() + ":" + next.node.hashCode())
-                                        .put("before", new JSONArray(scrolled.rows)).put("after", new JSONArray(next.rows)));
-                                break;
+                            try {
+                                after(before, scrolled, in, out);
+                            } catch (Held e) {
+                                out.put("held", true);
+                                observing = true;
+                                if (out.getInt("did") > 0) after(before, scrolled, in, out);
                             }
-                            if (out.getInt("did") == 1) checkResult(before, seen, in.getJSONArray("steps").getJSONObject(0), out);
-                            if (toast != null && out.getInt("did") > 0 && !out.has("refused")) out.put("toast", toast.take(out.getString("package")));
                         } catch (Exception e) {
                             // What was done stays done, also when nobody saw what came of it.
                             if (out.getInt("did") == 0) throw e;
@@ -567,11 +627,14 @@ final class Hands implements AutoCloseable {
                         greet();
                         leave();
                     }
-                    case "ready" -> main.post(() -> { if (overlays != null) overlays.ready(); });
+                    case "ready" -> post(() -> { if (overlays != null) overlays.ready(); });
                     case "say" -> say(in.getString("text"), in.optBoolean("stay"));
-                    case "end" -> { if (!in.optBoolean("stay")) main.post(this::closeOverlays); }
+                    case "end" -> { if (!in.optBoolean("stay")) post(this::closeOverlays); }
                     default -> throw new Refused("unknown op");
                 }
+            } catch (Held e) {
+                out = new JSONObject().put("held", true).put("did", delivered ? 1 : 0);
+                if (delivered) out.put("unseen", INTERRUPTED);
             } catch (Refused | JSONException e) {
                 out = new JSONObject().put("error", e.getMessage());
             } catch (Exception e) {
@@ -583,24 +646,44 @@ final class Hands implements AutoCloseable {
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         } finally {
+            order = null;
             toast = null;
             scrollTrace = null;
         }
     }
 
+    /** A fresh look after the steps, and what it tells of what they did. */
+    private void after(Look before, Pane scrolled, JSONObject in, JSONObject out) throws Exception {
+        look(out);
+        ScrollTrace trace = scrollTrace;
+        Pane moved = trace == null ? null : trace.moved;
+        if (scrolled != null && moved != null) scrolled = moved;
+        if (scrolled != null) for (Pane next : seen.panes) if (next.node.equals(scrolled.node)) {
+            if (moved != null) {
+                scrolled.rows.addAll(scrolled.nestedRows);
+                next.rows.addAll(next.nestedRows);
+            }
+            out.put("scroll", new JSONObject().put("list", next.node.getWindowId() + ":" + next.node.hashCode())
+                    .put("before", new JSONArray(scrolled.rows)).put("after", new JSONArray(next.rows)));
+            break;
+        }
+        if (out.getInt("did") == 1) checkResult(before, seen, in.getJSONArray("steps").getJSONObject(0), out);
+        if (toast != null && out.getInt("did") > 0 && !out.has("refused")) out.put("toast", toast.take(out.getString("package")));
+    }
+
     /** A new request: Joyride's cursor appears, or stays where it is, and what an earlier one said is gone before the first picture. */
-    private void begin() {
+    private void begin() throws Exception {
         pressedOnce = false;
         stopped = false;
         forget();
-        CompletableFuture<Boolean> ready = new CompletableFuture<>();
-        main.post(() -> {
+        boolean[] redraw = new boolean[1];
+        onMain(() -> {
             if (overlays == null) overlays = new SkydiveOverlays(ax, MESSAGE_MS);
             told++;
-            ready.complete(overlays.begin());
+            redraw[0] = overlays.begin();
         });
         // A message that was up is still in the picture until the next frames are drawn.
-        if (ready.join()) SystemClock.sleep(50);
+        if (redraw[0]) SystemClock.sleep(50);
     }
 
     /** What an earlier request saw and did is compared with nothing of the next one. */
@@ -612,21 +695,18 @@ final class Hands implements AutoCloseable {
     }
 
     /** A voice session opens: Joyride's cursor comes up with "Connecting..." and waits for a "ready" op. */
-    private void greet() {
+    private void greet() throws Exception {
         pressedOnce = false;
         stopped = false;
         forget();
-        CompletableFuture<Void> shown = new CompletableFuture<>();
-        main.post(() -> {
+        onMain(() -> {
             told++;
             if (overlays == null) overlays = new SkydiveOverlays(ax, MESSAGE_MS); else overlays.connect();
-            shown.complete(null);
         });
-        shown.join();
     }
 
-    private void say(String text, boolean stay) {
-        main.post(() -> {
+    private void say(String text, boolean stay) throws Exception {
+        Runnable announce = () -> {
             if (overlays == null) return;
             SkydiveOverlays own = overlays;
             own.announce(text);
@@ -635,7 +715,9 @@ final class Hands implements AutoCloseable {
             main.postDelayed(() -> {
                 if (overlays == own && told == mine) closeOverlays();
             }, MESSAGE_MS + 200);
-        });
+        };
+        // A voice reply is waited for, so that one dropped by a hold is not taken for said.
+        if (order == null) main.post(announce); else onMain(announce);
     }
 
     private void closeOverlays() {
@@ -646,7 +728,7 @@ final class Hands implements AutoCloseable {
 
     private void point(float x, float y, boolean press, long travel) {
         cursor = new int[] {Math.round(x), Math.round(y)};
-        main.post(() -> { if (overlays != null) overlays.point(x, y, press, travel); });
+        post(() -> { if (overlays != null) overlays.point(x, y, press, travel); });
     }
 
     private void spent(String step, long since) throws JSONException {
@@ -660,6 +742,7 @@ final class Hands implements AutoCloseable {
         if (ax.getSystemService(KeyguardManager.class).isKeyguardLocked()) throw new Refused("phone is locked");
         long began = SystemClock.elapsedRealtime();
         while (true) {
+            interrupted();
             if (stepAside()) began = SystemClock.elapsedRealtime();
             AccessibilityNodeInfo root = ax.getRootInActiveWindow(AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_HYBRID);
             AccessibilityWindowInfo window = root == null ? null : root.getWindow();
@@ -684,9 +767,10 @@ final class Hands implements AutoCloseable {
     private boolean stepAside() throws Refused {
         long began = SystemClock.elapsedRealtime();
         for (boolean waited = false; ; waited = true) {
+            interrupted();
             if (stopped) throw new Refused("stopped by the user");
             if (!own()) return waited;
-            if (SystemClock.elapsedRealtime() - began > ASIDE_MS) throw new Refused("this assistant's own screen is in front");
+            if (observing || SystemClock.elapsedRealtime() - began > ASIDE_MS) throw new Refused("this assistant's own screen is in front");
             SystemClock.sleep(50);
         }
     }
@@ -695,10 +779,12 @@ final class Hands implements AutoCloseable {
     private void leave() throws Refused {
         if (!own()) return;
         shared();
+        grant();
         ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
         long until = SystemClock.elapsedRealtime() + 2000;
         while (ax.getRootInActiveWindow(0) == null || own()) {
-            if (SystemClock.elapsedRealtime() > until) throw new Refused("the home screen did not come up");
+            interrupted();
+            if(SystemClock.elapsedRealtime() > until) throw new Refused("the home screen did not come up");
             SystemClock.sleep(30);
         }
     }
@@ -710,7 +796,7 @@ final class Hands implements AutoCloseable {
     private void look(JSONObject out, Look observed) throws Exception {
         // While one screen follows another, the words and the picture do not fit together for a moment.
         KeyboardRereads rereads = new KeyboardRereads();
-        for (long until = SystemClock.elapsedRealtime() + 4000; ; SystemClock.sleep(50)) {
+        for (long until = SystemClock.elapsedRealtime() + (observing ? 0 : 4000); ; SystemClock.sleep(50)) {
             SharedScreen capture = shared();
             Look now = observed == null ? read(MAX_ELEMENTS) : observed;
             now.capture = capture;
@@ -1044,6 +1130,7 @@ final class Hands implements AutoCloseable {
     }
 
     private void walk(AccessibilityNodeInfo n, Element owner, Element around, Spot parent, Pane pane, Look look, Region above, int most) throws Refused {
+        interrupted();
         if (look.deadline != 0) {
             if (stopped) throw new Refused("stopped by the user");
             if (SystemClock.elapsedRealtime() >= look.deadline) throw new Refused("condition timed out");
@@ -1151,6 +1238,7 @@ final class Hands implements AutoCloseable {
     }
 
     private SharedScreen shared() throws Refused {
+        interrupted();
         if (stopped) throw new Refused("stopped by the user");
         return capture();
     }
@@ -1222,6 +1310,7 @@ final class Hands implements AutoCloseable {
                 out.put("ready", tell(read(MAX_ELEMENTS, strict ? on : null, 0), new JSONObject()));
             }
             for (; did < steps.length(); did++) {
+                delivered = false;
                 toast = null; // A batch reports only the last step, never an earlier press.
                 JSONObject action = steps.getJSONObject(did);
                 AccessibilityNodeInfo root = dismissBack(action) ? currentRoot(on) : front();
@@ -1238,15 +1327,35 @@ final class Hands implements AutoCloseable {
                 if (!"wait".equals(action.getString("do")) && !(on.notificationPanel && "notifications".equals(action.getString("do"))))
                     frameAfterAction = finished;
             }
+        } catch (Held e) {
+            out.put("held", true);
+            // Part of a step may be out: it counts as done, so that it is not done again, and nobody saw it through.
+            if (delivered) {
+                out.put("unseen", INTERRUPTED);
+                toast = null;
+                did++;
+                frameAfterAction = finished = SystemClock.elapsedRealtime();
+            } else pressed = null;
         } catch (Refused e) {
             out.put("refused", e.getMessage());
             if (e instanceof Doubt d) out.put("doubt", d.words);
         } catch (TimeoutException e) {
+            if (gave()) out.put("held", true);
             if (precise(steps.getJSONObject(did).getString("do"))) out.put("unseen", "touch completion was not confirmed");
             // The finger is on its way, only the word of it is late: told as a failure, it would be done a second time.
             toast = null;
             did++;
             frameAfterAction = finished = SystemClock.elapsedRealtime();
+        } catch (JSONException | RuntimeException e) {
+            // A refusal names the first unsent step. An input already sent counts even without a readback.
+            if (did == 0 && !delivered) throw e;
+            Log.w(TAG, "failed", e);
+            if (delivered) {
+                out.put("unseen", INTERRUPTED);
+                toast = null;
+                did++;
+                frameAfterAction = finished = SystemClock.elapsedRealtime();
+            } else out.put("refused", e.toString());
         } finally {
             if (latest != null) {
                 // Where all is moving anyway, a change says nothing; nor does it say which of several steps it came from.
@@ -1322,6 +1431,7 @@ final class Hands implements AutoCloseable {
                 if (input != null && (!input.refresh() || !input.isFocused() || !input.isEditable())) throw new Moved();
                 shared();
                 if (input == null) throw new Refused("no text field to confirm");
+                deliver();
                 dispatched();
                 if (!input.performAction(AccessibilityAction.ACTION_IME_ENTER.getId())) throw new Refused("no text field to confirm");
             }
@@ -1336,11 +1446,13 @@ final class Hands implements AutoCloseable {
                             || !now.snapshot.canDismiss(on.keyboard, now.incomplete || now.partialWindows || !root.isVisibleToUser(), live, windowListChanges))
                         throw new Refused("keyboard is no longer confirmed shown");
                 }
+                deliver();
                 dispatched();
                 if (!ax.performGlobalAction(action)) throw new Refused("Android did not accept the navigation action");
             }
             case "notifications" -> {
                 if (on.notificationPanel) return;
+                deliver();
                 dispatched();
                 if (!ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS))
                     throw new Refused("Android could not open the notification panel");
@@ -1358,7 +1470,8 @@ final class Hands implements AutoCloseable {
             case "wait" -> {
                 long until = SystemClock.elapsedRealtime() + 500;
                 synchronized (changed) {
-                    for (long left; !stopped && (left = until - SystemClock.elapsedRealtime()) > 0; ) changed.wait(left);
+                    // A hold does not wake this wait, so it looks for one now and then.
+                    for (long left; !stopped && !gave() && (left = until - SystemClock.elapsedRealtime()) > 0; ) changed.wait(Math.min(left, 20));
                 }
                 shared();
             }
@@ -1399,7 +1512,8 @@ final class Hands implements AutoCloseable {
         long until = SystemClock.elapsedRealtime() + 700;
         String before = e.label();
         for (int calm = 0; calm < 2; ) {
-            if (SystemClock.elapsedRealtime() >= until) throw new Moved();
+            interrupted();
+            if(SystemClock.elapsedRealtime() >= until) throw new Moved();
             Rect now = new Rect();
             if (!e.node.refresh()) throw new Moved();
             e.node.getBoundsInScreen(now);
@@ -1662,9 +1776,10 @@ final class Hands implements AutoCloseable {
             try {
                 contact(on, start, end);
                 shared();
+                deliver();
             } catch (Refused blocked) {
                 // End only the original contact. Cancellation must not depend on an open session or a new target.
-                send(held.continueStroke(down, 0, 32, false));
+                lift(blocked, held.continueStroke(down, 0, 32, false));
                 throw blocked;
             }
             point(end.box.centerX(), end.box.centerY(), false, 450);
@@ -1705,6 +1820,7 @@ final class Hands implements AutoCloseable {
                 default -> throw new Refused("unknown wheel direction");
             };
         }
+        deliver();
         dispatched();
         if (!e.node.getActionList().contains(action) || !e.node.performAction(action.getId(), args)) throw new Refused("control did not accept the change");
         if (e.role.equals("wheel")) {
@@ -1712,6 +1828,8 @@ final class Hands implements AutoCloseable {
             long until = SystemClock.elapsedRealtime() + 1000;
             do {
                 SystemClock.sleep(50);
+                // The turn is given: a hold leaves reading it back to the one look that follows.
+                if (gave()) break;
                 String value = sameNode(live(on), was).wheelValue;
                 if (value != null && !value.equals(was.wheelValue)) break;
             } while (SystemClock.elapsedRealtime() < until);
@@ -1745,6 +1863,7 @@ final class Hands implements AutoCloseable {
         InputMethod method = ax.getInputMethod();
         if (method == null) throw new Refused("input connection unavailable");
         boolean focus = !e.node.isFocused();
+        if (focus) grant();
         stale = focus ? method.getCurrentInputEditorInfo() : null;
         long began = SystemClock.elapsedRealtime();
         if (focus) {
@@ -1783,6 +1902,7 @@ final class Hands implements AutoCloseable {
             }
             // setSelection is asynchronous. Move once per connection, then observe both ends before writing anything.
             if (selected != field) {
+                grant();
                 connection.setSelection(end, end);
                 selected = field;
             }
@@ -1796,6 +1916,7 @@ final class Hands implements AutoCloseable {
             SystemClock.sleep(25);
         }
         shared();
+        deliver();
         dispatched();
         if (action.equals("append")) connection.commitText(text, 1, null);
         else connection.deleteSurroundingText(text.length(), 0);
@@ -2159,6 +2280,7 @@ final class Hands implements AutoCloseable {
         point(at[0], at[1], true, 100);
         shared();
         if (front().getWindowId() != on.window) throw new Moved();
+        boolean before = pressedOnce;
         pressedOnce |= once;
         pressed = at;
         pressedAt = SystemClock.elapsedRealtime();
@@ -2169,6 +2291,7 @@ final class Hands implements AutoCloseable {
             }
             int action = hold ? AccessibilityNodeInfo.ACTION_LONG_CLICK : AccessibilityNodeInfo.ACTION_CLICK;
             if (!e.node.isEnabled() || !(hold ? e.node.isLongClickable() : e.node.isClickable())) throw new Refused("it did not accept the press");
+            deliver();
             dispatched();
             if (!e.node.performAction(action)) {
                 // Android stops waiting for the app after 5 s, but the app still gets the click.
@@ -2176,7 +2299,8 @@ final class Hands implements AutoCloseable {
                 throw new Refused(on.systemPanel ? "the named system control did not accept the press" : "it did not accept the press");
             }
         } catch (Refused none) {
-            if (once) pressedOnce = false;
+            // A hold made no press, and lifts no protection of an earlier one.
+            if (once) pressedOnce = none instanceof Held && before;
             throw none;
         }
     }
@@ -2212,7 +2336,8 @@ final class Hands implements AutoCloseable {
         while (method != null && (field == null || field == stale || ((field.inputType ^ type) & relevant) != 0
                 || !String.valueOf(input.getPackageName()).equals(field.packageName)
                 || field.hintText != null && input.getHintText() != null && !field.hintText.toString().contentEquals(input.getHintText()))) {
-            if (SystemClock.elapsedRealtime() >= until) return true;
+            interrupted();
+            if(SystemClock.elapsedRealtime() >= until) return true;
             SystemClock.sleep(30);
             field = method.getCurrentInputEditorInfo();
         }
@@ -2250,11 +2375,13 @@ final class Hands implements AutoCloseable {
         if (e.head().isEmpty()) checkContext(read(Integer.MAX_VALUE), e, true);
         shared();
         InputMethod method = ax.getInputMethod();
+        grant();
         stale = e.node.isFocused() || method == null ? null : method.getCurrentInputEditorInfo();
         e.node.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
         Bundle text = new Bundle();
         shared();
         text.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, in.getString("text"));
+        deliver();
         dispatched();
         if (!e.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, text)) throw new Refused("text not accepted");
     }
@@ -2344,6 +2471,7 @@ final class Hands implements AutoCloseable {
             shared();
             AccessibilityAction go = onward ? AccessibilityAction.ACTION_SCROLL_FORWARD : AccessibilityAction.ACTION_SCROLL_BACKWARD;
             if (point != null || target == null || !target.node.getActionList().contains(go)) throw new Refused("the system panel could not be scrolled");
+            deliver();
             dispatched();
             if (!target.node.performAction(go.getId()))
                 throw new Refused("the system panel could not be scrolled");
@@ -2380,9 +2508,10 @@ final class Hands implements AutoCloseable {
         tail.moveTo(slowX, slowY);
         try {
             shared();
+            deliver();
         } catch (Refused stop) {
             // The drag is already down. Release that contact in place, never start a new one or move it further.
-            send(move.continueStroke(tail, 0, 80, false));
+            lift(stop, move.continueStroke(tail, 0, 80, false));
             throw stop;
         }
         tail.lineTo(x + dx * reach, y + dy * reach);
@@ -2418,8 +2547,19 @@ final class Hands implements AutoCloseable {
             point(at[0], at[1], false, strokes[0].getDuration());
         }
         shared();
+        deliver();
         dispatched();
         send(strokes);
+    }
+
+    /** Lifts a contact that is down. Trouble with that does not replace a hold, or the part that went would not count. */
+    private void lift(Refused why, GestureDescription.StrokeDescription still) throws Exception {
+        try {
+            send(still);
+        } catch (Refused | TimeoutException | RuntimeException lost) {
+            if (!(why instanceof Held)) throw lost;
+            why.addSuppressed(lost);
+        }
     }
 
     private void send(GestureDescription.StrokeDescription... strokes) throws Exception {
@@ -2461,13 +2601,16 @@ final class Hands implements AutoCloseable {
             // A sequence of screen actions needs the same starting point. Merely opening an app preserves its task.
             intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK);
         }
+        interrupted();
         if (stopped) throw new Refused("stopped by the user");
         shared();
+        deliver();
         if (expected == null) dispatched();
         ax.startActivity(intent);
         long until = SystemClock.elapsedRealtime() + 4000;
         while (SystemClock.elapsedRealtime() < until) {
-            if (stopped) throw new Refused("stopped by the user");
+            interrupted();
+            if(stopped) throw new Refused("stopped by the user");
             AccessibilityNodeInfo root = ax.getRootInActiveWindow(0);
             if (root != null && root.getWindow() != null && target.getPackageName().contentEquals(root.getPackageName()))
                 return root.getPackageName().toString();

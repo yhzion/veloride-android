@@ -26,6 +26,8 @@ The session ends when you tap **Stop**, stop sharing in Android, lock the screen
 
 Veloride does not capture internal playback audio. It uses Android echo cancellation to reduce speaker sound on the microphone. If Android reports active music and echo cancellation is unavailable, Veloride holds speech recognition until playback stops. Correct Joy while he works, or say “stop”.
 
+You don’t need to wait for a result check to finish before changing your request. When Joy detects speech, further input pauses. An action already sent to Android can still finish. If the sound wasn’t a request, Joy can look at the screen again and continue.
+
 If something isn’t where Joy looked first, he tries other places. Every request starts from the current screen, not a stored sequence of taps. Joy checks whether the requested result was achieved before finishing silently.
 
 New versions are found when you open the app and in the background. Tap **Update to …** on Home, in the **•••** menu or the notification.
@@ -33,6 +35,8 @@ New versions are found when you open the app and in the background. Tap **Update
 ### Speech recognition
 
 What you say goes to the computer of the server address, port 8130, and the words that were recognized go to the model like the rest of a request. Veloride doesn’t come with the service that recognizes speech there: put one in front of the speech model of your choice, for example Whisper. It answers `POST /transcribe` with `{"text": "…"}`. The request is JSON: `audio_wav_b64` holds a WAV file (16 kHz, mono, 16 bit), and `private: true` asks it to keep the words out of its log. Make it reachable from your tailnet only.
+
+While Joy works, your speech server can also receive short previews of an utterance. With a local model and replay recording off, Joy can begin interpreting those words early. Previews aren’t saved for replay. Joy checks the full utterance before acting on it.
 
 ### Optional Clef 2 decisions
 

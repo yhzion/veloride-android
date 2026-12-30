@@ -66,7 +66,8 @@ class ListenService : Service() {
         val mine = intent?.getIntExtra(SESSION, 0) ?: 0
         when (intent?.action) {
             STOP -> if (mine != 0 && mine == session && mine == Ride.number) { Ride.end(); stopSelf(startId) }
-            MUTE -> if (Ride.voice && mine == session && mine == Ride.number && Ride.muted) silence()
+            // Even when he has unmuted again by now: what this recorder heard before the mute must not come through.
+            MUTE -> if (Ride.voice && mine == session && mine == Ride.number) silence()
             UNMUTE -> if (microphoneAllowed(mine, session, Ride.number, Ride.voice, Ride.muted) &&
                 capture?.isOpen() == true && recorder == null && !listen(mine))
                 Ride.end(Told.ENDED_MICROPHONE)
@@ -150,10 +151,10 @@ class ListenService : Service() {
         }
         recorder = source
         Thread({
-            try { read(source, echo) } finally {
+            try { read(source, echo, mine) } finally {
                 echo?.release()
                 noise?.release()
-                source.release()
+                synchronized(source) { source.release() }
             }
         }, "Listen").start()
         return true
@@ -166,9 +167,24 @@ class ListenService : Service() {
         return null
     }
 
-    private fun read(source: AudioRecord, echo: AudioEffect?) {
+    private fun read(source: AudioRecord, echo: AudioEffect?, mine: Int) {
         val audio = getSystemService(AudioManager::class.java)
         val input = VoiceInput()
+        val queue = SpeechQueue()
+        // Asked on the main thread too, where the reading thread may have released the effect already.
+        fun blocked() = !runCatching { echo?.enabled == true }.getOrDefault(false) && audio.isMusicActive
+        val deliver = Runnable {
+            while (true) {
+                val event = queue.take() ?: break
+                // Of a recorder or a session that is gone, nothing counts any more.
+                if (recorder !== source || mine != Ride.number) continue
+                // Once he has muted, there is nothing to ask him to repeat.
+                if (event is Speech.Reset && event.id == SpeechQueue.LOST && Ride.muted) continue
+                if (event is Speech.Abort || event is Speech.Reset || !Ride.muted && !blocked()) Ride.speech(event)
+                // What cannot be passed on must not leave anything held.
+                else if (event !is Speech.Partial) Ride.speech(Speech.Reset())
+            }
+        }
         var warned = false
         while (recorder === source) {
             val frame = ShortArray(Utterances.FRAME)
@@ -176,21 +192,20 @@ class ListenService : Service() {
             while (filled < frame.size) {
                 val n = source.read(frame, filled, frame.size - filled)
                 if (n <= 0) {
-                    main.post { if (recorder === source) Ride.end(Told.ENDED_MICROPHONE) }
+                    main.post { if (recorder === source && mine == Ride.number) Ride.end(Told.ENDED_MICROPHONE) }
                     return
                 }
                 filled += n
             }
-            val blocked = echo?.enabled != true && audio.isMusicActive
-            input.setBlocked(blocked)
-            if (!blocked) warned = false
-            if (blocked && !warned && !Ride.connecting) {
+            val now = blocked()
+            input.setBlocked(now)
+            input.feed(frame) { if (queue.add(it)) main.post(deliver) }
+            if (!now) warned = false
+            if (now && !warned && !Ride.connecting) {
                 warned = true
-                main.post { if (recorder === source && !Ride.muted) Ride.echoUnavailable() }
+                // By the time the main thread gets to it, the playback or the lack of cancellation may be over.
+                main.post { if (recorder === source && mine == Ride.number && !Ride.muted && blocked()) Ride.echoUnavailable() }
             }
-            input.add(frame)?.let { sound -> main.post {
-                if (recorder === source && !Ride.muted && (echo?.enabled == true || !audio.isMusicActive)) Ride.heard(sound)
-            } }
         }
     }
 
@@ -222,7 +237,9 @@ class ListenService : Service() {
     private fun silence() {
         val source = recorder ?: return
         recorder = null
-        if (source.recordingState == AudioRecord.RECORDSTATE_RECORDING) source.stop()
+        synchronized(source) { if (source.recordingState == AudioRecord.RECORDSTATE_RECORDING) source.stop() }
+        // Something of it may have been passed on after the mute let go of the rest, and nothing would end that.
+        if (session != 0 && session == Ride.number) Ride.speech(Speech.Reset())
     }
 
     companion object {

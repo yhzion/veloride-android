@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.0
+
+- You can correct Joy, ask for something else or say “stop” while Joy is working, even during a result check. When Joy detects speech, the next press is put on hold. A press already sent to Android can still finish.
+- Joy can start recognizing speech before you finish speaking. Only the whole sentence can change what Joy does. If a sentence is too long or too many arrive at once, Joy asks you to repeat it.
+
 ## 0.8.0
 
 - Invite another app on this phone or an approved phone on your private network to request one task. You choose when to share your screen, review the request and each clarification, and decide whether to share an answer.

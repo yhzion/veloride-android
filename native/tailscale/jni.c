@@ -18,14 +18,15 @@ JNIEXPORT jstring JNICALL Java_inc_fun_joyride_TailnetNative_start(JNIEnv *env, 
 	return take(env, failure);
 }
 
-JNIEXPORT jbyteArray JNICALL Java_inc_fun_joyride_TailnetNative_http(JNIEnv *env, jobject self, jstring url, jstring key, jbyteArray body, jint timeout) {
+// handle is a reserved one, or 0 for a request that nobody cancels.
+static jbyteArray request(JNIEnv *env, jlong handle, jstring url, jstring key, jbyteArray body, jint timeout) {
 	const char *u = (*env)->GetStringUTFChars(env, url, NULL);
 	const char *k = u ? (*env)->GetStringUTFChars(env, key, NULL) : NULL;
 	jbyte *b = k && body ? (*env)->GetByteArrayElements(env, body, NULL) : NULL;
 	jbyteArray out = NULL;
 	if (k && (b || !body)) {
 		int size = 0;
-		void *answer = tailnet_http((char *)u, (char *)k, b, body ? (*env)->GetArrayLength(env, body) : 0, timeout, &size);
+		void *answer = tailnet_http(handle, (char *)u, (char *)k, b, body ? (*env)->GetArrayLength(env, body) : 0, timeout, &size);
 		out = (*env)->NewByteArray(env, size);
 		if (out) (*env)->SetByteArrayRegion(env, out, 0, size, answer);
 		free(answer);
@@ -35,6 +36,20 @@ JNIEXPORT jbyteArray JNICALL Java_inc_fun_joyride_TailnetNative_http(JNIEnv *env
 	if (u) (*env)->ReleaseStringUTFChars(env, url, u);
 	return out;
 }
+
+JNIEXPORT jbyteArray JNICALL Java_inc_fun_joyride_TailnetNative_http(JNIEnv *env, jobject self, jstring url, jstring key, jbyteArray body, jint timeout) {
+	return request(env, 0, url, key, body, timeout);
+}
+
+JNIEXPORT jbyteArray JNICALL Java_inc_fun_joyride_TailnetNative_send(JNIEnv *env, jobject self, jlong handle, jstring url, jstring key, jbyteArray body, jint timeout) {
+	return request(env, handle, url, key, body, timeout);
+}
+
+JNIEXPORT jlong JNICALL Java_inc_fun_joyride_TailnetNative_reserve(JNIEnv *env, jobject self) { return tailnet_reserve(); }
+
+JNIEXPORT void JNICALL Java_inc_fun_joyride_TailnetNative_cancel(JNIEnv *env, jobject self, jlong handle) { tailnet_cancel(handle); }
+
+JNIEXPORT void JNICALL Java_inc_fun_joyride_TailnetNative_release(JNIEnv *env, jobject self, jlong handle) { tailnet_release(handle); }
 
 JNIEXPORT void JNICALL Java_inc_fun_joyride_TailnetNative_stop(JNIEnv *env, jobject self) { tailnet_stop(); }
 
