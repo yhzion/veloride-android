@@ -1,0 +1,15 @@
+[package]
+name = "veloride-speech"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Standalone package: not part of any parent workspace.
+[workspace]
+
+[dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+pyo3 = { version = "0.29.3", features = ["auto-initialize"] }
+serde = "1"
+serde_json = { version = "1", features = ["raw_value"] }
+tokio = { version = "1.55", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
