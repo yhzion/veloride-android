@@ -13,7 +13,7 @@
     </plurals>
     <string name="replay_setup">Replay setup</string>
     <string name="recordings">Recordings for replay</string>
-    <string name="recordings_detail">While this is on, what a request sends and does is kept on this phone for up to 7 days: pictures of the screen, what was said, what was typed and the model’s answers. A request is not kept when a password field is found on the screen, or when the screen can’t be checked, as with a window that shows Veloride nothing. Two things can’t be recognised, so they are kept: a PIN pad that isn’t marked as a password, and a password field in a part of a window that its app hides from accessibility services.\n\nAt most 2 GB. A computer connected over adb can copy the recordings. Delete all removes them and the record of what was heard.</string>
+    <string name="recordings_detail">While this is on, what a request sends and does is kept on this phone for up to 7 days: pictures of the screen, a video of the shared screen while the request runs, what was said, what was typed and the model’s answers. A request is not kept when a password field is found on the screen, or when the screen can’t be checked, as with a window that shows Veloride nothing. Two things can’t be recognised, so they are kept: a PIN pad that isn’t marked as a password, and a password field in a part of a window that its app hides from accessibility services.\n\nAt most 2 GB. A computer connected over adb can copy the recordings. Delete all removes them and the record of what was heard.</string>
     <string name="recordings_size">Kept now: %1$s</string>
     <string name="recordings_failure">Last failure: %1$s</string>
     <string name="recordings_turn_on">Turn on</string>

@@ -5,12 +5,14 @@ import base64
 import hashlib
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
 import zipfile
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -66,6 +68,20 @@ def recording(path, change=None):
         for name, data in entries.items():
             archive.writestr(name, data)
     return path
+
+
+def overwrite(path, member, data):
+    """Spoils the first bytes of a member as it lies in the archive; the directory stays whole."""
+    with zipfile.ZipFile(path) as archive:
+        offset = archive.getinfo(member).header_offset
+    raw = bytearray(path.read_bytes())
+    start = offset + 30 + sum(struct.unpack_from("<HH", raw, offset + 26))
+    raw[start:start + len(data)] = data
+    path.write_bytes(raw)
+
+
+def files(directory):
+    return {path.name: path.read_bytes() for path in directory.iterdir()}
 
 
 class Server:
@@ -214,6 +230,66 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual((out / f"media-{digest(PICTURE)[:16]}.jpg").read_bytes(), PICTURE)
         self.assertEqual((out / f"media-{digest(SOUND)[:16]}.wav").read_bytes(), SOUND)
         self.assertFalse((out / "call-4.request.json").exists())
+        # As 0.6.0 wrote it, without a video.
+        self.assertFalse((out / "video.json").exists())
+        self.assertFalse((out / "video.mp4").exists())
+        self.assertEqual(result.stderr, "")
+
+    def test_video(self):
+        film = b"made-up mp4" * 100
+        video = {"video.json": b'{"at":7,"ms":1000,"frames":2}', "video.mp4": film}
+        result = self.replay("unpack", self.file, self.dir / "out")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        without = files(self.dir / "out" / "100-1")
+        server = self.serve()
+
+        def add(name, members, method):
+            file = recording(self.dir / f"{name}.zip")
+            with zipfile.ZipFile(file, "a") as archive:
+                for member, data in members.items():
+                    archive.writestr(member, data, compress_type=method)
+            return file
+
+        def check(file, expected):
+            result = self.replay("unpack", file, self.dir / "out")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(files(self.dir / "out" / file.stem), expected)
+            server.received.clear()
+            rows = self.rows(self.replay("run", file, "--server", server.url))
+            self.assertEqual([row[3] for row in rows], ["identical"] * 3 + ["not"])
+            self.assertEqual([body for *_, body in server.received],
+                             [b"".join(pieces) for _, pieces, _ in CALLS if pieces])
+            for *_, body in server.received:
+                self.assertNotIn(b"made-up mp4", body)
+                self.assertNotIn(base64.b64encode(film)[:40], body)
+            return result.stderr
+
+        self.assertEqual(check(add("200-0", video, zipfile.ZIP_STORED), {**without, **video}), "")
+
+        number = 0
+        for member in video:
+            for fault in ("crc", "deflate", "missing"):
+                with self.subTest(member=member, fault=fault):
+                    number += 1
+                    members = {name: data for name, data in video.items() if fault != "missing" or name != member}
+                    method = zipfile.ZIP_DEFLATED if fault == "deflate" else zipfile.ZIP_STORED
+                    file = add(f"200-{number}", members, method)
+                    if fault != "missing":
+                        # For deflate: a last, stored block whose two lengths do not match.
+                        overwrite(file, member, b"X" if fault == "crc" else b"\x01\0\0\0\0")
+                        error, text = ((zipfile.BadZipFile, "Bad CRC-32") if fault == "crc"
+                                       else (zlib.error, "invalid stored block lengths"))
+                        with zipfile.ZipFile(file) as archive, self.assertRaisesRegex(error, text):
+                            archive.read(member)
+                    problem = "is missing" if fault == "missing" else "cannot be read"
+                    self.assertEqual(check(file, without), f"{file}: video left out: {member} {problem}\n")
+
+        # What was in the directory before is not removed, but it is pointed out.
+        out = self.dir / "out" / file.stem
+        (out / "video.json").write_bytes(b"old")
+        (out / "notes.txt").write_bytes(b"mine")
+        self.assertIn(f"{out / 'video.json'}: was there before",
+                      check(file, {**without, "video.json": b"old", "notes.txt": b"mine"}))
 
     def test_pull(self):
         adb = self.dir / "bin" / "adb"

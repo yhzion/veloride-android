@@ -12,10 +12,13 @@ import java.io.OutputStream
 import java.math.BigInteger
 import java.net.URI
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.CRC32
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -33,6 +36,7 @@ private val RECORDING = Regex("\\d+-\\d+")
  * Keeps what requests sent and did, to send it again. One per process, off until [on]. [open] returns a
  * Trace held once: give it [Trace.server], then [Trace.call], [Trace.action], [Trace.taken], [Trace.outcome];
  * [Trace.link] it to a request it may be about; [Trace.hold] per further job and [Trace.release] by each.
+ * While its request is carried out, [Trace.film] films the screen until [Trace.cut], for people to look at.
  * A running request stays in memory. It ends as <group>-<n>.json and, if every check of its group was
  * clean, <group>-<n>.zip. Menu and export: [list], [zip], [size], [failure], [deleteAll] (also the word
  * record). [clean] runs when the control service connects and in the update job.
@@ -48,12 +52,14 @@ internal class Replay(
     background: () -> Executor = { Executors.newSingleThreadExecutor { Thread(it, "replay").apply { isDaemon = true } } },
     /** Called before each change of a file, where a failing disk shows. */
     private val changing: (File) -> Unit = {},
+    /** Makes the videos; without one there are none. */
+    private val camera: Camera? = null,
 ) {
-    /** Turning it off also drops what is running: none of that is written. */
+    /** Turning it off also drops whatever is not published yet, also while it is written. Never waits for the disk. */
     @Volatile var on = false
         set(value) {
             field = value
-            if (!value) epoch.incrementAndGet()
+            if (!value) forsake()
         }
     @Volatile var failure: String? = null
         private set
@@ -61,6 +67,16 @@ internal class Replay(
     private val worker by lazy(background)
     private val lastGroup = AtomicLong()
     private val epoch = AtomicInteger()
+    /** The videos of traces that have not ended, and the one that may still take frames: there is one encoder. */
+    private val videos = ConcurrentHashMap.newKeySet<Video>()
+    private val filming = AtomicReference<Video?>()
+    /** Recordings revoked by this process: [zip] refuses them also when the disk won't let go of them. */
+    private val revoked = HashSet<String>()
+
+    private fun forsake() {
+        epoch.incrementAndGet()
+        videos.forEach { it.drop() }
+    }
 
     /** Linked requests: what spoils one spoils all of them. */
     private class Group(val id: Long) {
@@ -72,20 +88,28 @@ internal class Replay(
         fun root(): Group = parent?.root() ?: this
     }
 
-    fun open(): Trace? = if (on) Trace(lastGroup.updateAndGet { maxOf(clock(), it + 1) }, epoch.get()) else null
+    fun open(): Trace? {
+        // Read before anything else: whatever drops recordings from here on drops this one too.
+        val born = epoch.get()
+        if (!on) return null
+        val id = lastGroup.updateAndGet { maxOf(clock(), it + 1) }
+        // Not when switched off, even if on again, or all was deleted meanwhile.
+        return if (on && born == epoch.get()) Trace(id, born) else null
+    }
 
     /** Every finished recording, oldest first: its name and its JSON. */
     @Synchronized fun list(): List<Pair<String, String>> = recordings().map { it.first to it.second.toString() }
 
     /** The content of a recording that was kept; null for any other name. */
     @Synchronized fun zip(name: String): File? =
-        if (RECORDING.matches(name) && read(name)?.optBoolean("kept") == true) file("$name.zip").takeIf { it.isFile } else null
+        if (RECORDING.matches(name) && name !in revoked && read(name)?.optBoolean("kept") == true)
+            file("$name.zip").takeIf { it.isFile } else null
 
     @Synchronized fun size(): Long = folder.listFiles().orEmpty().sumOf { it.length() }
 
     /** Also drops every running trace: none of them writes anything afterwards. */
     @Synchronized fun deleteAll() {
-        epoch.incrementAndGet()
+        forsake()
         failure = null
         words.clear()
         // A description goes before its ZIP, which start-up then removes if this is cut short.
@@ -98,9 +122,14 @@ internal class Replay(
         val files = folder.listFiles() ?: return
         for (file in files) if (file.name.endsWith(".part")) attempt { delete(file) }
         val all = recordings()
-        // A spoiled group may have been left half rewritten.
-        val spoiled = all.filter { !it.second.optBoolean("kept") && it.second.optString("reason") in SPOILS }
-            .associate { it.first.substringBefore('-') to it.second.optString("reason") }
+        // A spoiled group may have been left half rewritten, or a revocation cut short before its marker.
+        val spoiled = HashMap<String, String>()
+        for ((name, about) in all) {
+            val group = name.substringBefore('-')
+            if (!about.optBoolean("kept")) about.optString("reason").takeIf { it in SPOILS }?.let { spoiled[group] = it }
+            // Kept, yet without its content. Why, nothing tells any more.
+            else if (!file("$name.zip").isFile) spoiled.getOrPut(group) { "unchecked" }
+        }
         for ((name, about) in all) if (about.optBoolean("kept")) spoiled[name.substringBefore('-')]?.let { revoke(name, it) }
         for (file in files) if (file.name.endsWith(".zip") && file.exists() &&
             read(file.name.removeSuffix(".zip"))?.optBoolean("kept") != true) attempt { delete(file) }
@@ -134,64 +163,104 @@ internal class Replay(
         if (!file.delete() && file.exists()) throw IOException("Couldn't delete ${file.name}")
     }
 
-    /** A file appears under its name only when it is complete. */
-    private fun put(name: String, content: (OutputStream) -> Unit) {
+    /** A file appears under its name only when it is complete. False, and no file, once it is not [wanted]. */
+    private fun put(name: String, wanted: () -> Boolean = { true }, content: (OutputStream) -> Unit): Boolean {
         val part = file("$name.part")
         val target = file(name)
         try {
             changing(part)
+            if (!wanted()) return false
             if (!folder.isDirectory && !folder.mkdirs()) throw IOException("Couldn't make the recordings folder")
             FileOutputStream(part).use(content)
             changing(target)
+            if (!wanted()) return false
             if (!part.renameTo(target)) throw IOException("Couldn't rename ${part.name}")
+            // Switched off during the rename. Readers wait for the store's lock, so none has seen it.
+            if (!wanted()) {
+                delete(target)
+                return false
+            }
+            return true
         } finally {
             if (part.exists()) attempt { delete(part) }
         }
     }
 
-    /** Makes room before [need] bytes are written: what is too old goes, then the oldest. */
-    private fun room(need: Long) {
-        var total = size()
+    /**
+     * Makes room before [need] bytes are written: what is too old goes, then the oldest, if that can make enough.
+     * Nothing more goes once it is not [wanted].
+     */
+    private fun room(need: Long, wanted: () -> Boolean = { true }) {
         val now = clock()
-        for ((name, about) in recordings()) {
-            if (now - about.optLong("at") <= AGE_MS && total + need <= maxBytes) break
-            for (file in listOf(file("$name.json"), file("$name.zip"))) {
-                val length = file.length()
-                if (file.exists()) delete(file)
-                total -= length
-            }
+        for ((name, about) in recordings()) if (now - about.optLong("at") > AGE_MS) {
+            if (!wanted()) return
+            remove(name)
         }
-        if (total + need > maxBytes) throw IOException("No room for a recording")
+        var total = size()
+        if (total + need <= maxBytes) return
+        val all = recordings()
+        // Other files count too. When not even all recordings going would be enough, none goes.
+        val removable = all.sumOf { file("${it.first}.json").length() + file("${it.first}.zip").length() }
+        if (total - removable + need <= maxBytes) for ((name, _) in all) {
+            if (total + need <= maxBytes || !wanted()) break
+            total -= remove(name)
+        }
+        if (total + need > maxBytes && wanted()) throw IOException("No room for a recording")
+    }
+
+    /** How many bytes went. */
+    private fun remove(name: String): Long {
+        var gone = 0L
+        for (file in listOf(file("$name.json"), file("$name.zip"))) {
+            val length = file.length()
+            if (file.exists()) delete(file)
+            gone += length
+        }
+        return gone
     }
 
     private fun spoil(group: Group, reason: String) {
         if (group.reason != null) return
         group.reason = reason
         group.open.forEach { it.forget() }
-        synchronized(this) { group.kept.forEach { revoke(it, reason) } }
+        synchronized(this) {
+            // Start-up knows a group by its number, and linked ones may have two: each gets a marker first.
+            val numbers = HashSet<String>()
+            val (first, others) = group.kept.partition { file("$it.json").exists() && numbers.add(it.substringBefore('-')) }
+            (first + others).forEach { revoke(it, reason) }
+        }
         group.kept.clear()
     }
 
-    /** A kept recording belongs to a spoiled group after all. */
+    /**
+     * A kept recording belongs to a spoiled group after all. The marker, a description that says so, is written
+     * before the content goes. It never costs another recording: if it doesn't fit beside the content, the content
+     * goes first. A description that says kept without content is then what [clean] goes by, also when the marker
+     * can't be written. A crash before either change leaves nothing to go by: the recordings stay as they were.
+     */
     private fun revoke(name: String, reason: String) {
-        try {
-            read(name)?.let { about ->
+        revoked += name
+        val zip = file("$name.zip")
+        val about = read(name)
+        attempt {
+            if (about != null) {
+                about.remove("video")
                 val bytes = about.put("kept", false).put("reason", reason).toString().toByteArray()
-                room(bytes.size.toLong())
-                if (file("$name.json").exists()) put("$name.json") { it.write(bytes) }
+                if (size() + bytes.size > maxBytes && zip.exists()) attempt { delete(zip) }
+                put("$name.json") { it.write(bytes) }
             }
-        } catch (e: Exception) {
-            failure = e.message ?: e.javaClass.simpleName
-            attempt { delete(file("$name.json")) }
         }
-        // Whatever became of the description, the content goes.
-        attempt { delete(file("$name.zip")) }
+        if (zip.exists()) attempt { delete(zip) }
+        // Content that won't go loses a description that would offer it after a restart.
+        if (zip.exists() && read(name)?.optBoolean("kept") == true) attempt { delete(file("$name.json")) }
     }
 
     inner class Trace internal constructor(id: Long, private val born: Int) {
         private var group = Group(id)
         private val at = clock()
         private val holds = AtomicInteger(1)
+        /** Neither switched off nor deleted since this began. */
+        private val wanted = { born == epoch.get() }
         private var model = ""
         private var outcome = "ended"
         private val secrets = HashMap<String, ByteArray>()
@@ -204,10 +273,36 @@ internal class Replay(
         private var acted = false
         private var look = 0
         private val close: (done: () -> Unit) -> Unit
+        @Volatile private var video: Video? = null
+        /** On the frames' clock, when the checks had begun: no older frame is filmed. */
+        private val opened: Long
 
         init {
             group.open += this
-            close = checks { reason -> post { spoil(group.root(), reason) } }
+            close = checks { reason ->
+                video?.drop()
+                post { spoil(group.root(), reason) }
+            }
+            opened = camera?.uptime?.invoke() ?: 0
+        }
+
+        /** The request is being carried out: films [screen] until [cut], in place of any other request. */
+        @Synchronized fun film(screen: Filmed?) {
+            val camera = camera ?: return
+            if (screen == null || video != null || holds.get() == 0 || born != epoch.get()) return
+            val next = Video(camera, opened, clock, maxTrace / 4)
+            filming.getAndSet(next)?.end("replaced")
+            video = next
+            videos += next
+            // Deleted or switched off while this began.
+            if (born != epoch.get()) next.drop()
+            post { if (group.root().reason != null) next.drop() else next.keep(maxTrace - held) }
+            screen.watch(next)
+        }
+
+        /** The request is over. */
+        @Synchronized fun cut() {
+            video?.end()
         }
 
         /** The model in use, and the credentials that must not turn up in anything stored. */
@@ -286,10 +381,14 @@ internal class Replay(
 
         /** The last release ends the trace. */
         fun release() {
-            if (holds.decrementAndGet() == 0) close { post(::finish) }
+            if (holds.decrementAndGet() != 0) return
+            // Before the last look is asked for: no frame is taken after it has begun.
+            cut()
+            close { post(::finish) }
         }
 
         internal fun forget() {
+            video?.drop()
             parts.clear()
             events.setLength(0)
             held = 0
@@ -309,6 +408,8 @@ internal class Replay(
             if (group.root().reason != null) return
             events.append(line).append('\n')
             held += line.length
+            // Calls, sound and events come first: the video gets what they leave.
+            video?.keep(maxTrace - held)
         }
 
         /** Holds the parts of a body and its answer, each once; false when the trace has no room left. */
@@ -333,15 +434,20 @@ internal class Replay(
             return true
         }
 
-        private fun finish(): Unit = synchronized(this@Replay) {
+        private fun finish() {
             val group = group.root()
-            group.open -= this
-            if (born == epoch.get()) attempt { write(group) }
-            // The next request keeps this trace to link with, which needs none of the content.
-            forget()
+            // Outside the store's lock, which the menu waits for: the encoder may take a moment.
+            val clip = video?.takeIf { group.reason == null && born == epoch.get() && (calls.length() > 0 || acted) }?.clip()
+            synchronized(this@Replay) {
+                group.open -= this
+                if (born == epoch.get()) attempt { write(group, clip) }
+                // The next request keeps this trace to link with, which needs none of the content.
+                forget()
+                video?.let { videos -= it }
+            }
         }
 
-        private fun write(group: Group) {
+        private fun write(group: Group, clip: Pair<Any, ByteArray?>?) {
             // Nothing was sent or done. What spoiled the group has revoked its recordings by itself.
             if (calls.length() == 0 && !acted) return
             val name = "${group.id}-${++group.count}"
@@ -352,34 +458,70 @@ internal class Replay(
             // No ZIP is larger than its entries with their headers.
             fun most(size: Int) = size + size / 1000 + 256L
             val need = if (reason == null) parts.values.sumOf { most(it.size) } + most(content.size) else 0
-            if (need + about.toString().toByteArray().size + 64 > maxBytes) reason = "size"
-            val bytes = about.put("kept", reason == null).putOpt("reason", reason).toString().toByteArray()
+            fun described(video: Any?): ByteArray {
+                about.remove("video")
+                return about.putOpt("video", video).toString().toByteArray()
+            }
+            val mp4 = clip?.second
+            // What the description says of the video when the ZIP has none.
+            val word = if (mp4 == null) clip?.first else "size"
+            about.put("kept", reason == null).putOpt("reason", reason)
+            if (reason == null && need + described(null).size > maxBytes) reason = "size"
             if (reason != null) {
-                room(bytes.size.toLong())
-                put("$name.json") { it.write(bytes) }
+                about.put("kept", false).put("reason", reason)
+                val bytes = described(null)
+                room(bytes.size.toLong(), wanted)
+                put("$name.json", wanted) { it.write(bytes) }
                 return
             }
-            room(need + bytes.size)
-            put("$name.zip") { pack(it, content) }
-            try {
-                put("$name.json") { it.write(bytes) }
-            } catch (e: Exception) {
-                attempt { delete(file("$name.zip")) }
-                throw e
+            // Older recordings go only for the rest. The video, and the word about it, get what room is left.
+            room(need + described(null).size, wanted)
+            val plain = described(word).takeIf { size() + need + it.size <= maxBytes } ?: described(null)
+            if (mp4 != null) {
+                val bytes = described(clip.first)
+                if (size() + need + most(mp4.size) + most(clip.first.toString().length) + bytes.size <= maxBytes) try {
+                    if (publish(name, bytes, content, clip)) group.kept += name
+                    return
+                } catch (_: Exception) {
+                    // The disk may be fuller than the limit tells: once more, without the video.
+                }
             }
-            group.kept += name
+            if (publish(name, plain, content, null)) group.kept += name
         }
 
-        private fun pack(out: OutputStream, content: ByteArray) {
+        /** The ZIP, then the description that makes it a recording. Leaves neither unless both are there. */
+        private fun publish(name: String, about: ByteArray, content: ByteArray, video: Pair<Any, ByteArray?>?): Boolean {
+            var published = false
+            try {
+                published = put("$name.zip", wanted) { pack(it, content, video) } &&
+                    put("$name.json", wanted) { it.write(about) }
+            } finally {
+                if (!published && file("$name.zip").exists()) attempt { delete(file("$name.zip")) }
+            }
+            return published
+        }
+
+        private fun pack(out: OutputStream, content: ByteArray, video: Pair<Any, ByteArray?>?) {
             val zip = ZipOutputStream(out)
             zip.setLevel(Deflater.BEST_SPEED)
-            fun entry(name: String, bytes: ByteArray) {
-                zip.putNextEntry(ZipEntry(name))
+            fun entry(name: String, bytes: ByteArray, prepare: ZipEntry.() -> Unit = {}) {
+                zip.putNextEntry(ZipEntry(name).apply(prepare))
                 zip.write(bytes)
                 zip.closeEntry()
             }
             entry("events.jsonl", content)
             for ((name, part) in parts) entry("parts/$name", part)
+            video?.second?.let { mp4 ->
+                entry("video.json", video.first.toString().toByteArray())
+                // Compressed already, so stored as it is, which needs its length and checksum first. Not deflated at
+                // another level: after such a change within a ZIP, Android wrote an entry that could not be read.
+                entry("video.mp4", mp4) {
+                    method = ZipEntry.STORED
+                    size = mp4.size.toLong()
+                    compressedSize = mp4.size.toLong()
+                    crc = CRC32().apply { update(mp4, 0, mp4.size) }.value
+                }
+            }
             zip.finish()
         }
     }

@@ -31,7 +31,10 @@ internal class CaptureFence {
     @Volatile var source: Source? = null
         private set
     @Volatile private var notice: Notice? = null
+    @Volatile var closed = false
+        private set
 
+    fun close() { closed = true }
     fun newSource() = Source().also { source = it }
     fun drawn() = Notice().also { notice = it }
 
@@ -43,23 +46,59 @@ internal class CaptureFence {
         return true
     }
 
-    fun accepts(from: Source?) = notice == null && from != null && from === source
+    fun accepts(from: Source?) = !closed && notice == null && from != null && from === source
+}
+
+/** Which frames a video may see: those from a source still usable, taken after its start. Frame worker only. */
+internal class VideoGate(private val fence: CaptureFence) {
+    /** Where the latest frame came from. */
+    var source: CaptureFence.Source? = null
+        private set
+    private var count = 0L
+    private var startedAt = 0L
+
+    fun took(from: CaptureFence.Source) {
+        source = from
+        count++
+    }
+
+    /**
+     * Starts a video once [drain] has taken what is queued from [queued]: all taken by then is for pictures only.
+     * False if that fails while [queued] is still the source, since where its old frames end is then not known.
+     */
+    fun start(queued: CaptureFence.Source?, drain: () -> Unit): Boolean {
+        try {
+            drain()
+        } catch (_: RuntimeException) {
+            // A replaced source is rejected as a whole, so its end does not matter.
+            if (fence.source === queued) return false
+        }
+        startedAt = count
+        return true
+    }
+
+    fun admits() = count > startedAt && fence.accepts(source)
 }
 
 internal class SharedScreen private constructor(
     private val projection: MediaProjection,
     private val context: Context,
     private val stopped: () -> Unit,
-) : Closeable {
+) : Closeable, Filmed {
+    private class Feed(val reader: ImageReader, val source: CaptureFence.Source)
+
     private val main = Handler(Looper.getMainLooper())
     private val worker = HandlerThread("Shared display").apply { start() }
     private val frames = Handler(worker.looper)
     private val fence = CaptureFence()
-    @Volatile private var closed = false
+    private val closed get() = fence.closed
     private var display: VirtualDisplay? = null
-    private var reader: ImageReader? = null
+    @Volatile private var feed: Feed? = null
     private var latest: Image? = null
-    private var imageSource: CaptureFence.Source? = null
+    /** What films this screen for a recording; known on the frame worker only. */
+    private var watcher: Watcher? = null
+    private val gate = VideoGate(fence)
+    private val offerAgain = Runnable { offer() }
     /** Android may still ask a surface for its size while the next one takes its place. Closed by then, it says 0, and no picture comes until the screen is turned again. */
     private val replaced = mutableListOf<ImageReader>()
     private var arrivedAt = 0L
@@ -110,24 +149,14 @@ internal class SharedScreen private constructor(
         height = h
         val source = fence.newSource()
         val next = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 4)
-        val old = reader
-        reader = next
+        val old = feed?.reader
+        feed = Feed(next, source)
         frames.post {
             latest?.close()
             latest = null
             if (old != null) replaced += old
         }
-        next.setOnImageAvailableListener({ input ->
-            if (!closed && fence.source === source) {
-                input.acquireLatestImage()?.let {
-                    latest?.close()
-                    latest = it
-                    arrivedAt = SystemClock.elapsedRealtime()
-                    imageSource = source
-                    closeReplaced()
-                }
-            }
-        }, frames)
+        next.setOnImageAvailableListener({ input -> if (take(input, source)) offer() }, frames)
         val density = context.resources.configuration.densityDpi
         val live = display
         if (live == null) {
@@ -145,6 +174,40 @@ internal class SharedScreen private constructor(
         replaced.clear()
     }
 
+    /** Keeps the newest frame queued in [input], on the frame worker; false if there is none of the current [source]. */
+    private fun take(input: ImageReader, source: CaptureFence.Source): Boolean {
+        if (closed || fence.source !== source) return false
+        val image = input.acquireLatestImage() ?: return false
+        latest?.close()
+        latest = image
+        arrivedAt = SystemClock.elapsedRealtime()
+        gate.took(source)
+        closeReplaced()
+        return true
+    }
+
+    override fun watch(watcher: Watcher) {
+        // Read once, so that the reader and its source belong together.
+        val queued = feed
+        frames.post {
+            // What is queued or kept by now was on the screen before the watcher came: it is for pictures only.
+            // A queued frame may be delivered late, and its own timestamp is on a clock of the producer's.
+            if (!gate.start(queued?.source) { queued?.let { take(it.reader, it.source) } }) return@post
+            frames.removeCallbacks(offerAgain)
+            this.watcher = watcher
+        }
+    }
+
+    /** Shows the watcher the latest frame, which stays here for the pictures. */
+    private fun offer() {
+        val watching = watcher ?: return
+        frames.removeCallbacks(offerAgain)
+        // A retry may come after its frame has been replaced, covered or closed; the watcher stays for the next one.
+        val image = latest?.takeIf { gate.admits() } ?: return
+        val wait = watching.frame(image, arrivedAt)
+        if (wait < 0) watcher = null else if (wait > 0) frames.postDelayed(offerAgain, wait)
+    }
+
     fun isOpen() = !closed
 
     fun picture(width: Int, height: Int, notBefore: Long): Bitmap? {
@@ -157,7 +220,7 @@ internal class SharedScreen private constructor(
             if (!frames.post {
                 if (result.isCancelled) return@post
                 val image = latest?.takeIf {
-                    !closed && imageSource === source && fence.accepts(source) &&
+                    gate.source === source && fence.accepts(source) &&
                         it.width == width && it.height == height && arrivedAt >= notBefore
                 }
                 try {
@@ -202,12 +265,13 @@ internal class SharedScreen private constructor(
 
     override fun close() {
         if (closed) return
-        closed = true
+        fence.close()
         projection.unregisterCallback(callback)
         display?.release()
-        val old = reader
-        reader = null
+        val old = feed?.reader
+        feed = null
         frames.post {
+            watcher = null
             latest?.close()
             latest = null
             closeReplaced()

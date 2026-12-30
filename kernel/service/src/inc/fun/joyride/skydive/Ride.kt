@@ -332,8 +332,9 @@ object Ride {
         }) { show -> ax.hands.checking(if (show) checking else null) }
         notice?.cancel()
         notice = feedback
+        // Filmed only while it is carried out: the trace may live on for its wording, the video does not.
         try {
-            respond(ax, wish, pending, feedback, wording)
+            whileFilmed(wish.trace, screen) { respond(ax, wish, pending, feedback, wording) }
         } finally {
             feedback.cancel()
             if (notice === feedback) notice = null
@@ -502,6 +503,23 @@ object Ride {
     private const val CONNECT_MS = 10_000L
     private const val FOLLOWS_MS = 30_000L
     private const val PASSES_MS = 10_000L
+}
+
+/**
+ * Films [screen] for [trace] while [work] runs. Cancelled, the video ends inside that very call: [work] may sit in a
+ * blocking call long after it. The checks of the trace go on until it is released.
+ */
+internal suspend fun whileFilmed(trace: Replay.Trace?, screen: Filmed?, work: suspend () -> Unit): Unit = coroutineScope {
+    trace?.film(screen)
+    val cancellation = launch(start = CoroutineStart.UNDISPATCHED) {
+        suspendCancellableCoroutine<Unit> { it.invokeOnCancellation { trace?.cut() } }
+    }
+    try {
+        work()
+    } finally {
+        trace?.cut()
+        cancellation.cancel()
+    }
 }
 
 /**

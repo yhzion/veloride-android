@@ -60,4 +60,75 @@ class CaptureFenceTest {
         // A picture copy started before removal cannot return after the source changed.
         assertFalse(fence.accepts(old))
     }
+
+    private val gate = VideoGate(fence)
+
+    @Test fun aVideoSeesOnlyFramesTakenAfterTheQueueWasDrainedAtItsStart() {
+        val source = fence.newSource()
+        gate.took(source)
+        assertTrue(gate.start(source) { gate.took(source) })
+        assertFalse(gate.admits())
+        gate.took(source)
+        assertTrue(gate.admits())
+    }
+
+    @Test fun aDelayedRetryCannotShowAReplacedOrInvalidatedSource() {
+        val source = fence.newSource()
+        assertTrue(gate.start(source) {})
+        gate.took(source)
+        assertTrue(gate.admits())
+        // Replaced, while the frame is still the latest one kept.
+        val next = fence.newSource()
+        assertFalse(gate.admits())
+        gate.took(next)
+        assertTrue(gate.admits())
+        assertTrue(fence.cleared(fence.drawn()))
+        assertFalse(gate.admits())
+    }
+
+    @Test fun coveredFramesStayRejectedAndAFreshSourceReachesTheSameVideo() {
+        val source = fence.newSource()
+        assertTrue(gate.start(source) {})
+        gate.took(source)
+        val notice = fence.drawn()
+        assertFalse(gate.admits())
+        gate.took(source)
+        assertFalse(gate.admits())
+        assertTrue(fence.cleared(notice))
+        assertFalse(gate.admits())
+        gate.took(fence.newSource())
+        assertTrue(gate.admits())
+    }
+
+    @Test fun nothingIsAdmittedAfterClose() {
+        val source = fence.newSource()
+        assertTrue(gate.start(source) {})
+        gate.took(source)
+        assertTrue(gate.admits())
+        fence.close()
+        assertFalse(gate.admits())
+        gate.took(fence.newSource())
+        assertFalse(gate.admits())
+    }
+
+    @Test fun aResizeBeforeTheStartIsArmedKeepsTheVideoForFreshFrames() {
+        val old = fence.newSource()
+        gate.took(old)
+        val resized = fence.newSource()
+        assertTrue(gate.start(old) {})
+        assertFalse(gate.admits())
+        gate.took(resized)
+        assertTrue(gate.admits())
+    }
+
+    @Test fun aFailedDrainRefusesTheStartOnlyWhileItsSourceIsCurrent() {
+        val old = fence.newSource()
+        gate.took(old)
+        assertFalse(gate.start(old) { throw IllegalStateException() })
+        val resized = fence.newSource()
+        assertTrue(gate.start(old) { throw IllegalStateException() })
+        assertFalse(gate.admits())
+        gate.took(resized)
+        assertTrue(gate.admits())
+    }
 }

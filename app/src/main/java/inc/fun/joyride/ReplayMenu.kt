@@ -2,7 +2,10 @@ package inc.`fun`.joyride
 
 import android.app.AlertDialog
 import android.content.Context
+import android.os.SystemClock
 import android.text.format.Formatter
+import inc.`fun`.joyride.skydive.Camera
+import inc.`fun`.joyride.skydive.CodecFilm
 import inc.`fun`.joyride.skydive.Record
 import inc.`fun`.joyride.skydive.Replay
 import inc.`fun`.joyride.skydive.SkydiveWindows
@@ -12,6 +15,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.Executors
 
 /**
  * The one [Replay] of this process and its owner's choice to record, which is off until made. Whatever touches its
@@ -25,7 +29,10 @@ internal object Recordings {
     @Synchronized fun of(context: Context): Replay = store ?: context.applicationContext.let { app ->
         Replay(File(app.noBackupFilesDir, "replay"), app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty(),
             // A trace is opened only by a request, which the control service carries out.
-            { spoil -> SkydiveWindows.instance!!.clean.begin(spoil) }, Record(app.noBackupFilesDir))
+            { spoil -> SkydiveWindows.instance!!.clean.begin(spoil) }, Record(app.noBackupFilesDir),
+            camera = Camera(::CodecFilm, SystemClock::elapsedRealtime) {
+                Executors.newSingleThreadExecutor { Thread(it, "video").apply { isDaemon = true } }
+            })
             .also { it.on = choice(app).getBoolean("on", false); store = it }
     }
 
