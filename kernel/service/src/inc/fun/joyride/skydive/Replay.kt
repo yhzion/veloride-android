@@ -12,12 +12,15 @@ import java.io.OutputStream
 import java.math.BigInteger
 import java.net.URI
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 /** Starts the checks of one trace. What it returns ends them: it runs the closing check, then calls done once. */
@@ -33,6 +36,7 @@ private val RECORDING = Regex("\\d+-\\d+")
  * Keeps what requests sent and did, to send it again. One per process, off until [on]. [open] returns a
  * Trace held once: give it [Trace.server], then [Trace.call], [Trace.action], [Trace.taken], [Trace.outcome];
  * [Trace.link] it to a request it may be about; [Trace.hold] per further job and [Trace.release] by each.
+ * While its request is carried out, [Trace.film] films the screen until [Trace.cut], for people to look at.
  * A running request stays in memory. It ends as <group>-<n>.json and, if every check of its group was
  * clean, <group>-<n>.zip. Menu and export: [list], [zip], [size], [failure], [deleteAll] (also the word
  * record). [clean] runs when the control service connects and in the update job.
@@ -48,12 +52,14 @@ internal class Replay(
     background: () -> Executor = { Executors.newSingleThreadExecutor { Thread(it, "replay").apply { isDaemon = true } } },
     /** Called before each change of a file, where a failing disk shows. */
     private val changing: (File) -> Unit = {},
+    /** Makes the videos; without one there are none. */
+    private val camera: Camera? = null,
 ) {
     /** Turning it off also drops what is running: none of that is written. */
     @Volatile var on = false
         set(value) {
             field = value
-            if (!value) epoch.incrementAndGet()
+            if (!value) forsake()
         }
     @Volatile var failure: String? = null
         private set
@@ -61,6 +67,14 @@ internal class Replay(
     private val worker by lazy(background)
     private val lastGroup = AtomicLong()
     private val epoch = AtomicInteger()
+    /** The videos of traces that have not ended, and the one that may still take frames: there is one encoder. */
+    private val videos = ConcurrentHashMap.newKeySet<Video>()
+    private val filming = AtomicReference<Video?>()
+
+    private fun forsake() {
+        epoch.incrementAndGet()
+        videos.forEach { it.drop() }
+    }
 
     /** Linked requests: what spoils one spoils all of them. */
     private class Group(val id: Long) {
@@ -85,7 +99,7 @@ internal class Replay(
 
     /** Also drops every running trace: none of them writes anything afterwards. */
     @Synchronized fun deleteAll() {
-        epoch.incrementAndGet()
+        forsake()
         failure = null
         words.clear()
         // A description goes before its ZIP, which start-up then removes if this is cut short.
@@ -149,19 +163,55 @@ internal class Replay(
         }
     }
 
-    /** Makes room before [need] bytes are written: what is too old goes, then the oldest. */
+    /** Makes room before [need] bytes are written: what is too old goes, then videos, then the oldest. */
     private fun room(need: Long) {
-        var total = size()
         val now = clock()
-        for ((name, about) in recordings()) {
-            if (now - about.optLong("at") <= AGE_MS && total + need <= maxBytes) break
-            for (file in listOf(file("$name.json"), file("$name.zip"))) {
-                val length = file.length()
-                if (file.exists()) delete(file)
-                total -= length
-            }
+        for ((name, about) in recordings()) if (now - about.optLong("at") > AGE_MS) remove(name)
+        if (shed(need)) return
+        var total = size()
+        for ((name, _) in recordings()) {
+            if (total + need <= maxBytes) break
+            total -= remove(name)
         }
         if (total + need > maxBytes) throw IOException("No room for a recording")
+    }
+
+    /** How many bytes went. */
+    private fun remove(name: String): Long {
+        var gone = 0L
+        for (file in listOf(file("$name.json"), file("$name.zip"))) {
+            val length = file.length()
+            if (file.exists()) delete(file)
+            gone += length
+        }
+        return gone
+    }
+
+    /** Takes the videos out of the oldest recordings until [need] more bytes fit; false if that was not enough. */
+    private fun shed(need: Long): Boolean {
+        if (size() + need <= maxBytes) return true
+        for ((name, about) in recordings()) {
+            if (about.optJSONObject("video") == null) continue
+            attempt { strip(name, about) }
+            if (size() + need <= maxBytes) return true
+        }
+        return false
+    }
+
+    private fun strip(name: String, about: JSONObject) {
+        put("$name.zip") { out ->
+            ZipInputStream(file("$name.zip").inputStream()).use { input ->
+                val zip = ZipOutputStream(out)
+                zip.setLevel(Deflater.BEST_SPEED)
+                generateSequence { input.nextEntry }.filterNot { it.name.startsWith("video.") }.forEach {
+                    zip.putNextEntry(ZipEntry(it.name))
+                    input.copyTo(zip)
+                    zip.closeEntry()
+                }
+                zip.finish()
+            }
+        }
+        put("$name.json") { it.write(about.put("video", "size").toString().toByteArray()) }
     }
 
     private fun spoil(group: Group, reason: String) {
@@ -176,6 +226,7 @@ internal class Replay(
     private fun revoke(name: String, reason: String) {
         try {
             read(name)?.let { about ->
+                about.remove("video")
                 val bytes = about.put("kept", false).put("reason", reason).toString().toByteArray()
                 room(bytes.size.toLong())
                 if (file("$name.json").exists()) put("$name.json") { it.write(bytes) }
@@ -204,10 +255,36 @@ internal class Replay(
         private var acted = false
         private var look = 0
         private val close: (done: () -> Unit) -> Unit
+        @Volatile private var video: Video? = null
+        /** On the frames' clock, when the checks had begun: no older frame is filmed. */
+        private val opened: Long
 
         init {
             group.open += this
-            close = checks { reason -> post { spoil(group.root(), reason) } }
+            close = checks { reason ->
+                video?.drop()
+                post { spoil(group.root(), reason) }
+            }
+            opened = camera?.uptime?.invoke() ?: 0
+        }
+
+        /** The request is being carried out: films [screen] until [cut], in place of any other request. */
+        @Synchronized fun film(screen: Filmed?) {
+            val camera = camera ?: return
+            if (screen == null || video != null || holds.get() == 0 || born != epoch.get()) return
+            val next = Video(camera, opened, clock, maxTrace / 4)
+            filming.getAndSet(next)?.end("replaced")
+            video = next
+            videos += next
+            // Deleted or switched off while this began.
+            if (born != epoch.get()) next.drop()
+            post { if (group.root().reason != null) next.drop() else next.keep(maxTrace - held) }
+            screen.watch(next)
+        }
+
+        /** The request is over. */
+        @Synchronized fun cut() {
+            video?.end()
         }
 
         /** The model in use, and the credentials that must not turn up in anything stored. */
@@ -286,10 +363,14 @@ internal class Replay(
 
         /** The last release ends the trace. */
         fun release() {
-            if (holds.decrementAndGet() == 0) close { post(::finish) }
+            if (holds.decrementAndGet() != 0) return
+            // Before the last look is asked for: no frame is taken after it has begun.
+            cut()
+            close { post(::finish) }
         }
 
         internal fun forget() {
+            video?.drop()
             parts.clear()
             events.setLength(0)
             held = 0
@@ -309,6 +390,8 @@ internal class Replay(
             if (group.root().reason != null) return
             events.append(line).append('\n')
             held += line.length
+            // Calls, sound and events come first: the video gets what they leave.
+            video?.keep(maxTrace - held)
         }
 
         /** Holds the parts of a body and its answer, each once; false when the trace has no room left. */
@@ -333,15 +416,20 @@ internal class Replay(
             return true
         }
 
-        private fun finish(): Unit = synchronized(this@Replay) {
+        private fun finish() {
             val group = group.root()
-            group.open -= this
-            if (born == epoch.get()) attempt { write(group) }
-            // The next request keeps this trace to link with, which needs none of the content.
-            forget()
+            // Outside the store's lock, which the menu waits for: the encoder may take a moment.
+            val clip = video?.takeIf { group.reason == null && born == epoch.get() && (calls.length() > 0 || acted) }?.clip()
+            synchronized(this@Replay) {
+                group.open -= this
+                if (born == epoch.get()) attempt { write(group, clip) }
+                // The next request keeps this trace to link with, which needs none of the content.
+                forget()
+                video?.let { videos -= it }
+            }
         }
 
-        private fun write(group: Group) {
+        private fun write(group: Group, clip: Pair<Any, ByteArray?>?) {
             // Nothing was sent or done. What spoiled the group has revoked its recordings by itself.
             if (calls.length() == 0 && !acted) return
             val name = "${group.id}-${++group.count}"
@@ -353,14 +441,25 @@ internal class Replay(
             fun most(size: Int) = size + size / 1000 + 256L
             val need = if (reason == null) parts.values.sumOf { most(it.size) } + most(content.size) else 0
             if (need + about.toString().toByteArray().size + 64 > maxBytes) reason = "size"
-            val bytes = about.put("kept", reason == null).putOpt("reason", reason).toString().toByteArray()
+            about.put("kept", reason == null).putOpt("reason", reason)
             if (reason != null) {
+                val bytes = about.toString().toByteArray()
                 room(bytes.size.toLong())
                 put("$name.json") { it.write(bytes) }
                 return
             }
-            room(need + bytes.size)
-            put("$name.zip") { pack(it, content) }
+            // Room for the rest first: only other videos make way for this one.
+            val rest = need + about.toString().toByteArray().size + 256
+            room(rest)
+            var video = clip
+            val mp4 = clip?.second
+            if (mp4 != null) {
+                val more = rest + most(mp4.size) + most(clip.first.toString().length)
+                if (more > maxBytes || !shed(more)) video = "size" to null
+            }
+            video?.let { about.put("video", it.first) }
+            val bytes = about.toString().toByteArray()
+            put("$name.zip") { pack(it, content, video) }
             try {
                 put("$name.json") { it.write(bytes) }
             } catch (e: Exception) {
@@ -370,7 +469,7 @@ internal class Replay(
             group.kept += name
         }
 
-        private fun pack(out: OutputStream, content: ByteArray) {
+        private fun pack(out: OutputStream, content: ByteArray, video: Pair<Any, ByteArray?>?) {
             val zip = ZipOutputStream(out)
             zip.setLevel(Deflater.BEST_SPEED)
             fun entry(name: String, bytes: ByteArray) {
@@ -380,6 +479,12 @@ internal class Replay(
             }
             entry("events.jsonl", content)
             for ((name, part) in parts) entry("parts/$name", part)
+            video?.second?.let {
+                entry("video.json", video.first.toString().toByteArray())
+                // Compressed already.
+                zip.setLevel(Deflater.NO_COMPRESSION)
+                entry("video.mp4", it)
+            }
             zip.finish()
         }
     }

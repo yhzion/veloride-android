@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.0
+
+- “Recordings for replay” now also keeps a video of the shared screen while a request runs, for you to look at. It is never sent to the model.
+- The same rules hold for it as for the rest: a request on a password screen, or one that couldn’t be checked, keeps no video. A video is short on frames (at most four a second) and may end early in a very long or busy request; when space runs out, videos go before anything else.
+
 ## 0.6.0
 
 - “Recordings for replay” in the ••• menu can keep what a request sent and did, so that it can be sent again later. It is off until you turn it on.

@@ -332,9 +332,13 @@ object Ride {
         }) { show -> ax.hands.checking(if (show) checking else null) }
         notice?.cancel()
         notice = feedback
+        // Filmed only while it is carried out: the trace may live on for its wording, the video does not.
+        val trace = wish.trace
+        trace?.film(screen)
         try {
             respond(ax, wish, pending, feedback, wording)
         } finally {
+            trace?.cut()
             feedback.cancel()
             if (notice === feedback) notice = null
         }

@@ -68,7 +68,7 @@ adb shell "am broadcast -n $V --es record clear"                   # deletes it
 
 ### Recordings for replay
 
-Off until you turn it on under **••• → Recordings for replay**. It keeps each request as it went out: what was sent to the model, the speech service and the decision bridge, with the pictures and sounds in it, their answers, and what Joy did. So a request can be sent again, to compare models or settings. Recordings stay on the phone for 7 days, at most 2 GB, outside Android’s backup.
+Off until you turn it on under **••• → Recordings for replay**. It keeps each request as it went out: what was sent to the model, the speech service and the decision bridge, with the pictures and sounds in it, their answers, and what Joy did. So a request can be sent again, to compare models or settings. It also keeps a video of the shared screen while a request is carried out, for people to look at; no model gets it. Recordings stay on the phone for 7 days, at most 2 GB, outside Android’s backup.
 
 A request is kept only if no password field was found on the screen at any time while it was carried out and every check for one succeeded. A window that shows accessibility services nothing, such as one an app protects as a whole or draws by hand, as many games do, cannot be checked. The same goes for the requests it is linked to by what you said about them. This cannot see everything: a PIN pad or a field that its app does not mark as a password, a field in a part of a window that its app hides from accessibility services, a field that comes and goes between two checks, or a password made visible before the request. **Delete all** removes the recordings and the record of what was heard.
 
@@ -76,12 +76,14 @@ With Python 3 on a computer connected over adb (`ANDROID_SERIAL` picks the phone
 
 ```sh
 python3 scripts/replay.py pull recordings/                  # copies them; it changes nothing on the phone
-python3 scripts/replay.py unpack recordings/NAME.zip out/   # bodies, answers, pictures and sounds to look at
+python3 scripts/replay.py unpack recordings/NAME.zip out/   # bodies, answers, pictures, sounds and the video
 python3 scripts/replay.py run recordings/*.zip              # checks every hash
 VELORIDE_REPLAY_KEY=… python3 scripts/replay.py run recordings/*.zip --server my-computer:10100 --kind chat
 ```
 
 With `--server` the calls are sent again, byte for byte, and status, time, tokens and finish reason are shown then and now. `--model`, `--temperature` and `--max-tokens` change only those fields, and the call is marked as overridden. `--kind` picks `chat`, `speech` (port 8130) or `decision` (your bridge, with its token as the key). Treat the copies like the phone: they hold your screens and your words.
+
+`video.mp4` is H.264, at most 1280 pixels long, in the shape the screen had at its first frame (a turned or folded screen is fitted into it). It has a frame only when the screen changed, at most four a second, each at its real time: the frame at position *t* was on screen at `at` + *t* milliseconds, with `at` from `video.json`, on the same clock as `at` in `events.jsonl`. It starts with the first screen change seen while the request is carried out, so a request on a still screen may have none. Only the request being carried out is filmed, the newest one if two overlap. The video takes at most a quarter of the memory a request may use (16 MB at most) and five minutes, and gives way to calls, sound and events; when 2 GB is reached, the oldest videos go before any recording. The recording’s description says `video` with `cut` (`size`, `long` or `replaced`) for one that ended early, or with one word for why there is none: `still`, `size`, `replaced`, `encoder`, `muxer` or `memory`.
 
 ## Develop
 

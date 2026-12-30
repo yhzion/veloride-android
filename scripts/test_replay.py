@@ -214,6 +214,24 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual((out / f"media-{digest(PICTURE)[:16]}.jpg").read_bytes(), PICTURE)
         self.assertEqual((out / f"media-{digest(SOUND)[:16]}.wav").read_bytes(), SOUND)
         self.assertFalse((out / "call-4.request.json").exists())
+        # As 0.6.0 wrote it, without a video.
+        self.assertFalse((out / "video.mp4").exists())
+
+    def test_video(self):
+        about, film = b'{"at":7,"ms":1000,"frames":2}', b"made-up mp4" * 100
+
+        def add(entries):
+            entries["video.json"], entries["video.mp4"] = about, film
+
+        file = recording(self.dir / "100-2.zip", add)
+        result = self.replay("unpack", file, self.dir / "out")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.dir / "out" / "100-2" / "video.mp4").read_bytes(), film)
+        self.assertEqual((self.dir / "out" / "100-2" / "video.json").read_bytes(), about)
+        server = self.serve()
+        self.assertEqual(len(self.rows(self.replay("run", file, "--server", server.url))), 4)
+        self.assertEqual([sha for _, sha, *_ in server.received],
+                         [digest(b"".join(pieces)) for _, pieces, _ in CALLS if pieces])
 
     def test_pull(self):
         adb = self.dir / "bin" / "adb"

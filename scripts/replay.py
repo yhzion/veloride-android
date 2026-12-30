@@ -185,6 +185,9 @@ def unpack(args):
     out.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(args.file) as recording:
         (out / "events.jsonl").write_bytes(recording.read("events.jsonl"))
+        # A recording of a shared screen: the model never got it.
+        for name in {"video.json", "video.mp4"} & set(recording.namelist()):
+            (out / name).write_bytes(recording.read(name))
     calls = (event for event in events if event["type"] == "call")
     for number, call in enumerate(calls, 1):
         if "body" not in call:

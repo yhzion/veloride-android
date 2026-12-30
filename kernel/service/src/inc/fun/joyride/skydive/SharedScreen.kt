@@ -50,7 +50,7 @@ internal class SharedScreen private constructor(
     private val projection: MediaProjection,
     private val context: Context,
     private val stopped: () -> Unit,
-) : Closeable {
+) : Closeable, Filmed {
     private val main = Handler(Looper.getMainLooper())
     private val worker = HandlerThread("Shared display").apply { start() }
     private val frames = Handler(worker.looper)
@@ -60,6 +60,9 @@ internal class SharedScreen private constructor(
     private var reader: ImageReader? = null
     private var latest: Image? = null
     private var imageSource: CaptureFence.Source? = null
+    /** What films this screen for a recording; known on the frame worker only. */
+    private var watcher: Watcher? = null
+    private val offerAgain = Runnable { offer() }
     /** Android may still ask a surface for its size while the next one takes its place. Closed by then, it says 0, and no picture comes until the screen is turned again. */
     private val replaced = mutableListOf<ImageReader>()
     private var arrivedAt = 0L
@@ -125,6 +128,7 @@ internal class SharedScreen private constructor(
                     arrivedAt = SystemClock.elapsedRealtime()
                     imageSource = source
                     closeReplaced()
+                    offer()
                 }
             }
         }, frames)
@@ -143,6 +147,22 @@ internal class SharedScreen private constructor(
     private fun closeReplaced() {
         replaced.forEach { it.close() }
         replaced.clear()
+    }
+
+    override fun watch(watcher: Watcher) {
+        frames.post {
+            this.watcher = watcher
+            offer()
+        }
+    }
+
+    /** Shows the watcher the latest frame, which stays here for the pictures. */
+    private fun offer() {
+        val watching = watcher ?: return
+        frames.removeCallbacks(offerAgain)
+        val image = latest ?: return
+        val wait = watching.frame(image, arrivedAt)
+        if (wait < 0) watcher = null else if (wait > 0) frames.postDelayed(offerAgain, wait)
     }
 
     fun isOpen() = !closed
@@ -208,6 +228,7 @@ internal class SharedScreen private constructor(
         val old = reader
         reader = null
         frames.post {
+            watcher = null
             latest?.close()
             latest = null
             closeReplaced()
