@@ -7,8 +7,12 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import java.util.Base64
 import java.util.Random
 import java.util.concurrent.Executor
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
 /** The videos of the recordings, with a stand-in for the encoder: a frame is a string, encoded to its bytes. */
@@ -29,6 +33,8 @@ class VideoTest {
     private var copying: Throwable? = null
     private var encoding: Throwable? = null
     private var muxing: Throwable? = null
+    /** What the muxer gives out instead of the list of its frames. */
+    private var muxed: ByteArray? = null
 
     private inner class FakeFilm : Film {
         private var copy = ""
@@ -50,7 +56,8 @@ class VideoTest {
 
         override fun mp4(samples: List<Sample>, end: Long): ByteArray {
             muxing?.let { throw it }
-            return (samples.joinToString("") { "${it.us}=${String(it.data)};" } + "end=$end").toByteArray()
+            muxed?.let { return it }
+            return(samples.joinToString("") { "${it.us}=${String(it.data)};" } + "end=$end").toByteArray()
         }
 
         override fun close() {
@@ -130,6 +137,50 @@ class VideoTest {
         assertEquals("0=first;1000000=second;end=4000000", replay.video())
         assertEquals(about.toString(), String(replay.entries().getValue("video.json")))
         assertTrue(films.single().closed)
+    }
+
+    /** As large as a real one and as little to deflate: it is stored, and everything else still deflated. */
+    @Test fun aLargeVideoBesideTheRequests() {
+        val random = Random(11)
+        val mp4 = ByteArray(3 shl 20).also { random.nextBytes(it) }
+        muxed = mp4
+        // A long base64 run, which is stored as a part of its own.
+        val image = Base64.getEncoder().encodeToString(ByteArray(60_000).also { random.nextBytes(it) })
+        val body = "{\"image\":\"$image\"}".toByteArray()
+        val answer = ByteArray(40_000).also { random.nextBytes(it) }
+        val replay = store()
+        val trace = replay.open()!!
+        trace.call("http://server.example/v1/chat/completions", body, 200, 7, answer)
+        trace.film(screen)
+        show("frame")
+        trace.release()
+
+        // By the directory of the ZIP.
+        val read = ZipFile(replay.zip(replay.list().single().first)!!).use { zip ->
+            zip.entries().toList().associate { entry ->
+                val bytes = zip.getInputStream(entry).use { it.readBytes() }
+                assertEquals(entry.name, bytes.size.toLong(), entry.size)
+                assertEquals(entry.name, CRC32().apply { update(bytes, 0, bytes.size) }.value, entry.crc)
+                if (entry.name == "video.mp4") {
+                    assertEquals(ZipEntry.STORED, entry.method)
+                    assertEquals(entry.size, entry.compressedSize)
+                } else assertEquals(entry.name, ZipEntry.DEFLATED, entry.method)
+                entry.name to bytes
+            }
+        }
+        assertArrayEquals(mp4, read.getValue("video.mp4"))
+        // And in one pass from its start.
+        val streamed = replay.entries()
+        assertEquals(read.keys, streamed.keys)
+        for ((name, bytes) in read) assertArrayEquals(name, bytes, streamed.getValue(name))
+
+        val call = JSONObject(String(read.getValue("events.jsonl")).trim())
+        val names = call.getJSONArray("body")
+        assertEquals(3, names.length())
+        assertArrayEquals(body, (0 until names.length())
+            .fold(ByteArray(0)) { all, i -> all + read.getValue("parts/${names.getString(i)}") })
+        assertArrayEquals(answer, read.getValue("parts/${call.getString("answer")}"))
+        assertEquals(replay.about().getJSONObject("video").toString(), String(read.getValue("video.json")))
     }
 
     @Test fun nothingIsMadeWithoutRecordingOrScreen() {

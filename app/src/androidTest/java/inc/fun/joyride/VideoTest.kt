@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.media.Image
 import android.media.ImageReader
+import android.media.MediaDataSource
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.os.Build
@@ -34,8 +35,11 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
+import java.nio.ByteBuffer
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import kotlin.math.abs
 
@@ -118,6 +122,48 @@ class VideoTest {
         } finally {
             extractor.release()
             file.delete()
+        }
+    }
+
+    /** Android reads every sample, from memory: what was on the screen goes into no other file. */
+    private fun assertWholeVideo(mp4: ByteArray, about: JSONObject) {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(object : MediaDataSource() {
+                override fun getSize() = mp4.size.toLong()
+
+                override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+                    if (position >= mp4.size) return -1
+                    val from = position.toInt()
+                    val count = minOf(size, mp4.size - from)
+                    mp4.copyInto(buffer, offset, from, from + count)
+                    return count
+                }
+
+                override fun close() {}
+            })
+            assertEquals(1, extractor.trackCount)
+            val format = extractor.getTrackFormat(0)
+            assertEquals(MediaFormat.MIMETYPE_VIDEO_AVC, format.getString(MediaFormat.KEY_MIME))
+            assertTrue("$format", format.getInteger(MediaFormat.KEY_WIDTH) > 0 && format.getInteger(MediaFormat.KEY_HEIGHT) > 0)
+            val length = format.getLong(MediaFormat.KEY_DURATION)
+            assertTrue("$length for $about", length > 0 && abs(length - about.getLong("ms") * 1000) < 100_000)
+            extractor.selectTrack(0)
+            val buffer = ByteBuffer.allocate(mp4.size)
+            var samples = 0
+            var last = -1L
+            while (extractor.sampleTime >= 0) {
+                val time = extractor.sampleTime
+                assertTrue("sample $samples at $time after $last of $length", time > last && time <= length)
+                assertTrue("sample $samples is empty", extractor.readSampleData(buffer, 0) > 0)
+                last = time
+                samples++
+                extractor.advance()
+            }
+            assertEquals(about.getInt("frames"), samples)
+            assertTrue("$about", samples > 1)
+        } finally {
+            extractor.release()
         }
     }
 
@@ -274,9 +320,20 @@ class VideoTest {
             }
             until("nothing was recorded") { recorded() != null }
             val (name, about) = recorded()!!
-            ZipFile(replay.zip(name) ?: throw AssertionError("not kept: $about")).use {
-                assertNotNull("no video: $about", it.getEntry("video.mp4"))
+            val entries = ZipFile(replay.zip(name) ?: throw AssertionError("not kept: $about")).use { zip ->
+                zip.entries().toList().associate { entry ->
+                    val bytes = zip.getInputStream(entry).use { it.readBytes() }
+                    assertEquals(entry.name, bytes.size.toLong(), entry.size)
+                    assertEquals(entry.name, CRC32().apply { update(bytes, 0, bytes.size) }.value, entry.crc)
+                    if (entry.name == "video.mp4") {
+                        assertEquals(ZipEntry.STORED, entry.method)
+                        assertEquals(entry.size, entry.compressedSize)
+                    }
+                    entry.name to bytes
+                }
             }
+            val mp4 = entries["video.mp4"] ?: throw AssertionError("no video: $about")
+            assertWholeVideo(mp4, JSONObject(about).getJSONObject("video"))
         } finally {
             release()
             if (recording) {

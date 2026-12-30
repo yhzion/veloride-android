@@ -24,6 +24,7 @@ PACKAGE = "io.github.yhzion.veloride"
 KEY = "VELORIDE_REPLAY_KEY"
 ROW = re.compile(r"Row: \d+ name=(\d+-\d+), json=(\{.*\})")
 KINDS = {"/v1/chat/completions": "chat", "/transcribe": "speech", "/v1/systemone": "decision"}
+VIDEO = ("video.json", "video.mp4")
 COLUMNS = "{:<18} {:>4} {:>4} {:<14} {:>9} {:>13} {:>13} {:>11} {:>15} {}"
 
 
@@ -179,6 +180,24 @@ def media(value, key=""):
             yield {"jpeg": "jpg"}.get(found[1], found[1]), value[found.end():]
 
 
+def video(recording):
+    """The two entries of the video, both or neither, and what is wrong if one cannot be had."""
+    names = set(recording.namelist())
+    if names.isdisjoint(VIDEO):
+        return {}, None
+    entries = {}
+    for name in VIDEO:
+        if name not in names:
+            return {}, f"{name} is missing"
+        try:
+            entries[name] = recording.read(name)
+        # The video is optional: whatever is wrong with it, the rest is still good.
+        # The error is not shown, as it may quote bytes of the recording.
+        except Exception:
+            return {}, f"{name} cannot be read"
+    return entries, None
+
+
 def unpack(args):
     events = load(args.file)
     out = args.dir / args.file.stem
@@ -186,8 +205,14 @@ def unpack(args):
     with zipfile.ZipFile(args.file) as recording:
         (out / "events.jsonl").write_bytes(recording.read("events.jsonl"))
         # A recording of a shared screen: the model never got it.
-        for name in {"video.json", "video.mp4"} & set(recording.namelist()):
-            (out / name).write_bytes(recording.read(name))
+        entries, fault = video(recording)
+    for name, data in entries.items():
+        (out / name).write_bytes(data)
+    if fault:
+        print(f"{args.file}: video left out: {fault}", file=sys.stderr)
+        for name in VIDEO:
+            if (out / name).exists():
+                print(f"{out / name}: was there before this unpack; left as it is", file=sys.stderr)
     calls = (event for event in events if event["type"] == "call")
     for number, call in enumerate(calls, 1):
         if "body" not in call:

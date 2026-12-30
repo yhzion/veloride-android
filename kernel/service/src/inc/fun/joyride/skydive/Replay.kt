@@ -18,6 +18,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.CRC32
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -466,18 +467,23 @@ internal class Replay(
         private fun pack(out: OutputStream, content: ByteArray, video: Pair<Any, ByteArray?>?) {
             val zip = ZipOutputStream(out)
             zip.setLevel(Deflater.BEST_SPEED)
-            fun entry(name: String, bytes: ByteArray) {
-                zip.putNextEntry(ZipEntry(name))
+            fun entry(name: String, bytes: ByteArray, prepare: ZipEntry.() -> Unit = {}) {
+                zip.putNextEntry(ZipEntry(name).apply(prepare))
                 zip.write(bytes)
                 zip.closeEntry()
             }
             entry("events.jsonl", content)
             for ((name, part) in parts) entry("parts/$name", part)
-            video?.second?.let {
+            video?.second?.let { mp4 ->
                 entry("video.json", video.first.toString().toByteArray())
-                // Compressed already.
-                zip.setLevel(Deflater.NO_COMPRESSION)
-                entry("video.mp4", it)
+                // Compressed already, so stored as it is, which needs its length and checksum first. Not deflated at
+                // another level: after such a change within a ZIP, Android wrote an entry that could not be read.
+                entry("video.mp4", mp4) {
+                    method = ZipEntry.STORED
+                    size = mp4.size.toLong()
+                    compressedSize = mp4.size.toLong()
+                    crc = CRC32().apply { update(mp4, 0, mp4.size) }.value
+                }
             }
             zip.finish()
         }
