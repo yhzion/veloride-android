@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.0
+
+- Invite another app on this phone or an approved phone on your private network to request one task. You choose when to share your screen, review the request and each clarification, and decide whether to share an answer.
+- You can stop a task from either phone. A text request does not turn on the microphone. Voice requests still work as before.
+
 ## 0.7.0
 
 - “Recordings for replay” now also keeps a video of the shared screen while a request runs, for you to look at. It is never sent to the model.

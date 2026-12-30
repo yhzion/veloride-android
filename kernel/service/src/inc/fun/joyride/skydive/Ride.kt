@@ -62,6 +62,81 @@ object Ride {
     /** When Joy last showed that a sentence was not for him. */
     private var passedAt = 0L
     private var notice: ReplyNotice? = null
+    private var text: TextWork? = null
+
+    internal fun shareText(consent: Intent, run: TextRun) = share(consent, TextWork(run))
+
+    internal fun awaitingText(mine: Int) = mine != 0 && mine == number && text?.sharing == true
+
+    internal fun startText(run: TextRun, goal: String): Boolean {
+        val work = text ?: return false
+        val ax = SkydiveWindows.instance ?: return false
+        val capture = screen?.takeIf { it.isOpen() } ?: return false
+        val wish = work.start(run, goal) ?: return false
+        // Do not enter carryOut: no trace, public record, speech correction, translated notices or announcement.
+        job = scope.launch {
+            val server by lazy(LazyThreadSafetyMode.NONE) { ModelServer(ax, null) }
+            val engine = TextEngine(work, ax.packageName, { screen === capture && capture.isOpen() && ax.textReadable() },
+                frameReadable = ::textFrameReadable,
+                send = { order, guard ->
+                    synchronized(ax.hands) {
+                        ensureActive()
+                        guard()
+                        ax.hands.ask(order)
+                    }
+                },
+                ask = { messages, think -> ensureActive(); server.ask(messages, think) },
+                progress = { turn, count ->
+                    runBlocking(Dispatchers.Main.immediate) {
+                        if (text === work && screen === capture && capture.isOpen()) work.progress(turn, count)
+                    }
+                })
+            while (isActive) {
+                val turn = work.next()
+                val result = try {
+                    connected(ax)
+                    // Let the owner's approval window finish moving to the back. Never use Hands to dismiss it.
+                    withTimeoutOrNull(1_500L) {
+                        while (work.current(turn) && !withContext(Dispatchers.IO) { ax.textReadable() }) delay(80)
+                    }
+                    if (!work.current(turn)) continue
+                    withContext(Dispatchers.IO) { engine.execute(wish, turn) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    TextResult.Uncertain
+                }
+                if (text !== work) return@launch
+                if (screen !== capture || !capture.isOpen() || SkydiveWindows.instance !== ax) {
+                    end()
+                    return@launch
+                }
+                ax.hands.stop()
+                // A paused or superseded answer never ends the task. Await approval and re-read the phone.
+                if (work.finish(turn, result)) return@launch
+            }
+        }
+        return true
+    }
+
+    internal fun pauseText(run: TextRun): Boolean {
+        if (text?.pause(run) != true) return false
+        SkydiveWindows.instance?.hands?.halt()
+        return true
+    }
+
+    internal fun guideText(run: TextRun, text: String): Boolean =
+        screen?.isOpen() == true && this.text?.guide(run, text) == true
+
+    internal fun cancelText(run: TextRun) {
+        if (text?.cancel(run) != true) return
+        SkydiveWindows.instance?.hands?.stop()
+        job?.cancel()
+        job = null
+        val capture = screen
+        screen = null
+        capture?.close()
+    }
 
     fun start(request: String): Boolean {
         val ax = SkydiveWindows.instance ?: return false
@@ -76,7 +151,9 @@ object Ride {
     private fun begin(ax: SkydiveWindows, wish: Asked) = scope.launch { carryOut(ax, wish) }.releasing(wish.trace)
 
     /** The visible caller has obtained Android's full-display consent. */
-    fun listen(consent: Intent): Boolean {
+    fun listen(consent: Intent): Boolean = share(consent, null)
+
+    private fun share(consent: Intent, work: TextWork?): Boolean {
         val ax = SkydiveWindows.instance ?: return false
         if (active) return false
         val app = ax.applicationContext
@@ -85,12 +162,14 @@ object Ride {
         asked = null
         listening = Listening()
         passedAt = 0L
-        voice = true
-        connecting = true
+        text = work
+        voice = work == null
+        connecting = voice
         running.value = true
         changed(app)
         try {
             app.startForegroundService(Intent(app, ListenService::class.java)
+                .setAction(if (work == null) null else ListenService.TEXT)
                 .putExtra(ListenService.SESSION, mine).putExtra(ListenService.CONSENT, consent))
         } catch (_: IllegalStateException) {
             shareFailed()
@@ -104,7 +183,7 @@ object Ride {
 
     internal fun shared(mine: Int, capture: SharedScreen) {
         val ax = SkydiveWindows.instance
-        if (mine != number || !voice || ax == null) {
+        if (mine == 0 || mine != number || !voice && !awaitingText(mine) || ax == null || screen != null || !capture.isOpen()) {
             capture.close()
             return
         }
@@ -114,6 +193,10 @@ object Ride {
         limit = scope.launch {
             delay(SessionLimit(app).timeoutMs)
             end(Told.PILL_TIMEOUT, timedOut = true)
+        }
+        text?.let {
+            it.ready()
+            return
         }
         scope.launch {
             val greeting = withContext(Dispatchers.IO) {
@@ -457,10 +540,15 @@ object Ride {
         notice = null
         val ax = SkydiveWindows.instance
         val talked = voice
+        val work = text
+        work?.revoke()
+        if (work != null) ax?.hands?.halt()
+        text = null
         number = 0
         voice = false
         connecting = false
         muted = false
+        if (talked) ListenService.releaseMicrophone(sessions)
         latest?.cancel()
         latest = null
         limit?.cancel()
@@ -471,10 +559,16 @@ object Ride {
         screen = null
         sharing?.close()
         // The end pill says why when the session ran out of time; otherwise the cursor simply goes.
-        if (timedOut) ax?.hands?.halt() else ax?.hands?.stop()
+        if (timedOut && talked) ax?.hands?.halt() else ax?.hands?.stop()
         running.value = false
-        val app = ax?.applicationContext ?: return
-        if (talked) app.stopService(Intent(app, ListenService::class.java))
+        val app = ax?.applicationContext
+        if (app != null) app.stopService(Intent(app, ListenService::class.java))
+        if (work != null) {
+            work.close()
+            if (app != null) changed(app, "")
+            return
+        }
+        if (app == null) return
         if (why == null) {
             Record(app.noBackupFilesDir).add("session ended", "why" to "stopped or finished")
             // A session that was cut short does not count as one he finished.

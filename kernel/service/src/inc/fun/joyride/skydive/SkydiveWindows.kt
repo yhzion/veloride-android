@@ -1,7 +1,11 @@
 package inc.`fun`.joyride.skydive
 
 import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
 import android.content.Intent
+import android.graphics.BitmapFactory
+import android.os.PowerManager
+import android.util.Base64
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -13,13 +17,25 @@ import inc.`fun`.joyride.StartWidget
 
 class SkydiveWindows : AccessibilityService() {
     companion object {
-        var instance: SkydiveWindows? = null
+        @Volatile var instance: SkydiveWindows? = null
             private set
     }
     internal val clean = CleanCheck(this)
     internal val hands = Hands(this, clean)
 
+    /** Full-display capture also covers other visible apps. Never use a password, owner or unreadable window. */
+    internal fun textReadable(): Boolean {
+        if (instance !== this || !getSystemService(PowerManager::class.java).isInteractive ||
+            getSystemService(KeyguardManager::class.java).isKeyguardLocked || screen(this) != Sight.CLEAN) return false
+        val root = rootInActiveWindow ?: return false
+        if (root.window?.type != AccessibilityWindowInfo.TYPE_APPLICATION || !root.isVisibleToUser) return false
+        return textPackageAllowed(root.packageName?.toString().orEmpty(), packageName) && windows.none {
+            it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.id != root.windowId
+        }
+    }
+
     override fun onServiceConnected() {
+        if (instance != null && instance !== this) Ride.end()
         instance = this
         Recordings.clean(this)
         // Restore Joy if Android killed the previous process before the session could end.
@@ -28,16 +44,21 @@ class SkydiveWindows : AccessibilityService() {
     }
     override fun onUnbind(intent: Intent): Boolean {
         dismissEndAlert()
-        Ride.end()
-        instance = null
-        MainActivity.update()
+        disconnect()
         return super.onUnbind(intent)
     }
     override fun onDestroy() {
+        disconnect()
         hands.close()
         super.onDestroy()
     }
-    override fun onInterrupt() { Ride.end() }
+    private fun disconnect() {
+        if (instance !== this) return
+        Ride.end()
+        instance = null
+        MainActivity.update()
+    }
+    override fun onInterrupt() { if (instance === this) Ride.end() }
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         hands.happened(event)
         clean.happened(event)
@@ -93,4 +114,35 @@ internal fun navigationAllowed(type: Int, pkg: String, root: AccessibilityNodeIn
         "com.android.packageinstaller", "com.google.android.packageinstaller" -> false
         else -> type == AccessibilityWindowInfo.TYPE_APPLICATION
     }
+}
+
+/** Check the actual JPEG before disclosing even its accessibility labels. Exclude bars, keyboard and an isolated cursor. */
+internal fun textFrameReadable(jpeg: String): Boolean {
+    val bytes = Base64.decode(jpeg, Base64.NO_WRAP)
+    val options = BitmapFactory.Options().apply { inSampleSize = 8 }
+    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return false
+    return try {
+        visibleContent(bitmap.width, bitmap.height, bitmap::getPixel)
+    } finally {
+        bitmap.recycle()
+    }
+}
+
+internal fun visibleContent(width: Int, height: Int, pixel: (Int, Int) -> Int): Boolean {
+    if (width < 32 || height < 32) return false
+    var varied = 0
+    for (band in 0 until 4) {
+        var low = 255
+        var high = 0
+        var lit = 0
+        for (row in 0 until 8) for (column in 0 until 48) {
+            val color = pixel(width * (column + 4) / 56, height * (8 + band * 8 + row) / 80)
+            val value = ((color shr 16 and 255) + 2 * (color shr 8 and 255) + (color and 255)) / 4
+            if (value > 24) lit++
+            low = minOf(low, value)
+            high = maxOf(high, value)
+        }
+        if (lit >= 8 && high - low >= 24) varied++
+    }
+    return varied >= 2
 }

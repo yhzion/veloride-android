@@ -337,6 +337,12 @@ internal class Asked(val first: String, rawSpeech: String? = null, originals: Li
             prior.said + text, text, prior.originals + text)
     }
 
+    /** Text approved on this phone, not a transcript or permission to answer a prompt. */
+    fun guide(text: String) {
+        val prior = revision
+        revision = Revision("${prior.words}\nClarification: $text", prior.said + text, null, prior.originals + text)
+    }
+
     /** It is over, with [message] for him, or none when it was simply done. */
     fun end(message: String?) {
         reply = message
