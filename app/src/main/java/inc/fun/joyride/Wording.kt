@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import android.content.res.Resources
 import android.view.textclassifier.TextClassificationManager
 import android.view.textclassifier.TextLanguage
+import inc.`fun`.joyride.skydive.Replay
 import org.json.JSONArray
 import org.json.JSONObject
 import java.lang.Character.UnicodeScript
@@ -117,9 +118,9 @@ internal fun Context.detectLanguage(text: String): Pair<String, Float>? = runCat
     likeliest?.takeUnless { it.language.isEmpty() || it.language == "und" }?.let { it.toLanguageTag() to found.getConfidenceScore(it) }
 }.getOrNull()
 
-/** For what is said about [words]; with none, in the phone's first language. */
-internal fun Context.wording(words: () -> String) = Wording(Resources.getSystem().configuration.locales[0].toLanguageTag(), words,
-    ::detectLanguage, ::written) { english, language -> ModelServer(this).translate(english, language) }
+/** For what is said about [words]; with none, in the phone's first language. A translation goes into [trace], the request it is said to. */
+internal fun Context.wording(trace: Replay.Trace?, words: () -> String) = Wording(Resources.getSystem().configuration.locales[0].toLanguageTag(), words,
+    ::detectLanguage, ::written) { english, language -> ModelServer(this, trace).translate(english, language) }
 
 /** Guidance that no request tells a language of: in the phone's first one, with no detector or model. */
-internal fun Context.atOnce(told: Told) = wording { "" }.atOnce(Sentence(told))
+internal fun Context.atOnce(told: Told) = wording(null) { "" }.atOnce(Sentence(told))

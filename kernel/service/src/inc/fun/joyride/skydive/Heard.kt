@@ -322,6 +322,8 @@ internal class Asked(val first: String, rawSpeech: String? = null, originals: Li
     val words get() = revision.words
     val said get() = revision.said
     val unconfirmed = mutableSetOf<String>()
+    /** What is kept of it for replay, while its owner has recording on. */
+    var trace: Replay.Trace? = null
     /** Nothing can be added any more: what he says about it now is another request. */
     var ended = false
         private set

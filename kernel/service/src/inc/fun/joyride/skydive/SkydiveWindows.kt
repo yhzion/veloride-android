@@ -8,6 +8,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import inc.`fun`.joyride.MainActivity
+import inc.`fun`.joyride.Recordings
 import inc.`fun`.joyride.StartWidget
 
 class SkydiveWindows : AccessibilityService() {
@@ -15,10 +16,12 @@ class SkydiveWindows : AccessibilityService() {
         var instance: SkydiveWindows? = null
             private set
     }
-    internal val hands = Hands(this)
+    internal val clean = CleanCheck(this)
+    internal val hands = Hands(this, clean)
 
     override fun onServiceConnected() {
         instance = this
+        Recordings.clean(this)
         // Restore Joy if Android killed the previous process before the session could end.
         StartWidget.refresh(this)
         MainActivity.update()
@@ -35,7 +38,10 @@ class SkydiveWindows : AccessibilityService() {
         super.onDestroy()
     }
     override fun onInterrupt() { Ride.end() }
-    override fun onAccessibilityEvent(event: AccessibilityEvent) = hands.happened(event)
+    override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        hands.happened(event)
+        clean.happened(event)
+    }
 
     // The non-interactive pill outlives the cursor's window.
     private var endAlert: View? = null

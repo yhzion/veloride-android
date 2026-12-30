@@ -294,7 +294,7 @@ class TouchTest {
             rules.startsWith("Independently check") -> "VERIFIED"
             else -> step()
         }
-    }, app.wording { request }::say).run(request)
+    }, app.wording(null) { request }::say).run(request)
 
     /** A scene of which Android reports no element and no text. */
     private fun wordless(scene: String) {

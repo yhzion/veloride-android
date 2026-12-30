@@ -8,6 +8,7 @@ import android.util.Log
 import android.widget.Toast
 import inc.`fun`.joyride.MainActivity
 import inc.`fun`.joyride.ModelServer
+import inc.`fun`.joyride.Recordings
 import inc.`fun`.joyride.Sentence
 import inc.`fun`.joyride.ServerFailure
 import inc.`fun`.joyride.SessionLimit
@@ -17,6 +18,7 @@ import inc.`fun`.joyride.TailnetState
 import inc.`fun`.joyride.Told
 import inc.`fun`.joyride.Wording
 import inc.`fun`.joyride.atOnce
+import inc.`fun`.joyride.inEnglish
 import inc.`fun`.joyride.wording
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -65,9 +67,13 @@ object Ride {
         val ax = SkydiveWindows.instance ?: return false
         if (!voice || connecting || screen == null || job?.isActive == true || request.isBlank()) return false
         val wish = Asked(request.trim()).also { asked = it }
-        job = scope.launch { carryOut(ax, wish) }
+        wish.trace = Recordings.of(ax).open()
+        job = begin(ax, wish)
         return true
     }
+
+    /** Carries out [wish] in a job that lets go of its trace when it is over. */
+    private fun begin(ax: SkydiveWindows, wish: Asked) = scope.launch { carryOut(ax, wish) }.releasing(wish.trace)
 
     /** The visible caller has obtained Android's full-display consent. */
     fun listen(consent: Intent): Boolean {
@@ -135,7 +141,7 @@ object Ride {
                 }
             } catch (e: ServerFailure) {
                 // Without the tailnet nothing can be heard or done.
-                if (mine == number) close({ app.wording { "" }.say(e) })
+                if (mine == number) close({ app.wording(null) { "" }.say(e) })
                 return@launch
             }
             if (mine != number) return@launch
@@ -157,7 +163,7 @@ object Ride {
     internal fun echoUnavailable() {
         val ax = SkydiveWindows.instance ?: return
         if (voice && !connecting && job?.isActive != true) job = scope.launch {
-            tell(ax, worded(ax, "") { say(Sentence(Told.ECHO)) })
+            tell(ax, worded(ax, null, "") { say(Sentence(Told.ECHO)) })
         }
     }
 
@@ -171,19 +177,20 @@ object Ride {
         // He may be correcting what is being done: nothing more is decided before that is known.
         val pending = listening
         pending.hold()
+        val trace = Recordings.of(ax).open()
         latest = scope.launch {
-            try { attend(ax, sound, mine, earlier, ended) } finally { pending.release() }
-        }
+            try { attend(ax, sound, mine, earlier, ended, trace) } finally { pending.release() }
+        }.releasing(trace)
     }
 
     /** The words he said for [wish], which tell the language to answer him in. */
     private fun words(wish: Asked?) = wish?.revision?.originals?.joinToString(" ").orEmpty()
 
     /** Finding the language may take the detector and the model, so it is done away from the main thread. */
-    private suspend fun worded(context: Context, words: String, say: Wording.() -> String) =
-        withContext(Dispatchers.IO) { context.wording { words }.say() }
+    private suspend fun worded(context: Context, trace: Replay.Trace?, words: String, say: Wording.() -> String) =
+        withContext(Dispatchers.IO) { context.wording(trace) { words }.say() }
 
-    private fun misunderstood(ax: SkydiveWindows, words: String, failure: ServerFailure?) {
+    private fun misunderstood(ax: SkydiveWindows, trace: Replay.Trace?, words: String, failure: ServerFailure?) {
         if (job?.isActive == true) {
             notice?.cancel()
             ax.hands.halt()
@@ -191,14 +198,14 @@ object Ride {
             asked = null
             outcome = "stopped"
         }
-        job = scope.launch { tell(ax, worded(ax, words) { failure?.let(::say) ?: say(Sentence(Told.MISHEARD)) }) }
+        job = scope.holding(trace) { tell(ax, worded(ax, trace, words) { failure?.let(::say) ?: say(Sentence(Told.MISHEARD)) }) }
     }
 
-    private suspend fun attend(ax: SkydiveWindows, sound: ShortArray, mine: Int, earlier: Job?, ended: Long) {
+    private suspend fun attend(ax: SkydiveWindows, sound: ShortArray, mine: Int, earlier: Job?, ended: Long, trace: Replay.Trace?) {
         var failure: ServerFailure? = null
         val text = try {
             connected(ax)
-            withContext(Dispatchers.IO) { ModelServer(ax).hear(wav(sound)) }
+            withContext(Dispatchers.IO) { ModelServer(ax, trace).hear(wav(sound)) }
         } catch (e: ServerFailure) {
             failure = e
             ""
@@ -209,25 +216,28 @@ object Ride {
         earlier?.join()
         if (mine != number) return
         if (text.isEmpty()) {
-            if (failure != null) misunderstood(ax, "", failure)
+            if (failure != null) misunderstood(ax, trace, "", failure)
             return
         }
         val working = job?.isActive == true
         // Shortly after a request a sentence may still be about it.
         val about = asked?.takeIf { working || SystemClock.elapsedRealtime() - doneAt < FOLLOWS_MS }
+        // Sorted with the words of that request, so from here on each may hold the other's text.
+        about?.trace?.let { trace?.link(it) }
         val meaning = try {
             withContext(Dispatchers.IO) {
-                val server = ModelServer(ax)
+                val server = ModelServer(ax, trace)
                 if (working && text == about?.words) Heard.NONE else sort(text, about?.words, working) { server.ask(it, false) }
             }
         } catch (e: ServerFailure) {
             // Nobody can tell whether it was said to Joy or only a sound: it is not carried out.
-            Record(ax.noBackupFilesDir).add("heard", "words" to text, "failed" to e.message)
-            if (mine == number) misunderstood(ax, text, e)
+            Record(ax.noBackupFilesDir).add("heard", "words" to text, "failed" to e.inEnglish(ax))
+            if (mine == number) misunderstood(ax, trace, text, e)
             return
         }
         val decision = if (meaning == Heard.STOP && (job?.isActive != true || about?.ended != false || asked !== about)) Heard.NONE else meaning
         Log.i(TAG, "taken for $decision after ${SystemClock.elapsedRealtime() - ended} ms")
+        trace?.taken(text, decision)
         Record(ax.noBackupFilesDir).add("heard", "words" to text, "length" to sound.size * 1000 / Utterances.RATE, "understood" to understood,
             "about" to about?.words, "working" to working, "taken" to decision.name, "ms" to SystemClock.elapsedRealtime() - ended)
         if (mine != number) return
@@ -243,9 +253,9 @@ object Ride {
         if (decision == Heard.MORE && about != null) {
             if (job?.isActive == true && !about.ended) {
                 val whole = try {
-                    withContext(Dispatchers.IO) { ModelServer(ax).let { server -> changed(text, about) { server.ask(it, false) } } }
+                    withContext(Dispatchers.IO) { ModelServer(ax, trace).let { server -> changed(text, about) { server.ask(it, false) } } }
                 } catch (e: ServerFailure) {
-                    if (mine == number) misunderstood(ax, text, e)
+                    if (mine == number) misunderstood(ax, trace, text, e)
                     return
                 }
                 // An answer cut short is null: his words are still kept, behind the request.
@@ -253,7 +263,7 @@ object Ride {
                 // Unless it came to its end while the server took its time: then it is a request of its own.
                 if (job?.isActive == true && !about.ended) {
                     if (whole != null && whole.isBlank()) {
-                        misunderstood(ax, text, null)
+                        misunderstood(ax, trace, text, null)
                         return
                     }
                     about.change(text, whole.orEmpty())
@@ -262,9 +272,9 @@ object Ride {
                 }
             }
             val wish = try {
-                withContext(Dispatchers.IO) { ModelServer(ax).let { server -> followUp(text, about) { server.ask(it, false) } } }
+                withContext(Dispatchers.IO) { ModelServer(ax, trace).let { server -> followUp(text, about) { server.ask(it, false) } } }
             } catch (e: ServerFailure) {
-                if (mine == number) job = scope.launch { tell(ax, worded(ax, text) { say(e) }) }
+                if (mine == number) job = scope.holding(trace) { tell(ax, worded(ax, trace, text) { say(e) }) }
                 return
             }
             if (wish == null) {
@@ -275,7 +285,8 @@ object Ride {
             // Only the last message about the finished request may still be on its way.
             job?.cancel()
             asked = wish
-            job = scope.launch { carryOut(ax, wish) }
+            wish.trace = trace?.also { it.hold() }
+            job = begin(ax, wish)
             return
         }
         if (job?.isActive == true) {
@@ -288,7 +299,8 @@ object Ride {
         asked = null
         if (decision == Heard.NEW) {
             val wish = Asked(text, rawSpeech = text).also { asked = it }
-            job = scope.launch { carryOut(ax, wish) }
+            wish.trace = trace?.also { it.hold() }
+            job = begin(ax, wish)
         }
     }
 
@@ -297,7 +309,7 @@ object Ride {
         val pending = listening
         val session = number
         val owner = currentCoroutineContext().job
-        val wording = ax.wording { words(wish) }
+        val wording = ax.wording(wish.trace) { words(wish) }
         // In the phone's language until that of the request is known.
         var checking = wording.atOnce(Sentence(Told.CHECKING_REPLY))
         var wordedFor: Asked.Revision? = null
@@ -306,7 +318,7 @@ object Ride {
             val revision = wish.revision
             if (wordedFor !== revision) {
                 wordedFor = revision
-                scope.launch {
+                scope.holding(wish.trace) {
                     val text = withContext(Dispatchers.IO) { wording.say(Sentence(Told.CHECKING_REPLY)) }
                     // He may have spoken again while it was being worded.
                     if (wish.revision === revision) checking = text
@@ -329,11 +341,14 @@ object Ride {
     }
 
     private suspend fun respond(ax: SkydiveWindows, wish: Asked, pending: Listening, feedback: ReplyNotice, wording: Wording) {
+        val trace = wish.trace
         // What was done for it before he said something else.
         var before = emptyList<Pair<String, List<String>>>()
         while (true) {
             val began = SystemClock.elapsedRealtime()
             outcome = "working"
+            // What stays unless the request comes to its end.
+            trace?.outcome("stopped")
             val known = wish.revision
             var running: Agent? = null
             val record = Record(ax.noBackupFilesDir)
@@ -341,12 +356,13 @@ object Ride {
             val message = try {
                 connected(ax)
                 withContext(Dispatchers.IO) {
-                    val server = ModelServer(ax)
+                    val server = ModelServer(ax, trace)
                     // Durations and kinds of steps only: requests, screens and answers stay out of the log.
                     // A stopped request may still wait for the model or the phone: it must not go on inside the next one.
                     val decision = server.decisions
                     val agent = Agent({ order ->
                         synchronized(ax.hands) { ensureActive(); ax.hands.ask(order) }.also {
+                            trace?.action(order, it)
                             // Stopped just as the cursor was coming up: it goes again.
                             if (!active) ax.hands.stop()
                         }
@@ -399,6 +415,7 @@ object Ride {
             if (finished.restate && asked === wish) asked = null
             doneAt = SystemClock.elapsedRealtime()
             outcome = if (said == null) "done" else "said: $said"
+            trace?.outcome(outcome)
             tell(ax, said)
             Log.i(TAG, "finished ${if (said == null) "silently" else "with a message"} in ${SystemClock.elapsedRealtime() - began} ms")
             return
@@ -426,7 +443,7 @@ object Ride {
     /** Cut short for a [reason] he did not choose, told in the language of what was being done. */
     internal fun end(reason: Told, timedOut: Boolean = false) {
         val words = words(asked.takeIf { job?.isActive == true })
-        close({ it.wording { words }.say(Sentence(reason)) }, timedOut)
+        close({ it.wording(null) { words }.say(Sentence(reason)) }, timedOut)
     }
 
     /** No session came of it, and no request whose language could be told. */

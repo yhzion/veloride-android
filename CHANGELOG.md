@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+- “Recordings for replay” in the ••• menu can keep what a request sent and did, so that it can be sent again later. It is off until you turn it on.
+- While it is on, pictures of your screen, what you said and what was typed stay on the phone for up to 7 days, at most 2 GB.
+- A request is not kept when a password field was found on the screen, or when Veloride couldn’t check the screen, as with a window that shows it nothing (a protected one, or many games). A PIN pad that isn’t marked as a password can’t be recognised, nor can a password field in a part of a window that its app hides from accessibility services.
+- “Delete all” removes the recordings and the record of what was heard.
+
 ## 0.5.5
 
 - When a screen Joy can't read ignores his presses, he now stops after two tries and asks you to press that item yourself, by name.

@@ -40,7 +40,8 @@ open class MainActivity internal constructor(
     constructor() : this(Tailnet, MainActivity::openTailnetPage)
 
     private enum class Page { WELCOME, TAILNET, MODEL, ACCESS, HOME, UPDATES, DECISIONS }
-    private val server by lazy { ModelServer(applicationContext) }
+    // Setting up sends nothing of the owner's to be replayed.
+    private val server by lazy { ModelServer(applicationContext, null) }
     private val setup by lazy { getSharedPreferences("setup", MODE_PRIVATE) }
     private val live get() = Ride.active
     private val connected get() = SkydiveWindows.instance != null
@@ -479,6 +480,16 @@ open class MainActivity internal constructor(
             .show()
     }
 
+    private fun recordings() {
+        lifecycleScope.launch {
+            val asked = Recordings.dialog(this@MainActivity)
+            // A request may have begun while the folder was measured.
+            if (live) return@launch
+            dialog?.dismiss()
+            dialog = asked.show()
+        }
+    }
+
     private fun options(anchor: View) {
         if (pendingStart || popup != null) return
         val options = PopupMenu(this, anchor, Gravity.END, 0, R.style.InstantPopupMenu)
@@ -495,6 +506,7 @@ open class MainActivity internal constructor(
             return options.show()
         }
         item(R.string.session_limit, ::chooseSessionLimit)
+        item(R.string.recordings, ::recordings)
         val newer = Updates.newer
         if (newer != null) options.menu.add(getString(R.string.update_to, newer.version)).setOnMenuItemClickListener {
             show(Page.UPDATES)

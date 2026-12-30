@@ -754,9 +754,10 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             perform(request, settle)
         } catch (e: ServerFailure) {
             if (!deliveredPress) throw e
-            record?.add("model failed after pressing", "status" to e.status, "why" to e.message)
             serverFailure = e
-            e.sentence?.let(phrase) ?: e.message
+            val words = e.sentence?.let(phrase) ?: e.message
+            record?.add("model failed after pressing", "status" to e.status, "why" to words)
+            words
         }
     }
 
