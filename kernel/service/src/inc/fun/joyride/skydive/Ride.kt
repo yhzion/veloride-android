@@ -16,6 +16,8 @@ import inc.`fun`.joyride.StartWidget
 import inc.`fun`.joyride.Tailnet
 import inc.`fun`.joyride.TailnetState
 import inc.`fun`.joyride.Told
+import inc.`fun`.joyride.VoiceCall
+import inc.`fun`.joyride.VoiceInterrupted
 import inc.`fun`.joyride.Wording
 import inc.`fun`.joyride.atOnce
 import inc.`fun`.joyride.inEnglish
@@ -53,12 +55,12 @@ object Ride {
         private set
     /** Counts down the session limit. */
     private var limit: Job? = null
-    /** The sentence heard last. They count in the order in which they were said, however long recognition takes for one. */
-    private var latest: Job? = null
+    /** Takes in what is said while a voice session lasts. */
+    private var live: LiveSpeech? = null
     /** What is being carried out, or was last. */
     private var asked: Asked? = null
     private var doneAt = 0L
-    private var listening = Listening()
+    private var floor = VoiceFloor()
     /** When Joy last showed that a sentence was not for him. */
     private var passedAt = 0L
     private var notice: ReplyNotice? = null
@@ -147,8 +149,12 @@ object Ride {
         return true
     }
 
-    /** Carries out [wish] in a job that lets go of its trace when it is over. */
-    private fun begin(ax: SkydiveWindows, wish: Asked) = scope.launch { carryOut(ax, wish) }.releasing(wish.trace)
+    /** Carries out [wish] in a job that lets go of its trace when it is over. What was carried out before is stopped. */
+    private fun begin(ax: SkydiveWindows, wish: Asked): Job {
+        val floor = floor
+        val work = floor.take()
+        return scope.launch { carryOut(ax, wish, floor, work) }.releasing(wish.trace)
+    }
 
     /** The visible caller has obtained Android's full-display consent. */
     fun listen(consent: Intent): Boolean = share(consent, null)
@@ -160,7 +166,9 @@ object Ride {
         val mine = ++sessions
         number = mine
         asked = null
-        listening = Listening()
+        floor = VoiceFloor()
+        live?.reset()
+        live = if (work == null) listener(ax, mine) else null
         passedAt = 0L
         text = work
         voice = work == null
@@ -238,6 +246,8 @@ object Ride {
         val app = SkydiveWindows.instance?.applicationContext ?: return
         if (!voice || muted == value) return
         muted = value
+        // What was half said, or not yet understood, goes with the microphone.
+        if (value) live?.reset()
         app.startService(Intent(app, ListenService::class.java)
             .setAction(if (value) ListenService.MUTE else ListenService.UNMUTE).putExtra(ListenService.SESSION, number))
         MainActivity.update()
@@ -245,85 +255,131 @@ object Ride {
 
     internal fun echoUnavailable() {
         val ax = SkydiveWindows.instance ?: return
-        if (voice && !connecting && job?.isActive != true) job = scope.launch {
-            tell(ax, worded(ax, null, "") { say(Sentence(Told.ECHO)) })
-        }
+        if (voice && !connecting && job?.isActive != true) announce(ax, null, "") { say(Sentence(Told.ECHO)) }
     }
 
-    /** Something was heard. What is being done goes on, unless it was said to Joy and tells otherwise. */
-    internal fun heard(sound: ShortArray) {
-        val ax = SkydiveWindows.instance ?: return
-        if (!voice || connecting || screen == null) return
-        val mine = number
-        val earlier = latest
-        val ended = SystemClock.elapsedRealtime()
-        // He may be correcting what is being done: nothing more is decided before that is known.
-        val pending = listening
-        pending.hold()
-        val trace = Recordings.of(ax).open()
-        latest = scope.launch {
-            try { attend(ax, sound, mine, earlier, ended, trace) } finally { pending.release() }
-        }.releasing(trace)
+    /** What the microphone of the current session makes of the sound, in order. */
+    internal fun speech(event: Speech) {
+        if (voice && !connecting && screen != null) live?.accept(event)
+    }
+
+    private fun listener(ax: SkydiveWindows, mine: Int): LiveSpeech {
+        val floor = floor
+        return LiveSpeech(scope = scope, state = ::speechContext,
+            hold = {
+                val release = floor.hold()
+                // Nothing is shown as being checked while he speaks.
+                notice?.cancel()
+                release
+            },
+            recognize = { sound, preview, calls, trace -> recognize(ax, sound, preview, calls, trace) },
+            classify = { text, context, calls, trace -> classify(ax, text, context, calls, trace) },
+            beginTrace = { Recordings.of(ax).open() },
+            commit = { text, meaning, context, calls, trace -> commit(ax, mine, text, meaning, context, calls, trace) },
+            failed = { failure -> failed(ax, mine, failure) },
+            timing = { Log.i(TAG, it) })
+    }
+
+    private fun speechContext(): SpeechContext {
+        val working = job?.isActive == true
+        // Shortly after a request a sentence may still be about it.
+        val about = asked?.takeIf { working || SystemClock.elapsedRealtime() - doneAt < FOLLOWS_MS }
+        val ax = SkydiveWindows.instance
+        // Unfinished words may only be sorted by a model on his own server, and never while that would be recorded.
+        val local = working && floor.work?.local == true && ax != null && !Recordings.of(ax).on
+        return SpeechContext(number, about, about?.revision, working, job, local)
+    }
+
+    private suspend fun recognize(ax: SkydiveWindows, sound: ShortArray, preview: Boolean, calls: VoiceCall, trace: Replay.Trace?): String {
+        val began = SystemClock.elapsedRealtime()
+        if (!preview) connected(ax)
+        val text = withContext(Dispatchers.IO) {
+            val server = ModelServer(ax, trace, calls)
+            if (preview) server.preview(wav(sound)) else server.hear(wav(sound))
+        }
+        if (!preview) {
+            val length = sound.size * 1000 / Utterances.RATE
+            val understood = SystemClock.elapsedRealtime() - began
+            Log.i(TAG, "heard $length ms, understood in $understood ms")
+            Record(ax.noBackupFilesDir).add("recognized", "words" to text, "length" to length, "understood" to understood)
+        }
+        return text
+    }
+
+    /** What [text] means for the request in [context]. It changes nothing. */
+    private suspend fun classify(ax: SkydiveWindows, text: String, context: SpeechContext, calls: VoiceCall, trace: Replay.Trace?): Heard {
+        // Sorted with the words of that request, so from here on each may hold the other's text.
+        context.request?.trace?.let { trace?.link(it) }
+        val words = context.revision?.words
+        if (context.working && text == words) return Heard.NONE
+        return withContext(Dispatchers.IO) {
+            val server = ModelServer(ax, trace, calls)
+            sort(text, words, context.working) { server.ask(it, false) }
+        }
     }
 
     /** The words he said for [wish], which tell the language to answer him in. */
     private fun words(wish: Asked?) = wish?.revision?.originals?.joinToString(" ").orEmpty()
 
     /** Finding the language may take the detector and the model, so it is done away from the main thread. */
-    private suspend fun worded(context: Context, trace: Replay.Trace?, words: String, say: Wording.() -> String) =
-        withContext(Dispatchers.IO) { context.wording(trace) { words }.say() }
+    private suspend fun worded(ax: SkydiveWindows, floor: VoiceFloor, work: VoiceWork, trace: Replay.Trace?, words: String,
+                               say: Wording.() -> String) =
+        floor.worded(work) { calls -> withContext(Dispatchers.IO) { ax.wording(trace, calls) { words }.say() } }
 
-    private fun misunderstood(ax: SkydiveWindows, trace: Replay.Trace?, words: String, failure: ServerFailure?) {
+    /** Says something beside any request, in a job that a later utterance can still hold back or stop. */
+    private fun announce(ax: SkydiveWindows, trace: Replay.Trace?, words: String, say: Wording.() -> String) {
+        val floor = floor
+        job?.cancel()
+        val work = floor.take()
+        job = scope.holding(trace) { tell(ax, floor, work, worded(ax, floor, work, trace, words, say)) }
+    }
+
+    /** What was said can't be taken up, and it may have been about what is being done: that stops, and he is told. */
+    private fun misunderstood(ax: SkydiveWindows, trace: Replay.Trace?, words: String, say: Wording.() -> String) {
         if (job?.isActive == true) {
             notice?.cancel()
+            floor.stop()
             ax.hands.halt()
             job?.cancel()
             asked = null
             outcome = "stopped"
         }
-        job = scope.holding(trace) { tell(ax, worded(ax, trace, words) { failure?.let(::say) ?: say(Sentence(Told.MISHEARD)) }) }
+        announce(ax, trace, words, say)
     }
 
-    private suspend fun attend(ax: SkydiveWindows, sound: ShortArray, mine: Int, earlier: Job?, ended: Long, trace: Replay.Trace?) {
-        var failure: ServerFailure? = null
-        val text = try {
-            connected(ax)
-            withContext(Dispatchers.IO) { ModelServer(ax, trace).hear(wav(sound)) }
-        } catch (e: ServerFailure) {
-            failure = e
-            ""
+    /** Speech could not be taken in: with no [failure] he is asked to say it again. */
+    private fun failed(ax: SkydiveWindows, mine: Int, failure: Throwable?) {
+        if (mine != number || failure is CancellationException || failure is VoiceInterrupted) return
+        val server = failure as? ServerFailure
+        // Only the kind: the message of another failure may quote what was said.
+        if (failure != null && server == null) Log.w(TAG, "Speech failed: ${failure.javaClass.simpleName}")
+        Record(ax.noBackupFilesDir).add("heard", "failed" to (server?.inEnglish(ax) ?: failure?.javaClass?.simpleName ?: "not taken in"))
+        misunderstood(ax, null, words(asked.takeIf { job?.isActive == true })) {
+            server?.let(::say) ?: say(Sentence(if (failure == null) Told.MISHEARD else Told.WENT_WRONG))
         }
-        val understood = SystemClock.elapsedRealtime() - ended
-        Log.i(TAG, "heard ${sound.size * 1000 / Utterances.RATE} ms, understood in $understood ms")
-        // What it is about depends on what became of the sentence before it.
-        earlier?.join()
-        if (mine != number) return
-        if (text.isEmpty()) {
-            if (failure != null) misunderstood(ax, trace, "", failure)
-            return
+    }
+
+    /** A finished sentence and what it was sorted as. Its utterance is still open, so nothing goes on meanwhile. */
+    private suspend fun commit(ax: SkydiveWindows, mine: Int, text: String, meaning: Heard, heard: SpeechContext,
+                               calls: VoiceCall, trace: Replay.Trace?) {
+        currentCoroutineContext().ensureActive()
+        if (mine != number || heard.session != mine) return
+        var context = heard
+        var sorted = meaning
+        // Another request took that one's place after the sentence was sorted: what it means is asked about this one.
+        if (sorted != Heard.NEW && context.request !== asked && (context.request != null || job?.isActive == true)) {
+            context = speechContext()
+            sorted = classify(ax, text, context, calls, trace)
+            currentCoroutineContext().ensureActive()
+            if (mine != number) return
         }
-        val working = job?.isActive == true
-        // Shortly after a request a sentence may still be about it.
-        val about = asked?.takeIf { working || SystemClock.elapsedRealtime() - doneAt < FOLLOWS_MS }
-        // Sorted with the words of that request, so from here on each may hold the other's text.
+        val about = context.request
         about?.trace?.let { trace?.link(it) }
-        val meaning = try {
-            withContext(Dispatchers.IO) {
-                val server = ModelServer(ax, trace)
-                if (working && text == about?.words) Heard.NONE else sort(text, about?.words, working) { server.ask(it, false) }
-            }
-        } catch (e: ServerFailure) {
-            // Nobody can tell whether it was said to Joy or only a sound: it is not carried out.
-            Record(ax.noBackupFilesDir).add("heard", "words" to text, "failed" to e.inEnglish(ax))
-            if (mine == number) misunderstood(ax, trace, text, e)
-            return
-        }
-        val decision = if (meaning == Heard.STOP && (job?.isActive != true || about?.ended != false || asked !== about)) Heard.NONE else meaning
-        Log.i(TAG, "taken for $decision after ${SystemClock.elapsedRealtime() - ended} ms")
+        val decision = if (sorted == Heard.STOP && (job?.isActive != true || about?.ended != false || asked !== about)) Heard.NONE else sorted
+        Log.i(TAG, "taken for $decision")
         trace?.taken(text, decision)
-        Record(ax.noBackupFilesDir).add("heard", "words" to text, "length" to sound.size * 1000 / Utterances.RATE, "understood" to understood,
-            "about" to about?.words, "working" to working, "taken" to decision.name, "ms" to SystemClock.elapsedRealtime() - ended)
-        if (mine != number) return
+        Record(ax.noBackupFilesDir).add("heard", "words" to text, "about" to context.revision?.words, "working" to context.working,
+            "taken" to decision.name)
         if (decision == Heard.NONE) {
             // Not a word, since it may have been the radio; and not at every sentence of others who go on talking.
             if (text != about?.words && SystemClock.elapsedRealtime() - passedAt > PASSES_MS) {
@@ -334,32 +390,38 @@ object Ride {
         }
         notice?.cancel()
         if (decision == Heard.MORE && about != null) {
-            if (job?.isActive == true && !about.ended) {
+            while (job?.isActive == true && !about.ended) {
+                val turn = about.revision
                 val whole = try {
-                    withContext(Dispatchers.IO) { ModelServer(ax, trace).let { server -> changed(text, about) { server.ask(it, false) } } }
+                    withContext(Dispatchers.IO) { ModelServer(ax, trace, calls).let { server -> changed(text, about) { server.ask(it, false) } } }
                 } catch (e: ServerFailure) {
-                    if (mine == number) misunderstood(ax, trace, text, e)
+                    currentCoroutineContext().ensureActive()
+                    if (mine == number) misunderstood(ax, trace, text) { say(e) }
                     return
                 }
+                currentCoroutineContext().ensureActive()
                 // An answer cut short is null: his words are still kept, behind the request.
                 if (mine != number || asked !== about) return
                 // Unless it came to its end while the server took its time: then it is a request of its own.
-                if (job?.isActive == true && !about.ended) {
-                    if (whole != null && whole.isBlank()) {
-                        misunderstood(ax, trace, text, null)
-                        return
-                    }
-                    about.change(text, whole.orEmpty())
-                    Record(ax.noBackupFilesDir).add("changed", "to" to about.words)
+                if (job?.isActive != true || about.ended) break
+                // Changed by something else meanwhile: put together once more, so that neither is lost.
+                if (turn !== about.revision) continue
+                if (whole != null && whole.isBlank()) {
+                    misunderstood(ax, trace, text) { say(Sentence(Told.MISHEARD)) }
                     return
                 }
-            }
-            val wish = try {
-                withContext(Dispatchers.IO) { ModelServer(ax, trace).let { server -> followUp(text, about) { server.ask(it, false) } } }
-            } catch (e: ServerFailure) {
-                if (mine == number) job = scope.holding(trace) { tell(ax, worded(ax, trace, text) { say(e) }) }
+                about.change(text, whole.orEmpty())
+                Record(ax.noBackupFilesDir).add("changed", "to" to about.words)
                 return
             }
+            val wish = try {
+                withContext(Dispatchers.IO) { ModelServer(ax, trace, calls).let { server -> followUp(text, about) { server.ask(it, false) } } }
+            } catch (e: ServerFailure) {
+                currentCoroutineContext().ensureActive()
+                if (mine == number) announce(ax, trace, text) { say(e) }
+                return
+            }
+            currentCoroutineContext().ensureActive()
             if (wish == null) {
                 if (mine == number) ax.hands.pass()
                 return
@@ -372,11 +434,13 @@ object Ride {
             job = begin(ax, wish)
             return
         }
+        // Before anything else: from here on nothing of it is pressed, said or asked.
+        floor.stop()
         if (job?.isActive == true) {
             ax.hands.halt()
             outcome = "stopped"
         }
-        // Not waited for: it may still be asking the model, but touches nothing any more.
+        // Not waited for: it may still be in a call, but touches nothing any more.
         job?.cancel()
         // A request that was stopped is over: nothing said later is about it.
         asked = null
@@ -388,127 +452,170 @@ object Ride {
     }
 
     /** Does what was asked and says what there is to say, and once more if he added something too late to count. */
-    private suspend fun carryOut(ax: SkydiveWindows, wish: Asked) {
-        val pending = listening
+    private suspend fun carryOut(ax: SkydiveWindows, wish: Asked, floor: VoiceFloor, work: VoiceWork) {
         val session = number
         val owner = currentCoroutineContext().job
-        val wording = ax.wording(wish.trace) { words(wish) }
         // In the phone's language until that of the request is known.
-        var checking = wording.atOnce(Sentence(Told.CHECKING_REPLY))
+        var checking = ax.wording(wish.trace) { words(wish) }.atOnce(Sentence(Told.CHECKING_REPLY))
         var wordedFor: Asked.Revision? = null
         val feedback = ReplyNotice({ ms, show ->
             // Found out while the notice waits, so that neither it nor the check is held up; once for his request as it is.
             val revision = wish.revision
             if (wordedFor !== revision) {
                 wordedFor = revision
+                val calls = work.calls
                 scope.holding(wish.trace) {
-                    val text = withContext(Dispatchers.IO) { wording.say(Sentence(Told.CHECKING_REPLY)) }
+                    val text = withContext(Dispatchers.IO) {
+                        try {
+                            ax.wording(wish.trace, calls) { words(wish) }.say(Sentence(Told.CHECKING_REPLY))
+                        } catch (_: VoiceInterrupted) {
+                            null
+                        }
+                    }
                     // He may have spoken again while it was being worded.
-                    if (wish.revision === revision) checking = text
+                    if (text == null || calls.cancelled) wordedFor = null
+                    else if (wish.revision === revision) checking = text
                 }
             }
             val timer = scope.launch { delay(ms); show() }
             return@ReplyNotice { timer.cancel() }
         }, { turn ->
             owner.isActive && session == number && asked === wish && wish.revision === turn && !wish.ended &&
-                SkydiveWindows.instance === ax
+                floor.open == 0 && SkydiveWindows.instance === ax
         }) { show -> ax.hands.checking(if (show) checking else null) }
         notice?.cancel()
         notice = feedback
         // Filmed only while it is carried out: the trace may live on for its wording, the video does not.
         try {
-            whileFilmed(wish.trace, screen) { respond(ax, wish, pending, feedback, wording) }
+            whileFilmed(wish.trace, screen) { respond(ax, wish, floor, work, feedback) }
         } finally {
             feedback.cancel()
             if (notice === feedback) notice = null
         }
     }
 
-    private suspend fun respond(ax: SkydiveWindows, wish: Asked, pending: Listening, feedback: ReplyNotice, wording: Wording) {
+    private suspend fun respond(ax: SkydiveWindows, wish: Asked, floor: VoiceFloor, work: VoiceWork, feedback: ReplyNotice) {
         val trace = wish.trace
+        val steering = work.steering
         // What was done for it before he said something else.
         var before = emptyList<Pair<String, List<String>>>()
-        while (true) {
+        // Something has reached the phone: without knowing what, it is never started over.
+        var delivered = false
+        attempts@ while (true) {
             val began = SystemClock.elapsedRealtime()
             outcome = "working"
             // What stays unless the request comes to its end.
             trace?.outcome("stopped")
             val known = wish.revision
             var running: Agent? = null
+            var finishing = false
             val record = Record(ax.noBackupFilesDir)
             record.add("request", "words" to known.words)
             val message = try {
                 connected(ax)
                 withContext(Dispatchers.IO) {
-                    val server = ModelServer(ax, trace)
+                    // A server for each group of calls: what an utterance has cancelled is never asked again.
+                    var calls = steering.calls
+                    var server = ModelServer(ax, trace, calls)
+                    work.local = server.model.startsWith("local/")
+                    fun bound(): ModelServer {
+                        if (calls !== steering.calls) {
+                            calls = steering.calls
+                            server = ModelServer(ax, trace, calls)
+                            work.local = server.model.startsWith("local/")
+                        }
+                        return server
+                    }
                     // Durations and kinds of steps only: requests, screens and answers stay out of the log.
                     // A stopped request may still wait for the model or the phone: it must not go on inside the next one.
-                    val decision = server.decisions
+                    val bridge = server.decisionServer?.settings()?.toString()
                     val agent = Agent({ order ->
-                        synchronized(ax.hands) { ensureActive(); ax.hands.ask(order) }.also {
+                        synchronized(ax.hands) { ensureActive(); ax.hands.ask(order, steering.ticket) }.also {
+                            if (it.optInt("did") > 0) delivered = true
                             trace?.action(order, it)
                             // Stopped just as the cursor was coming up: it goes again.
                             if (!active) ax.hands.stop()
                         }
-                    }, { messages, think -> ensureActive(); server.ask(messages, think).also { ensureActive() } }, wording::say, record, before,
-                        decide = decision?.let { send -> { body -> ensureActive(); send(body).also { ensureActive() } } },
+                    }, { messages, think -> ensureActive(); bound().ask(messages, think).also { ensureActive() } }, { sentence ->
+                        // Once its run is over the agent takes no new calls: then it is worded with Ride's own.
+                        val group = if (finishing) work.calls else steering.calls
+                        ax.wording(trace, group) { words(wish) }.say(sentence).also { if (group.cancelled) throw VoiceInterrupted() }
+                    }, record, before,
+                        decide = bridge?.let { configured ->
+                            { body: JSONObject ->
+                                ensureActive()
+                                val now = bound()
+                                val send = now.decisions?.takeIf { now.decisionServer?.settings()?.toString() == configured }
+                                    ?: throw ServerFailure("Decision settings changed.")
+                                send(body).also { ensureActive() }
+                            }
+                        },
                         checking = { turn, start ->
                             // The next screen read must not race a queued banner dismissal.
                             runBlocking(Dispatchers.Main.immediate) {
                                 if (start) feedback.begin(turn) else feedback.finish(turn)
                             }
                         }
-                    ) { Log.i(TAG, it) }
+                    ) { Log.i(TAG, it) }.steer(steering)
                     running = agent
-                    val work = currentCoroutineContext().job
-                    try { agent.run(wish) { runBlocking(work) { pending.settled() }; ensureActive() } } finally {
+                    val owner = currentCoroutineContext().job
+                    try { agent.run(wish) { runBlocking(owner) { floor.pending.settled() }; ensureActive() } } finally {
                         before = agent.done()
                     }
                 }
             } catch (e: CancellationException) {
                 record.add("cancelled", "ms" to SystemClock.elapsedRealtime() - began)
                 throw e
+            } catch (_: VoiceInterrupted) {
+                // The agent takes an interruption up itself. One that still gets here repeats nothing that was delivered.
+                floor.pending.settled()
+                currentCoroutineContext().ensureActive()
+                if (steering.stopped) throw CancellationException()
+                if (!delivered) continue
+                worded(ax, floor, work, trace, words(wish)) { say(Sentence(Told.RESULT_UNCONFIRMED)) }
             } catch (e: ServerFailure) {
-                withContext(Dispatchers.IO) { wording.say(e) }
+                worded(ax, floor, work, trace, words(wish)) { say(e) }
             } catch (e: Exception) {
                 Log.w(TAG, "Request failed", e)
                 record.add("failed", "why" to e.toString())
-                withContext(Dispatchers.IO) { wording.say(Sentence(Told.WENT_WRONG)) }
+                worded(ax, floor, work, trace, words(wish)) { say(Sentence(Told.WENT_WRONG)) }
             }
-            pending.settled()
-            currentCoroutineContext().ensureActive()
             val agent = running
-            val finished = if (agent != null) {
-                var latest: Asked.Revision
-                var finish: Agent.Finish?
-                // What it says of its own may have to be worded first, and he may speak again meanwhile.
-                do {
-                    latest = wish.revision
-                    finish = withContext(Dispatchers.IO) { agent.finish(latest, message) }
-                    pending.settled()
-                    currentCoroutineContext().ensureActive()
-                } while (latest !== wish.revision)
-                finish ?: continue
-            } else {
-                if (known !== wish.revision) continue
-                Agent.Finish(message)
+            finishing = true
+            // What it says of its own may have to be worded first, and he may speak again before it is said.
+            while (true) {
+                floor.pending.settled()
+                currentCoroutineContext().ensureActive()
+                val latest = wish.revision
+                val finished = if (agent == null) {
+                    if (known !== latest) continue@attempts
+                    Agent.Finish(message)
+                } else try {
+                    withContext(Dispatchers.IO) { agent.finish(latest, message) } ?: continue@attempts
+                } catch (_: VoiceInterrupted) {
+                    continue
+                }
+                val said = finished.message
+                // Only now is it over: until it is said, a correction changes this request and a stop keeps it unsaid.
+                if (!tell(ax, floor, work, said) { wish.revision === latest } || wish.revision !== latest) continue
+                record.add("end", "said" to (said ?: ""), "ms" to SystemClock.elapsedRealtime() - began)
+                wish.end(said)
+                if (finished.restate && asked === wish) asked = null
+                doneAt = SystemClock.elapsedRealtime()
+                outcome = if (said == null) "done" else "said: $said"
+                trace?.outcome(outcome)
+                Log.i(TAG, "finished ${if (said == null) "silently" else "with a message"} in ${SystemClock.elapsedRealtime() - began} ms")
+                return
             }
-            val said = finished.message
-            record.add("end", "said" to (said ?: ""), "ms" to SystemClock.elapsedRealtime() - began)
-            wish.end(said)
-            if (finished.restate && asked === wish) asked = null
-            doneAt = SystemClock.elapsedRealtime()
-            outcome = if (said == null) "done" else "said: $said"
-            trace?.outcome(outcome)
-            tell(ax, said)
-            Log.i(TAG, "finished ${if (said == null) "silently" else "with a message"} in ${SystemClock.elapsedRealtime() - began} ms")
-            return
         }
     }
 
-    private suspend fun tell(ax: SkydiveWindows, message: String?) {
+    /** Says [message], or with none ends without a word, once no utterance is open. False when it is no longer [current]. */
+    private suspend fun tell(ax: SkydiveWindows, floor: VoiceFloor, work: VoiceWork, message: String?,
+                             current: () -> Boolean = { true }): Boolean {
         val order = if (message == null) JSONObject().put("op", "end") else JSONObject().put("op", "say").put("text", message)
-        withContext(Dispatchers.IO) { ax.hands.ask(order.put("stay", voice)) }
+        order.put("stay", voice)
+        return floor.publish(work, current) { ticket -> withContext(Dispatchers.IO) { ax.hands.ask(order, ticket) } }
     }
 
     private suspend fun connected(context: Context) {
@@ -549,11 +656,13 @@ object Ride {
         connecting = false
         muted = false
         if (talked) ListenService.releaseMicrophone(sessions)
-        latest?.cancel()
-        latest = null
+        floor.stop()
         limit?.cancel()
         job?.cancel()
         job = null
+        // Only now that nothing is left to go on when the open utterances are let go.
+        live?.reset()
+        live = null
         if (outcome == "working") outcome = "stopped"
         val sharing = screen
         screen = null
@@ -597,6 +706,104 @@ object Ride {
     private const val CONNECT_MS = 10_000L
     private const val FOLLOWS_MS = 30_000L
     private const val PASSES_MS = 10_000L
+}
+
+/** What carries out, or says, one thing for a voice session. */
+internal class VoiceWork {
+    /** What the agent acts and asks through. */
+    val steering = Steering()
+    /** For what Ride words itself. */
+    @Volatile var calls = VoiceCall()
+        private set
+    /** The model last used for it is served on the owner's server itself. */
+    @Volatile var local = false
+
+    fun hold() {
+        steering.hold()
+        calls.cancel()
+    }
+
+    fun release() {
+        steering.release()
+        if (!steering.held) calls = VoiceCall()
+    }
+
+    fun stop() {
+        steering.stop()
+        calls.cancel()
+    }
+}
+
+/** The open utterances of one voice session: while there is one, nothing more is decided, done or said. Main thread only. */
+internal class VoiceFloor {
+    /** Also waited for away from the main thread. */
+    val pending = Listening()
+    var open = 0
+        private set
+    /** What was taken up last, and the only one that is not stopped. */
+    var work: VoiceWork? = null
+        private set
+
+    /** An utterance has begun. Returns what lets go of it, which does so once. */
+    fun hold(): () -> Unit {
+        // First: whoever is interrupted by the next lines must find that there is something to wait for.
+        pending.hold()
+        open++
+        work?.hold()
+        var released = false
+        return {
+            if (!released) {
+                released = true
+                open--
+                work?.release()
+                pending.release()
+            }
+        }
+    }
+
+    /** New work in place of the last, held by every utterance that is still open. */
+    fun take(): VoiceWork {
+        stop()
+        return VoiceWork().also { taken ->
+            repeat(open) { taken.hold() }
+            work = taken
+        }
+    }
+
+    fun stop() {
+        work?.stop()
+        work = null
+    }
+
+    /** The result of [words] once no utterance is open, made again if one has cut it off. */
+    suspend fun worded(work: VoiceWork, words: suspend (VoiceCall) -> String): String {
+        while (true) {
+            pending.settled()
+            currentCoroutineContext().ensureActive()
+            if (work.steering.stopped) throw CancellationException()
+            val calls = work.calls
+            val said = try { words(calls) } catch (_: VoiceInterrupted) { null }
+            // A translation that was cut off may come back as the English words: those are not taken.
+            if (said != null && !calls.cancelled) return said
+        }
+    }
+
+    /**
+     * Gives [send] a ticket once no utterance is open, and another one if an utterance got in before it was used.
+     * False, with nothing sent, when it is no longer [current].
+     */
+    suspend fun publish(work: VoiceWork, current: () -> Boolean, send: suspend (DispatchGate.Ticket) -> JSONObject): Boolean {
+        while (true) {
+            pending.settled()
+            currentCoroutineContext().ensureActive()
+            if (work.steering.stopped) throw CancellationException()
+            if (!current()) return false
+            val ticket = work.steering.gate.ticket()
+            val answer = send(ticket)
+            // Refused with a ticket that still holds is not for an utterance: another try would fare no better.
+            if (!answer.optBoolean("held") || answer.optInt("did") > 0 || ticket.valid()) return true
+        }
+    }
 }
 
 /**
