@@ -1,0 +1,428 @@
+package inc.`fun`.joyride.skydive
+
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class TextRunTest {
+    // Distinct callbacks can be equal. Neither gets to use the other's invitation or approval.
+    private class Owner : TextRun {
+        val events = mutableListOf<Any>()
+        override fun ready() { events += "ready" }
+        override fun progressed(count: Int) { events += count }
+        override fun finished(result: TextResult) { events += result }
+        override fun closed() { events += "closed" }
+        override fun equals(other: Any?) = other is Owner
+        override fun hashCode() = 1
+    }
+
+    @Test fun oneOwnerOneTaskAndNoDeliveryDuringReview() = runBlocking {
+        val owner = Owner()
+        val stale = Owner()
+        val work = TextWork(owner)
+        val goal = "  Café 2\n세 칸  "
+        assertNull(work.start(owner, goal))
+        work.ready()
+        work.ready()
+        assertNull(work.start(stale, goal))
+        for (invalid in listOf(" ", "a\t", "b\u0000", "x\uD800", "x".repeat(1601))) assertNull(work.start(owner, invalid))
+        val request = work.start(owner, goal)!!
+        val first = request.revision
+        assertEquals(goal, first.words)
+        assertNull(first.rawSpeech)
+        assertNull(request.trace)
+        assertNull(work.start(owner, "different task"))
+        assertFalse(work.pause(stale))
+        assertFalse(work.guide(owner, "unsolicited"))
+        assertFalse(work.cancel(stale))
+        work.progress(first, 1)
+        assertTrue(work.pause(owner))
+        assertFalse(work.pause(owner))
+        val waiting = async(start = CoroutineStart.UNDISPATCHED) { work.next() }
+        assertFalse(work.guide(stale, "wrong owner"))
+        assertFalse(work.guide(owner, "\r"))
+        assertSame(first, request.revision)
+        work.progress(first, 2)
+        assertFalse(work.finish(first, TextResult.Verified))
+        assertFalse(waiting.isCompleted)
+        val add = "  À 7:05, not 7:50  "
+        assertTrue(work.guide(owner, add))
+        val second = waiting.await()
+        assertSame(request.revision, second)
+        assertNotSame(first, second)
+        assertEquals(listOf(goal, add), second.said)
+        assertEquals(listOf(goal, add), second.originals)
+        assertNull(second.rawSpeech)
+        assertTrue(second.words.endsWith(add))
+        assertFalse(work.guide(owner, "repeat"))
+        assertFalse(work.finish(first, TextResult.Verified))
+        work.progress(second, 1)
+        work.progress(second, 2)
+        val result = TextResult.Reply("매표소")
+        assertTrue(work.finish(second, result))
+        assertTrue(request.ended)
+        assertEquals(result.text, request.reply)
+        assertFalse(work.pause(owner))
+        assertFalse(work.finish(second, TextResult.Blocked))
+        assertNull(work.start(owner, goal))
+        work.close()
+        work.close()
+        assertEquals(listOf("ready", 1, 2, result, "closed"), owner.events)
+        assertTrue(stale.events.isEmpty())
+    }
+
+    @Test fun cancellationIsNotSessionCloseAndNoLateResultWins() {
+        for (paused in listOf(false, true)) {
+            val owner = Owner()
+            val work = TextWork(owner)
+            work.ready()
+            val turn = work.start(owner, "Find a place")!!.revision
+            if (paused) assertTrue(work.pause(owner))
+            assertTrue(work.cancel(owner))
+            assertFalse(work.guide(owner, "go on"))
+            work.progress(turn, 5)
+            assertFalse(work.finish(turn, TextResult.Reply("late")))
+            assertEquals(listOf("ready"), owner.events)
+            work.close()
+            assertEquals(listOf("ready", "closed"), owner.events)
+        }
+        val owner = Owner()
+        val work = TextWork(owner)
+        work.close()
+        work.ready()
+        assertNull(work.start(owner, "late start"))
+        assertEquals(listOf("closed"), owner.events)
+    }
+
+    @Test fun onlyLiveUnmutedVoiceCanAcquireMicrophone() {
+        assertTrue(microphoneAllowed(4, 4, 4, true, false))
+        assertFalse(microphoneAllowed(4, 4, 4, true, true))
+        assertFalse(microphoneAllowed(4, 4, 4, false, false))
+        assertFalse(microphoneAllowed(0, 0, 0, true, false))
+        assertFalse(microphoneAllowed(4, 3, 4, true, false))
+        assertFalse(microphoneAllowed(4, 4, 5, true, false))
+        assertTrue(projectionAllowed(4, 4, true, true, false))
+        assertTrue(projectionAllowed(4, 4, false, false, true))
+        assertFalse(projectionAllowed(4, 4, true, false, true))
+        assertFalse(projectionAllowed(4, 4, false, false, false))
+        assertFalse(projectionAllowed(0, 0, true, false, false))
+        assertFalse(projectionAllowed(3, 4, true, true, false))
+        val speech = Asked("눈", rawSpeech = "눈")
+        speech.change("아니 문", "문")
+        assertEquals("아니 문", speech.revision.rawSpeech)
+        assertEquals("문", speech.words)
+    }
+
+    /** Real parser, history, safety and verifiers. Only the blocking Android and model boundaries are synthetic. */
+    private class Phone(val goal: String = "Where is the meeting?") {
+        val owner = Owner()
+        val work = TextWork(owner).apply { ready() }
+        val wish = work.start(owner, goal)!!
+        var serial = 0
+        var label = "Details"
+        var role = "button"
+        var facts = "Meeting in hall A"
+        var pkg = "example.notes"
+        var route = if (goal.endsWith('?')) "ANSWER" else "TASK"
+        var plan = "say Hall A"
+        var observation = "OBSERVED: Meeting in hall A"
+        var kind = "FACT"
+        var answerEvidence = "ANSWER"
+        var actionEvidence = "VERIFIED"
+        var safe = "SAFE"
+        var readable = true
+        var frameReadable = true
+        var onView: (JSONObject) -> Unit = {}
+        var beforeInput: () -> Unit = {}
+        var onInput: (JSONObject) -> Unit = {}
+        var onVerify: () -> Unit = {}
+        val plans = mutableListOf<String>()
+        val actions = mutableListOf<String>()
+        val checks = mutableListOf<String>()
+        private val engine = TextEngine(work, "example.owner", { readable }, { frameReadable }, ::send, ::ask, work::progress)
+
+        fun execute() = engine.execute(wish, wish.revision)
+
+        private fun view(): JSONObject {
+            val element = JSONObject().put("head", label).put("label", label).put("role", role)
+                .put("state", "").put("x", 40).put("y", 500)
+            return JSONObject().put("app", "Notes").put("package", pkg).put("image", "synthetic")
+                .put("window", 7).put("windows", JSONArray(listOf(7))).put("look", ++serial)
+                .put("truncated", false).put("incomplete", false).put("keyboard", "HIDDEN")
+                .put("elements", JSONArray().put(element)).put("texts", JSONArray().put(facts)).also(onView)
+        }
+
+        private fun send(order: JSONObject, guard: () -> Unit): JSONObject {
+            val op = order.getString("op")
+            if (op == "act" || op == "launch") beforeInput()
+            guard()
+            return when (op) {
+                "launchers" -> JSONObject().put("launchers", JSONObject().put("Notes", "example.notes/Main")
+                    .put("Owner", "example.owner/Main").put("Other", ""))
+                "launch" -> {
+                    actions += order.getString("component")
+                    JSONObject().put("package", pkg)
+                }
+                "start", "look" -> view()
+                "act" -> {
+                    assertEquals(serial, order.getInt("look"))
+                    val step = order.getJSONArray("steps").getJSONObject(0)
+                    actions += step.optString("text", step.getString("do"))
+                    onInput(step)
+                    view().put("did", 1)
+                }
+                else -> error("Unexpected phone operation $op")
+            }
+        }
+
+        private fun ask(messages: JSONArray, think: Boolean): String {
+            val rules = messages.getJSONObject(0).getString("content")
+            val last = messages.getJSONObject(messages.length() - 1)
+            return when {
+                rules.startsWith("Decide what the owner wants") -> route
+                rules.startsWith("You operate") -> {
+                    val parts = last.getJSONArray("content")
+                    plans += parts.getJSONObject(parts.length() - 1).getString("text")
+                    plan
+                }
+                rules.startsWith("Independently check this proposed") -> safe
+                rules.startsWith("Read the current phone screen") -> {
+                    assertTrue(think)
+                    checks += "read"
+                    observation
+                }
+                rules.startsWith("Classify the proposed") -> kind
+                rules.startsWith("Independently check what Joy") -> {
+                    assertTrue(think)
+                    assertTrue(last.getString("content").contains(observation.removePrefix("OBSERVED: ")))
+                    checks += "answer"
+                    onVerify()
+                    answerEvidence
+                }
+                rules.startsWith("Independently check the entire") -> {
+                    assertTrue(think)
+                    checks += "action"
+                    onVerify()
+                    actionEvidence
+                }
+                else -> error("Unexpected model request")
+            }
+        }
+    }
+
+    @Test fun aFactNeedsIndependentAnswerEvidenceAndStableReadback() {
+        val phone = Phone()
+        val reply = phone.execute() as TextResult.Reply
+        assertEquals("Hall A", reply.text)
+        assertFalse(reply.toString().contains(reply.text))
+        assertEquals(listOf("read", "answer"), phone.checks)
+        assertEquals(3, phone.serial)
+        for (verdict in listOf("UNKNOWN", "VERIFIED", "ANSWER plus more")) {
+            val rejected = Phone().apply { answerEvidence = verdict }
+            assertSame(TextResult.Uncertain, rejected.execute())
+            assertEquals(listOf("read", "answer"), rejected.checks)
+        }
+        val moved = Phone().apply { onVerify = { facts = "Meeting in hall B" } }
+        assertSame(TextResult.Uncertain, moved.execute())
+        assertEquals(listOf("read", "answer"), moved.checks)
+        assertSame(TextResult.Uncertain, Phone().apply { observation = "UNKNOWN" }.execute())
+        assertSame(TextResult.Uncertain, Phone().apply { plan = "Hall A" }.execute())
+        for (kind in listOf("DONE", "LOST", "WAIT", "FACT extra", "HAND", "NAME")) {
+            val rejected = Phone().apply { this.kind = kind }
+            val result = rejected.execute()
+            if (kind == "HAND" || kind == "NAME") assertSame(TextResult.Blocked, result)
+            else assertSame(TextResult.Uncertain, result)
+            assertEquals(listOf("read"), rejected.checks)
+        }
+    }
+
+    @Test fun onlyActionVerificationCanCompleteAnAction() {
+        val wrongKind = Phone("Show the meeting")
+        assertSame(TextResult.Uncertain, wrongKind.execute())
+        assertEquals(listOf("read"), wrongKind.checks)
+        val question = Phone().apply { plan = "done" }
+        assertSame(TextResult.Uncertain, question.execute())
+        assertTrue(question.checks.isEmpty())
+        val yes = Phone("Show the meeting").apply { plan = "done" }
+        assertSame(TextResult.Verified, yes.execute())
+        assertEquals(listOf("action"), yes.checks)
+        assertEquals(3, yes.serial)
+        for (evidence in listOf("ANSWER", "UNKNOWN", "VERIFIED except time")) {
+            val no = Phone("Show the meeting").apply { plan = "done"; actionEvidence = evidence }
+            assertSame(TextResult.Uncertain, no.execute())
+            assertEquals(listOf("action"), no.checks)
+        }
+        val late = Phone("Show the meeting").apply {
+            plan = "done"
+            onVerify = { assertTrue(work.pause(owner)) }
+        }
+        assertSame(TextResult.Uncertain, late.execute())
+        assertFalse(late.work.finish(late.wish.revision, TextResult.Verified))
+        assertEquals(listOf("ready"), late.owner.events)
+    }
+
+    @Test fun aLookupNeverUsesASpokenButtonCorrectionOrCompletesFromAnActionVerdict() {
+        val wish = Asked("색쌍 버튼을 눌러 줘!", rawSpeech = "색쌍 버튼을 눌러 줘!")
+        var looks = 0
+        val agent = Agent({ order ->
+            when (order.getString("op")) {
+                "start" -> JSONObject().put("app", "Demo").put("package", "example.test").put("look", ++looks)
+                    .put("image", "synthetic").put("texts", JSONArray()).put("elements", JSONArray().put(JSONObject()
+                        .put("role", "button").put("head", "색상").put("label", "색상").put("state", "")
+                        .put("beside", "").put("doubt", "").put("x", 345).put("y", 680)))
+                "apps" -> JSONObject().put("apps", JSONArray())
+                else -> error("A lookup must not press a corrected button")
+            }
+        }, { messages, _ ->
+            val rules = messages.getJSONObject(0).getString("content")
+            when {
+                rules.startsWith("Decide what the owner wants") -> "ANSWER"
+                rules.startsWith("You operate") -> "done"
+                else -> error("Unexpected correction or action verification")
+            }
+        }, phrase = { it.told.name }, decide = { error("Unexpected adjustment") })
+        assertSame(TextResult.Uncertain, agent.runText(wish, wish.revision) {})
+        assertEquals(1, looks)
+    }
+
+    @Test fun aRepaintDuringActionVerificationCannotEstablishSuccess() {
+        val phone = Phone("Show the meeting").apply {
+            plan = "done"
+            onVerify = { onView = { it.put("repainted", true) } }
+        }
+        assertSame(TextResult.Uncertain, phone.execute())
+        assertEquals(listOf("action"), phone.checks)
+    }
+
+    @Test fun revisePrivateEntryInPlaceWithoutRepeatingTheInitialStep() {
+        val phone = Phone("  Write Café 1 in my private draft  ").apply {
+            role = "input"
+            label = "Title"
+            plan = "type \"Title\" Café 1"
+            onInput = { step ->
+                facts = step.getString("text")
+                if (actions.size == 1) assertTrue(work.pause(owner)) else plan = "done"
+            }
+        }
+        val prior = phone.wish.revision
+        assertSame(TextResult.Uncertain, phone.execute())
+        assertEquals(listOf("Café 1"), phone.actions)
+        assertFalse(phone.work.finish(prior, TextResult.Verified))
+        assertEquals(listOf("ready"), phone.owner.events)
+        assertTrue(phone.work.guide(phone.owner, "  Instead Café 2  "))
+        phone.plan = "type \"Title\" Café 2"
+        val result = phone.execute()
+        assertSame(TextResult.Verified, result)
+        assertTrue(phone.plans[1].contains("type \"Title\" Café 1 -> done"))
+        assertTrue(phone.plans[1].contains("  Instead Café 2  "))
+        assertEquals(listOf("Café 1", "Café 2"), phone.actions)
+        assertTrue(phone.work.finish(phone.wish.revision, result))
+        assertEquals(listOf("ready", 1, 2, TextResult.Verified), phone.owner.events)
+    }
+
+    @Test fun queuedInputMustStillOwnThisExactRevisionInsideHandsLock() {
+        for (loss in listOf("pause", "guide", "cancel", "close", "unreadable")) {
+            var queued = false
+            val phone = Phone("Open details").apply {
+                plan = "tap \"Details\""
+                beforeInput = {
+                    queued = true
+                    when (loss) {
+                        "pause" -> assertTrue(work.pause(owner))
+                        "guide" -> { assertTrue(work.pause(owner)); assertTrue(work.guide(owner, "instead wait")) }
+                        "cancel" -> assertTrue(work.cancel(owner))
+                        "close" -> work.close()
+                        "unreadable" -> readable = false
+                    }
+                }
+            }
+            val result = phone.execute()
+            assertTrue(loss, queued)
+            assertTrue(loss, phone.actions.isEmpty())
+            assertSame(loss, if (loss == "unreadable") TextResult.Blocked else TextResult.Uncertain, result)
+        }
+    }
+
+    @Test fun anUnseenDeliveryCannotBeCreditedOrRetriedAfterApproval() {
+        val phone = Phone("Open details").apply {
+            plan = "tap \"Details\""
+            onInput = { assertTrue(work.pause(owner)); onView = { it.put("unseen", "no matching frame") } }
+        }
+        assertSame(TextResult.Uncertain, phone.execute())
+        assertTrue(phone.work.guide(phone.owner, "Open details"))
+        assertSame(TextResult.Uncertain, phone.execute())
+        assertEquals(listOf("tap"), phone.actions)
+        assertEquals(listOf("ready"), phone.owner.events)
+    }
+
+    @Test fun ownerControlsAndSecurityAreNotUnlockedByGuidanceOrModel() {
+        for (name in listOf("Approve", "Send", "Allow", "Delete", "Permissions", "Sign in", "승인", "보내기", "동의")) {
+            val phone = Phone("Find details").apply {
+                assertTrue(work.pause(owner))
+                assertTrue(work.guide(owner, "Tap $name"))
+                label = name
+                plan = "tap \"$name\""
+            }
+            assertSame(name, TextResult.Blocked, phone.execute())
+            assertTrue(name, phone.actions.isEmpty())
+        }
+        for (command in listOf("tap 40,500 \"Details\"", "tap \"Details\" \"Details\"", "notifications", "enter", "open Owner")) {
+            val phone = Phone().apply { plan = command }
+            assertSame(command, TextResult.Blocked, phone.execute())
+            assertTrue(command, phone.actions.isEmpty())
+        }
+        val changed = Phone().apply { plan = "tap \"Details\""; onView = { if (serial == 2) it.put("window", 8) } }
+        assertSame(TextResult.Uncertain, changed.execute())
+        assertTrue(changed.actions.isEmpty())
+        val denied = Phone().apply { plan = "tap \"Details\""; safe = "UNKNOWN" }
+        assertSame(TextResult.Blocked, denied.execute())
+        assertTrue(denied.actions.isEmpty())
+    }
+
+    @Test fun maskedPixelsCannotBeRescuedByLabelsKeyboardOrCursor() {
+        assertFalse(visibleContent(120, 240) { _, _ -> 0 })
+        assertFalse(visibleContent(120, 240) { _, _ -> -1 })
+        assertFalse(visibleContent(120, 240) { x, y -> if (y < 18 || y >= 120 || x in 55..65 && y in 72..80) -1 else 0 })
+        assertTrue(visibleContent(120, 240) { x, _ -> if (x < 60) 0 else -1 })
+        val masked = Phone().apply { frameReadable = false }
+        assertSame(TextResult.Blocked, masked.execute())
+        assertTrue(masked.plans.isEmpty())
+    }
+
+    @Test fun refuseUnreadableAndSensitiveScreensBeforePlanning() {
+        val cases = listOf<Phone.() -> Unit>(
+            { readable = false }, { pkg = "example.owner" }, { pkg = "com.android.permissioncontroller" },
+            { facts = "Verification code" }, { onView = { it.put("incomplete", true) } },
+            { onView = { it.put("truncated", true) } }, { onView = { it.put("image", "") } },
+            { onView = { it.put("texts", JSONArray()).put("elements", JSONArray()) } }
+        )
+        for (change in cases) {
+            val phone = Phone().apply(change)
+            assertSame(TextResult.Blocked, phone.execute())
+            assertTrue(phone.plans.isEmpty())
+        }
+        assertSame(TextResult.Blocked, textAnswer("OTP"))
+        assertSame(TextResult.Blocked, textAnswer("123 456"))
+        assertSame(TextResult.Uncertain, textAnswer("x\u0000"))
+        assertSame(TextResult.Uncertain, textAnswer("글".repeat(1601)))
+    }
+
+    @Test fun openOnlyBindsExactLauncherAndRequiresLivePackage() {
+        val opened = Phone("Open Notes").apply { route = "APP Notes" }
+        assertSame(TextResult.Verified, opened.execute())
+        assertEquals(listOf("example.notes/Main"), opened.actions)
+        assertEquals(listOf("action"), opened.checks)
+        val other = Phone("Open Notes").apply { route = "APP Notes"; pkg = "example.other" }
+        assertSame(TextResult.Uncertain, other.execute())
+        assertEquals(opened.actions, other.actions)
+        for (name in listOf("Noots", "Owner", "Other")) {
+            val missing = Phone("Open $name").apply { route = "APP $name" }
+            assertSame(TextResult.Uncertain, missing.execute())
+            assertTrue(missing.actions.isEmpty())
+        }
+    }
+}

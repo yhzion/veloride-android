@@ -44,6 +44,30 @@ Enter the bridge address with an explicit port and its existing bridge token, **
 
 ### Requests from other programs
 
+#### Text task API v1
+
+Open **••• → Text task** on the phone that will do the work. Choose **This phone** for a client on the same device, or **Another phone** for a client on your private network. Remote use needs a system VPN with a Tailscale IPv4 address on the receiving phone. The built-in connection to the screen model is not a system VPN. No public address or port forwarding is needed.
+
+Give the one-time invitation privately to the client you chose. **Copy** puts it on the clipboard as sensitive data. Do not post it or save it in a log. Start screen sharing in Android before the client connects. Review the exact task in Veloride, including the account, destination and visibility. Review any clarification here too. Decline a change that asks for something else. The microphone stays off. Open Veloride to review an answer before sharing it, or to stop the session. Closing screen sharing, locking the phone or losing the selected VPN ends access. A session lasts at most ten minutes and expires after 90 seconds of inactivity. Use a new invitation for a new task.
+
+The invitation has the form `vr1:<IPv4>:<port>:<pin>:<secret>`. Connect directly to that numeric address over TLS 1.2 or later. Accept only loopback on this phone or a Tailscale IPv4 address on the chosen VPN. Never follow a redirect or use a proxy. Before sending anything, check that the SHA-256 digest of the leaf certificate's DER bytes matches `pin`. The pin, secret and session token use unpadded URL-safe Base64. They each represent 32 bytes.
+
+Use one TLS connection per exchange. Send a four-byte big-endian byte count followed by exactly that many bytes of UTF-8 JSON (1 to 16,384 bytes). Read one response in the same format and close. Each request is a single object with integer `v: 1`, string `op`, string `key` and only the extra fields below. Do not include credentials, screen data or instructions for operating a control directly.
+
+| `op` | `key` | Extra fields | Result |
+|---|---|---|---|
+| `claim` | Invitation secret | None | `{ "v": 1, "token": "…" }` once. Discard the invitation. |
+| `start` | Token | `id`, `text` | Submit the goal for local review. The same ID and text return the existing state without starting again. |
+| `status` | Token | `id` | Read the latest state. |
+| `guide` | Token | `id`, `rev`, `text` | Pause for local review of a clarification to a running task. Use the current revision. Up to four clarifications. |
+| `cancel` | Token | `id` | Stop further work. Does not undo a change already made. |
+
+Generate `id` before starting: 16 random bytes written as 32 lowercase hex digits. `text` is a nonblank natural-language request or clarification, up to 1,600 UTF-16 code units. Line feeds are allowed, other controls are not. Status objects contain `v`, `id`, `rev` (starts at zero), `seq` (increases on changes), `steps` (observed actions) and `state`. Only `reply` includes `text`. Do not treat a step count or a reply as proof of a completed change.
+
+`approval`, `guidance` and `sharing` require a decision on the receiving phone about a task, clarification or outgoing answer respectively. `running` includes verification. Terminal states are `verified` (observed completion), `reply` (a checked answer the owner agreed to share), `blocked`, `uncertain`, `cancelled` and `declined`. An error has only `v` and `error`: `invalid`, `denied`, `busy`, `stale` or `unavailable`. Repeated failed authentication ends the session. If a response is lost, query status or cancel with the original ID. Never repeat a change, switch devices or assume success on loss of contact. Check the app before starting another task.
+
+#### Local diagnostics over adb
+
 A computer connected over adb can send text during an idle, already-approved sharing session. Start sharing from Veloride first; adb cannot approve or start sharing. The sender needs Android’s `DUMP` permission.
 
 ```sh

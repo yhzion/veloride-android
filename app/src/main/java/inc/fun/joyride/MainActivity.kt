@@ -31,6 +31,8 @@ import androidx.lifecycle.lifecycleScope
 import inc.`fun`.joyride.art.*
 import inc.`fun`.joyride.skydive.Ride
 import inc.`fun`.joyride.skydive.SkydiveWindows
+import inc.`fun`.joyride.tasks.TaskApproval
+import inc.`fun`.joyride.tasks.TaskInviteActivity
 import kotlinx.coroutines.*
 
 open class MainActivity internal constructor(
@@ -71,6 +73,7 @@ open class MainActivity internal constructor(
     private var dialog: AlertDialog? = null
     private var testingDecision: Job? = null
     private var testingModel: Job? = null
+    private val approval = TaskApproval(this)
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -506,6 +509,14 @@ open class MainActivity internal constructor(
             return options.show()
         }
         item(R.string.session_limit, ::chooseSessionLimit)
+        item(R.string.text_task) {
+            when {
+                !tailnet.enabled(this) || !server.ready -> show(nextSetupPage())
+                !controlsEnabled -> show(Page.ACCESS)
+                !connected -> Toast.makeText(this, R.string.controls_timeout, Toast.LENGTH_LONG).show()
+                else -> startActivity(Intent(this, TaskInviteActivity::class.java))
+            }
+        }
         item(R.string.recordings, ::recordings)
         val newer = Updates.newer
         if (newer != null) options.menu.add(getString(R.string.update_to, newer.version)).setOnMenuItemClickListener {
@@ -588,6 +599,7 @@ open class MainActivity internal constructor(
     override fun onResume() {
         super.onResume()
         visible = this
+        approval.resume()
         tailnet.resume(this)
         if (page == Page.TAILNET) stopService(Intent(this, SignInService::class.java))
         tailnetUpdates = lifecycleScope.launch { tailnet.state.collect { if (page == Page.TAILNET) refresh() } }
@@ -607,6 +619,7 @@ open class MainActivity internal constructor(
     }
 
     override fun onPause() {
+        approval.pause()
         if (testingDecision?.isActive == true) {
             testingDecision?.cancel()
             (current as? DecisionView)?.show("Testing cancelled. Settings unchanged.")

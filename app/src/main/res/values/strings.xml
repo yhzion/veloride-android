@@ -6,6 +6,7 @@
     <string name="controls_hint">Tap %1$s.\nBlocked? Return to Veloride.</string>
     <string name="home_credit">An experiment by <a href="https://x.com/fundotinc">fun.inc</a>\nNot affiliated with OpenAI</string>
     <string name="more_options">More options</string>
+    <string name="text_task">Text task</string>
     <string name="session_limit">Session limit</string>
     <plurals name="session_minutes">
         <item quantity="one">%1$d minute</item>
