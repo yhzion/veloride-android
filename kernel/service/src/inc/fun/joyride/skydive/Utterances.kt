@@ -21,7 +21,10 @@ internal class Utterances {
     private var quietSum = 0.0
     /** Frames since anything stood out. */
     private var still = 0
-    /** The longest utterance was cut and he has not stopped since: what follows is no utterance of its own. */
+    /**
+     * [feed] cut the longest utterance and he has not stopped since: what follows is no utterance of its own,
+     * and none of it is kept.
+     */
     private var cut = false
     /** The number of the utterance [feed] has announced and not yet ended, else 0. */
     var announced = 0L
@@ -31,8 +34,19 @@ internal class Utterances {
     private var sent = 0
     /** Something stood out since the latest partial. */
     private var fresh = false
-    private var lowest = 0.0
-    private var highest = 0.0
+    /** The levels of the frames that stood out, since the first of them. */
+    private val envelope = mutableListOf<Double>()
+    /** It dropped well away and came back. */
+    private var broken = false
+
+    /** A fresh start after the microphone was blocked. A cut utterance is still not over: nothing was heard of its end. */
+    fun restarted() = Utterances().also {
+        if (cut) {
+            it.cut = true
+            it.floor = floor
+            it.heard = ROOM
+        }
+    }
 
     /** Takes [FRAME] samples, which the caller no longer changes. The whole utterance once it has ended, else null. */
     fun add(frame: ShortArray): ShortArray? = hear(frame, null)
@@ -51,12 +65,18 @@ internal class Utterances {
             return null
         }
         val stands = level > maxOf(LEAST, floor * ABOVE)
-        floor += (level - floor) * if (level < floor) .2 else if (taken.isEmpty()) .02 else .004
+        // A cut tail is still speech: the room is not learnt from it any faster than from an utterance.
+        floor += (level - floor) * if (level < floor) .2 else if (taken.isEmpty() && !cut) .02 else .004
         still = if (stands) 0 else still + 1
-        if (taken.isEmpty()) {
+        if (cut) {
+            if (stands) before.clear() else keep(frame)
             if (still >= END) cut = false
+            return null
+        }
+        if (taken.isEmpty()) {
             keep(frame)
             loudInRow = if (stands) loudInRow + 1 else 0
+            if (stands) envelope += level else envelope.clear()
             if (loudInRow < BEGIN) return null
             taken += before
             before.clear()
@@ -65,15 +85,15 @@ internal class Utterances {
             length = loud
             sent = 0
             fresh = true
-            lowest = level
-            highest = level
+            broken = false
             return null
         }
         taken += frame
         length++
-        lowest = minOf(lowest, level)
-        highest = maxOf(highest, level)
         if (stands) {
+            // Against the pause, so that a hum which barely stops standing out does not count.
+            if (quiet > 0 && level >= CHANGES * quietSum / quiet) broken = true
+            envelope += level
             loud++
             loudSum += level
             quiet = 0
@@ -83,7 +103,7 @@ internal class Utterances {
             quiet++
             quietSum += level
         }
-        if (emit != null && !cut && announced == 0L && loud >= FEWEST) {
+        if (emit != null && announced == 0L && loud >= FEWEST) {
             announced = ids.incrementAndGet()
             emit(Speech.Onset(announced))
         }
@@ -97,10 +117,12 @@ internal class Utterances {
         }
         val forced = quiet < END
         // A hum ends only because the room has got used to it: its end is as loud as the rest. Long before the
-        // longest utterance, so whoever is loud then is still speaking.
-        val speech = loud >= FEWEST && (quiet == 0 || loudSum / loud >= 2 * quietSum / quiet)
+        // longest utterance, so whoever is loud then is still speaking. Live, a short burst of hum is not sent either.
+        val speech = loud >= FEWEST && (quiet == 0 || loudSum / loud >= 2 * quietSum / quiet) &&
+            (emit == null || changes())
         val all = if (speech) joined() else null
         taken.clear()
+        envelope.clear()
         loudInRow = 0
         quiet = 0
         quietSum = 0.0
@@ -109,14 +131,21 @@ internal class Utterances {
             announced = 0
             emit(if (all != null) Speech.Final(id, all, forced) else Speech.Abort(id))
         }
-        cut = forced
+        cut = forced && emit != null
         return all
+    }
+
+    /** A voice keeps changing, a hum does not. The ends of a longer sound may fill only part of their frames. */
+    private fun changes(): Boolean {
+        if (broken) return true
+        val inner = if (envelope.size > EDGED) envelope.subList(1, envelope.size - 1) else envelope
+        return inner.max() >= CHANGES * inner.min()
     }
 
     /** One while he is still in his first words, then now and again, and one as soon as he pauses. */
     private fun partialDue(): Boolean {
         // A steady sound may be loud and yet no speech: none of it goes out before it has changed.
-        if (!fresh || highest < CHANGES * lowest || taken.size > PREVIEWED) return false
+        if (!fresh || taken.size > PREVIEWED || !changes()) return false
         if (quiet >= PAUSE) return sent == 0 || length - sent >= APART
         return length >= if (sent == 0) FIRST else sent + EVERY
     }
@@ -155,6 +184,8 @@ internal class Utterances {
         /** A longer clip is not copied and sent over and over: only its end counts. */
         private const val PREVIEWED = 250
         private const val CHANGES = 1.5
+        /** With more frames than this, the first and last can be left out of the envelope. */
+        private const val EDGED = 7
         /** Numbers are not used again, whichever recording an utterance is from. */
         private val ids = AtomicLong()
         /** The recognition source of Android is quiet: normal speech may stay below 0.01. */
