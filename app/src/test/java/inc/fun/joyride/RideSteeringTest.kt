@@ -118,6 +118,61 @@ class RideSteeringTest {
         assertEquals(0, sent)
     }
 
+    @Test fun newWorkAmidOverlappingSpeechIsHeldUntilTheVoiceIsClear() = runBlocking {
+        val floor = VoiceFloor()
+        val old = floor.take()
+        val confirmed = floor.hold()
+        val speaking = floor.hold()
+        var stale = 0
+        val last = launch(start = CoroutineStart.UNDISPATCHED) {
+            floor.publish(old, { true }) { stale++; JSONObject() }
+        }
+
+        // What the first sentence asked for begins while the second is still being said.
+        val work = floor.take()
+        var sent = 0
+        val reply = launch(start = CoroutineStart.UNDISPATCHED) {
+            floor.publish(work, { true }) { sent++; JSONObject() }
+        }
+        confirmed()
+        yield()
+
+        assertTrue(work.steering.held)
+        assertFalse(work.steering.refresh())
+        assertEquals(0, sent)
+        speaking()
+        last.join()
+        reply.join()
+
+        assertTrue(last.isCancelled)
+        assertEquals(0, stale)
+        assertEquals(1, sent)
+    }
+
+    @Test fun aStaleReleaseLetsGoOfNothingNewer() {
+        val floor = VoiceFloor()
+        val old = floor.take()
+        val first = floor.hold()
+        first()
+        val second = floor.hold()
+        val work = floor.take()
+
+        first()
+        assertEquals(1, floor.open)
+        assertTrue(work.steering.held)
+
+        // Another session has a floor of its own.
+        val next = VoiceFloor()
+        next.hold()
+        val newer = next.take()
+        second()
+
+        assertEquals(1, next.open)
+        assertTrue(newer.steering.held)
+        assertFalse(newer.steering.stopped)
+        assertTrue(old.steering.stopped)
+    }
+
     @Test fun wordingCutOffByAnUtteranceIsMadeAgainWithNewCalls() = runBlocking {
         for (swallowed in listOf(false, true)) {
             val floor = VoiceFloor()
