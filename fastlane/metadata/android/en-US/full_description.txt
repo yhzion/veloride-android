@@ -1,5 +1,13 @@
-Ask Joyride to open an app, scroll a page or point out a button. Start a voice session from the app, a home screen widget or Quick Settings. A pointer shows where Joyride is working.
+Say what you want done on your phone. Veloride works on it with a model you choose on your own OpenCodeX server, over your Tailscale network. Start a voice session from the app, a home screen widget or Quick Settings.
 
-Joyride uses Android Accessibility to read screen content, tap, scroll and type on your behalf. During a session, your screen and microphone audio are shared with OpenAI. Tap Stop to end sharing. Sessions end automatically after 10 minutes.
+Veloride uses Android Accessibility to operate your phone. During a session Android shares the entire display with Veloride, including notifications. When working on a request, Veloride sends screen images and text to the configured server and its model provider. What you say goes to your speech recognition service on the server computer. If you turn on the optional Clef 2 decisions, the full request text, button label and press count may also go to CoralBricks through your bridge. Veloride leaves payment, sending, deletion and confirmation dialogs to you.
 
-Requires a 32-bit or 64-bit ARM device running Android 13 or later and a ChatGPT account with access to Skydive. Joyride is an independent experiment by fun.inc and is not affiliated with OpenAI.
+The session ends when you tap Stop, stop sharing in Android, lock the screen, when another app takes the microphone, or when the session limit expires.
+
+Requirements:
+- A 32-bit or 64-bit ARM phone running Android 16 or later
+- A Tailscale network
+- An OpenCodeX server, its address and an API key, and a model that can see pictures
+- A speech recognition service that you provide on the server computer, port 8130 (setup is described in the README)
+
+No ChatGPT account is needed. Veloride is a personal project with no promise that it works for you. It is based on Joyride by fun.inc and is not affiliated with OpenAI.
