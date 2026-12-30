@@ -26,6 +26,12 @@ internal object TailnetNative {
     external fun logout(): String?
     /** GET, or POST with a [body], to a device of the tailnet: the HTTP status as four bytes, then the answer. */
     external fun http(url: String, key: String, body: ByteArray?, timeoutMs: Int): ByteArray
+    /** A handle for one [send], which [cancel] can end from any thread, also before it began. Each is [release]d. */
+    external fun reserve(): Long
+    external fun cancel(handle: Long)
+    external fun release(handle: Long)
+    /** [http] under a reserved [handle]. */
+    external fun send(handle: Long, url: String, key: String, body: ByteArray?, timeoutMs: Int): ByteArray
 }
 
 internal sealed interface TailnetState {

@@ -3,8 +3,10 @@ package inc.`fun`.joyride.skydive
 import inc.`fun`.joyride.Sentence
 import inc.`fun`.joyride.ServerFailure
 import inc.`fun`.joyride.Told
+import inc.`fun`.joyride.VoiceInterrupted
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.CancellationException
 
 private const val HOW = """You operate an Android phone for its owner. Each turn you get his request (often Korean), the steps already done, and the CURRENT screen: a picture and the elements Android reports, as `role "name" (more words) [state] @x,y` (centre, 0-1000 of the picture's width and height). Where several have the same name, `(next to ...)` tells what stands beside each.
 Reply with nothing but the next step, in one of these forms:
@@ -654,6 +656,9 @@ private class PressCount(val name: String, var revision: Asked.Revision) {
         return answer(DIFFERENT_STEP, STAGES, stages(wish, name, old, now), ask) == "DISTINCT"
     }
 
+    /** Whether [revise] would take [scope] on. */
+    fun revisable(scope: PressScope) = scope != PressScope.UNCLEAR && !(scope == PressScope.TOTAL && uncertain)
+
     fun revise(turn: Asked.Revision, scope: PressScope): Boolean {
         when (scope) {
             PressScope.TOTAL -> {
@@ -677,12 +682,77 @@ private class PressCount(val name: String, var revision: Asked.Revision) {
  * Carries out one request: looks, asks the model for the next step, acts, looks again.
  * [hands] is [Hands.ask]; [ask] sends a conversation to the model, which may think first if told so. Both block.
  */
-internal class Agent(private val hands: (JSONObject) -> JSONObject, private val ask: (JSONArray, Boolean) -> String,
+internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean) -> String,
     /** Puts what this app has to say itself into the owner's words. It blocks. */
-    private val phrase: (Sentence) -> String,
+    phrase: (Sentence) -> String,
     private val record: Record? = null, before: List<Pair<String, List<String>>> = emptyList(),
-    private val decide: ((JSONObject) -> String)? = null,
+    decide: ((JSONObject) -> String)? = null,
     private val checking: (Asked.Revision, Boolean) -> Unit = { _, _ -> }, private val timing: (String) -> Unit = {}) {
+    private var steering: Steering? = null
+
+    // In these initializers the names mean the constructor's functions. Everything else goes through the guarded ones.
+    private val hands: (JSONObject) -> JSONObject = { order ->
+        when (order.getString("op")) {
+            // An input may have reached the phone although he spoke meanwhile: the answer is kept for the caller.
+            "act", "launch" -> { dropIfInterrupted(); hands(order) }
+            else -> attempt { hands(order).also { if (it.optBoolean("held")) throw VoiceInterrupted() } }
+        }
+    }
+    private val ask: (JSONArray, Boolean) -> String = { messages, think -> attempt { ask(messages, think) } }
+    private val phrase: (Sentence) -> String = { sentence -> attempt { phrase(sentence) } }
+    private val decide: ((JSONObject) -> String)? = decide?.let { send -> { body -> attempt { send(body) } } }
+
+    /** What he says while this runs interrupts it through [steering]. */
+    fun steer(steering: Steering): Agent {
+        this.steering = steering
+        return this
+    }
+
+    /** He has spoken, or may have, since this attempt began. */
+    private val interrupted get() = steering?.ticket?.valid() == false
+
+    private fun dropIfInterrupted() {
+        if (interrupted) throw VoiceInterrupted()
+    }
+
+    /** Whatever comes of something asked before he spoke is stale: an answer, an error or a message to him. */
+    private fun <T> attempt(io: () -> T): T {
+        dropIfInterrupted()
+        val result = try {
+            io()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            dropIfInterrupted()
+            throw e
+        }
+        dropIfInterrupted()
+        return result
+    }
+
+    /** Waits until what he is saying is understood, then binds a new attempt. Nothing to do when not steered. */
+    private fun resume(settle: () -> Unit) {
+        val steering = steering ?: return
+        while (true) {
+            if (steering.stopped) throw CancellationException("stopped")
+            settle()
+            if (steering.refresh()) return
+            Thread.sleep(5)
+        }
+    }
+
+    /** For what only reads or words something: it starts over for as long as his speaking interrupts it. */
+    private fun <T> steadily(settle: () -> Unit = {}, work: () -> T): T {
+        while (true) {
+            resume(settle)
+            try {
+                return work()
+            } catch (e: VoiceInterrupted) {
+                if (steering == null) throw e
+            }
+        }
+    }
+
     /** What was done for his request as it was before he changed it: no evidence for what he wants now, but not to be done twice. */
     private val before = before.toMutableList()
     private val steps = mutableListOf<String>()
@@ -703,18 +773,20 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
     fun finish(latest: Asked.Revision, message: String?): Finish? = when {
         needsRestatement -> Finish(message, restate = true)
         latest === revision -> Finish(message, result = evidence)
-        deliveredPress -> Finish(told(Told.ASK_AGAIN_HERE, serverFailure?.let { it.sentence ?: it.message.orEmpty() }
-            ?: Sentence(Told.CHANGE_DROPPED)), restate = true)
+        deliveredPress -> Finish(steadily { told(Told.ASK_AGAIN_HERE, serverFailure?.let { it.sentence ?: it.message.orEmpty() }
+            ?: Sentence(Told.CHANGE_DROPPED)) }, restate = true)
         else -> null
     }
 
     /** No inference from a silent end, generic message or model failure. Only the evidence sites may set success. */
     private fun verified(): String? {
+        dropIfInterrupted()
         if (textOnly) evidence = TextResult.Verified
         return null
     }
 
     private fun answerWith(text: String): String {
+        dropIfInterrupted()
         if (textOnly) evidence = textAnswer(text)
         return text
     }
@@ -735,10 +807,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         }
     }
 
-    private fun restatePresses(): String {
-        needsRestatement = true
-        return told(Told.COUNT_UNSURE)
-    }
+    private fun restatePresses(): String = told(Told.COUNT_UNSURE).also { needsRestatement = true }
 
     /** The same with what was done since, for whoever goes on with the request. */
     fun done() = (before + (heard to steps.filter { " -> done" in it || " -> delivered, unconfirmed" in it }))
@@ -750,7 +819,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
      * What to reach for [wish]: with what was made before and does not fit any more. Said once at the end, that
      * something is left over goes unnoticed. As a part of what he wants it is done.
      */
-    private fun goal(wish: String): String {
+    private fun goal(wish: String, before: List<Pair<String, List<String>>> = this.before): String {
         val left = before.mapIndexedNotNull { i, (old, done) ->
             // It may have been taken back since. Without an answer the request itself still counts.
             try { leftover(old, wish, done + before.drop(i + 1).flatMap { it.second }) { ask(it, false) } } catch (_: ServerFailure) { null }
@@ -787,6 +856,8 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         val opened = hands(op("launch").put("name", label).put("component", component))
         val error = opened.optString("error")
         val confirmed = error.isEmpty() && opened.optString("package") == component.substringBefore('/')
+        // Opening again only brings the app forward, so what he spoke over is tried once more unless it is confirmed.
+        if (!confirmed && (opened.optBoolean("held") || interrupted)) throw VoiceInterrupted()
         record?.add("launch", "app" to label, "package" to opened.optString("package"), "confirmed" to confirmed, "error" to error, "ms" to ms(opening))
         if (textOnly && confirmed) {
             steps += "open $label -> done, now in $label"
@@ -820,7 +891,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         } catch (e: ServerFailure) {
             if (!deliveredPress) throw e
             serverFailure = e
-            val words = e.sentence?.let(phrase) ?: e.message
+            val words = e.sentence?.let { sentence -> steadily(settle) { phrase(sentence) } } ?: e.message
             record?.add("model failed after pressing", "status" to e.status, "why" to words)
             words
         }
@@ -828,22 +899,37 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
 
     private fun perform(request: Asked, settle: () -> Unit): String? {
         val words = { settle(); request.revision }
-        // An icon on the current screen must never decide which application a name means.
-        revision = words()
-        val routing = System.nanoTime()
-        val classification = if (textOnly) answer(TEXT_ROUTE, emptyList(), heard) { ask(it, false) } else null
-        val route = when (classification) {
-            null -> requestRoute(heard) { ask(it, false) }
-            "ANSWER", "TASK" -> RequestRoute.Task
-            else -> {
-                val name = classification.removePrefix("APP ")
-                if (name == classification || name.isBlank() || name !in heard) return blocked("unresolved request")
-                RequestRoute.App(name)
+        var classification: String?
+        var route: RequestRoute
+        // Nothing has been done for him yet: what he says meanwhile only starts this over with his latest words.
+        while (true) {
+            try {
+                resume(settle)
+                // An icon on the current screen must never decide which application a name means.
+                revision = words()
+                val routing = System.nanoTime()
+                val kind = if (textOnly) answer(TEXT_ROUTE, emptyList(), heard) { ask(it, false) } else null
+                classification = kind
+                route = when (kind) {
+                    null -> requestRoute(heard) { ask(it, false) }
+                    "ANSWER", "TASK" -> RequestRoute.Task
+                    else -> {
+                        val name = kind.removePrefix("APP ")
+                        if (name == kind || name.isBlank() || name !in heard) return blocked("unresolved request")
+                        RequestRoute.App(name)
+                    }
+                }
+                record?.add("route", "route" to route.toString(), "ms" to ms(routing))
+                if (words() !== revision) {
+                    if (steering == null) return null
+                    continue
+                }
+                if (route is RequestRoute.App) return launch(route.name, words)
+                break
+            } catch (e: VoiceInterrupted) {
+                if (steering == null) throw e
             }
         }
-        record?.add("route", "route" to route.toString(), "ms" to ms(routing))
-        if (words() !== revision) return null
-        if (route is RequestRoute.App) return launch(route.name, words)
         var until = System.nanoTime() + LIMIT_MS * 1_000_000
         /** His request as it is now. Waiting for what he is saying takes no time from it. */
         fun current(): Asked.Revision {
@@ -851,7 +937,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             return words().also { until += System.nanoTime() - asked }
         }
         var progress = revision.progress()
-        var goal = if (textOnly) progress.wish else goal(progress.wish)
+        var goal = if (textOnly) progress.wish else steadily(settle) { goal(progress.wish) }
         var speech = revision.rawSpeech.takeIf { !textOnly && route == RequestRoute.Task }
         val cleared = mutableSetOf<String>()
         val kept = mutableSetOf<String>()
@@ -866,7 +952,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         }
         var acted = false
         var panelPending = route == RequestRoute.MediaPanel
-        var view = hands(op("start").put("look", true))
+        var view = steadily(settle) { hands(op("start").put("look", true)) }
         val apps by lazy(LazyThreadSafetyMode.NONE) { hands(op("apps")).words("apps") }
 
         /** A precondition or a delivery alone never establishes the whole outcome. */
@@ -932,7 +1018,26 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
         }
         var noted = 0
         var lastView: JSONObject? = null
-        repeat(MAX_STEPS) {
+        var turns = 0
+        /** He spoke over the last turn: the screen has to be read again. */
+        var stale = false
+        /** The turn has put input into the phone. */
+        var delivered = false
+        var undo = {}
+        /** What was already settled when he may speak over it: it is finished, never planned again. */
+        var pending: (() -> String?)? = null
+        // Named so that nothing in it changes its meaning: kotlin.run, not the run of this class.
+        while (turns < MAX_STEPS || pending != null) try { kotlin.run repeat@ {
+            turns++
+            delivered = false
+            undo = {}
+            if (stale) {
+                val waiting = System.nanoTime()
+                resume(settle)
+                until += System.nanoTime() - waiting
+                view = hands(op("look"))
+                stale = false
+            }
             val previousAdjustment = adjustment
             adjustment = null
             while (noted < steps.size) steps[noted++].let { record?.add("result", "of" to it) }
@@ -957,6 +1062,11 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 val repeated = lastPress?.takeUnless { revised is RequestRoute.App }
                 val scope = if (repeated != null) scope(repeated, turn) else PressScope.KEEP
                 if (current() !== turn) return@repeat
+                // All that he can interrupt comes before the change is taken on, so that it is taken on only once.
+                val done = done()
+                val updated = turn.progress()
+                val aim = if (revised is RequestRoute.App || repeated?.revisable(scope) == false) goal else goal(updated.wish, done)
+                if (current() !== turn) return@repeat
                 panelPending = revised == RequestRoute.MediaPanel
                 rejectedCompletion = false
                 rejectedScreens.clear()
@@ -968,22 +1078,21 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 idle = 0
                 lost = 0
                 think = 0
-                val done = done()
                 before.clear()
                 before += done
                 revision = turn
                 steps.clear()
+                pending = null
                 if (revised is RequestRoute.App) {
                     deliveredPress = false
-                    return launch(revised.name, words)
+                    pending = { launch(revised.name, words) }
                 }
-                if (repeated != null && !repeated.revise(turn, scope)) return restatePresses()
+                if (repeated != null && !repeated.revise(turn, scope)) pending = ::restatePresses
                 cleared.clear()
                 kept.clear()
-                progress = turn.progress()
-                goal = goal(progress.wish)
+                progress = updated
+                goal = aim
                 speech = turn.rawSpeech.takeIf { revised == RequestRoute.Task }
-                if (current() !== turn) return@repeat
                 noted = 0
                 places.clear()
                 acted = false
@@ -991,8 +1100,16 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 doubted = false
                 unnamed = false
             }
+            pending?.let { return it() }
+            // A turn that he speaks over before any input costs nothing.
+            val thinkingLeft = think
+            val spoken = speech
+            val panel = panelPending
+            undo = { think = thinkingLeft; speech = spoken; panelPending = panel }
             // Only the first live screen of this revision can suggest a different button name.
             val button = speech?.let { spokenButton(it, wish, view, ask) }
+            // A reading that he cut off says nothing about the button.
+            dropIfInterrupted()
             speech = null
             if (current() !== turn) return@repeat
             if (button?.id == 0) return clarifyButton()
@@ -1086,7 +1203,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 // Asked about the screen, an advertisement on it is an answer.
                 if (verdict == "WAIT" && !asks) {
                     timing("model $thought ms, something in the way")
-                    if (++lost == MOST_LOST) return nowhere(places, ownHand)
+                    if (++lost >= MOST_LOST) return nowhere(places, ownHand)
                     steps += "FAILED: \"$said\" does not end it. Close or pass what is in the way yourself, or wait, and go on with the request"
                     think = 1
                     return@repeat
@@ -1094,7 +1211,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 // What he calls an app is not found by looking around.
                 if (verdict == "LOST" && !(unnamed && !acted)) {
                     timing("model $thought ms, not found here")
-                    if (++lost == MOST_LOST) return if (places.isEmpty()) told(Told.NOWHERE_TO_CHECK) else nowhere(places, false)
+                    if (++lost >= MOST_LOST) return if (places.isEmpty()) told(Told.NOWHERE_TO_CHECK) else nowhere(places, false)
                     steps += "FAILED: \"$said\" does not resolve the request. Look in a relevant installed app if you have not opened it, check saved information there, or try a different control or search. Do not ask for information before checking where it is normally kept."
                     think = THOUGHTFUL
                     return@repeat
@@ -1109,7 +1226,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                     if (latest != null) {
                         val answer = if (verdict == "FACT") freshValue(wish, first, latest, said) else said
                         if (current() !== turn) return@repeat
-                        if (answer != null && verifyReply(goal, answer, latest, earlier() + steps) && current() === turn) return answer
+                        if (answer != null && verifyReply(goal, answer, latest, earlier() + steps) && current() === turn) return answerWith(answer)
                     }
                 } else {
                     if (textOnly) return unconfirmed()
@@ -1197,7 +1314,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             }
             if (reply.wrong != null) {
                 steps += "FAILED: ${reply.wrong}"
-                if (++idle == MOST_IDLE) return nowhere(places, ownHand)
+                if (++idle >= MOST_IDLE) return nowhere(places, ownHand)
                 think = 1
                 return@repeat
             }
@@ -1235,7 +1352,6 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 return@repeat
             }
             if (current() !== turn) return@repeat
-            tried.merge(press, 1, Int::plus)
             // Android has two ways to press something by its name, and an app may listen to only one of them.
             if (press == vain) for (step in reply.steps) step.order.put("again", true)
             if (!textOnly && exact == null) for (step in reply.steps) {
@@ -1252,7 +1368,21 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             }
             val start = System.nanoTime()
             val after = hands(op("act").put("look", view.getInt("look")).put("steps", JSONArray(reply.steps.map { it.order })).put("cleared", JSONArray(cleared)))
+            // He spoke meanwhile. What reached the phone is kept all the same, and nothing else is made of this answer.
+            val cut = after.optBoolean("held") || interrupted
+            if (cut && after.optInt("did") == 0) {
+                if (after.has("unseen")) delivery?.let { request.unconfirmed += it }
+                throw VoiceInterrupted()
+            }
+            tried.merge(press, 1, Int::plus)
             val did = reply.steps.take(after.optInt("did"))
+            if (did.isNotEmpty()) delivered = true
+            // Delivered and cut off before anyone saw what came of it: not a failure, and not to be done again.
+            if (cut && (after.has("self") || after.has("error") || !after.has("elements"))) {
+                after.remove("self")
+                after.remove("error")
+                if (!after.has("unseen")) after.put("unseen", "interrupted")
+            }
             // A different step starts its own count only if it actually reaches the phone.
             if (separate != null && did.isNotEmpty()) presses.remove(pkg to separate.name)
             if (did.any { it.order.getString("do") == "tap" }) deliveredPress = true
@@ -1267,12 +1397,18 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
             if (button != null && (after.opt("did") != 1 || after.has("ready") || !after.freshAfter(view))) {
                 if (did.isNotEmpty()) {
                     steps += "$doing -> delivered, unconfirmed. Do not repeat the action."
+                    val name = reply.steps.single().button!!
+                    lastPress = presses.getOrPut(pkg to name) { PressCount(name, turn) }.also { it.unseen = true }
+                    consecutive = 0
+                    pending = ::unconfirmedButton
                     return unconfirmedButton()
                 }
                 return clarifyButton()
             }
             if (exact != null) {
                 if (after.optInt("did") == 0 || after.has("unseen") || needsReadback && !after.has("checked")) {
+                    // It stays listed as unconfirmed; the screen is read again rather than concluding from this answer.
+                    if (cut) throw VoiceInterrupted()
                     if (current() !== turn) {
                         view = if (after.has("elements")) after else hands(op("look"))
                         return@repeat
@@ -1381,6 +1517,8 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                     // Never replan a corrected tap. Check its effect against the owner's original goal.
                     view = after
                     if (revisedDuringTap || current() !== turn) return@repeat
+                    // Also when he speaks over the check: this one press is judged, and nothing is planned again.
+                    pending = { if (!dead && outcome(turn, goal, correctedTap = true) == "VERIFIED") verified() else unconfirmedButton() }
                     if (dead) return unconfirmedButton()
                     val evidence = outcome(turn, goal, correctedTap = true) ?: return@repeat
                     record?.add("verification", "is" to evidence)
@@ -1403,7 +1541,7 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 }
                 if (!dead) idle = 0 else {
                     think = 1
-                    if (++idle == MOST_IDLE) return told(Told.NOTHING_CHANGED)
+                    if (++idle >= MOST_IDLE) return told(Told.NOTHING_CHANGED)
                 }
             }
             // Words that only the hands saw, under the point or since the last look. The model has the screen again and may go on.
@@ -1413,11 +1551,18 @@ internal class Agent(private val hands: (JSONObject) -> JSONObject, private val 
                 if (did.isEmpty() && !after.getString("refused").contains("nothing done")) tried.merge(onScreen, 1, Int::plus)
                 refusal()
                 if (did.isEmpty() && "did not accept the press" in after.getString("refused")) vain = if (vain == press) null else press
-                if (did.isEmpty() && ++idle == MOST_IDLE) return nowhere(places, ownHand)
+                if (did.isEmpty() && ++idle >= MOST_IDLE) return nowhere(places, ownHand)
             }
             view = after
+        } } catch (e: VoiceInterrupted) {
+            if (steering == null) throw e
+            stale = true
+            if (!delivered) {
+                turns--
+                undo()
+            }
         }
-        return if (rejectedCompletion) unconfirmed() else nowhere(places, ownHand)
+        return steadily(settle) { if (rejectedCompletion) unconfirmed() else nowhere(places, ownHand) }
     }
 
     private fun verify(request: String, view: JSONObject, steps: List<String>, counted: String?, times: Int): String {

@@ -150,7 +150,7 @@ class ListenService : Service() {
         }
         recorder = source
         Thread({
-            try { read(source, echo) } finally {
+            try { read(source, echo, mine) } finally {
                 echo?.release()
                 noise?.release()
                 source.release()
@@ -166,9 +166,21 @@ class ListenService : Service() {
         return null
     }
 
-    private fun read(source: AudioRecord, echo: AudioEffect?) {
+    private fun read(source: AudioRecord, echo: AudioEffect?, mine: Int) {
         val audio = getSystemService(AudioManager::class.java)
         val input = VoiceInput()
+        val queue = SpeechQueue()
+        val deliver = Runnable {
+            while (true) {
+                val event = queue.take() ?: break
+                // Of a recorder or a session that is gone, nothing counts any more.
+                if (recorder !== source || mine != Ride.number) continue
+                if (event is Speech.Abort || event is Speech.Reset ||
+                    !Ride.muted && (echo?.enabled == true || !audio.isMusicActive)) Ride.speech(event)
+                // What cannot be passed on must not leave anything held.
+                else if (event !is Speech.Partial) Ride.speech(Speech.Reset())
+            }
+        }
         var warned = false
         while (recorder === source) {
             val frame = ShortArray(Utterances.FRAME)
@@ -183,14 +195,12 @@ class ListenService : Service() {
             }
             val blocked = echo?.enabled != true && audio.isMusicActive
             input.setBlocked(blocked)
+            input.feed(frame) { if (queue.add(it)) main.post(deliver) }
             if (!blocked) warned = false
             if (blocked && !warned && !Ride.connecting) {
                 warned = true
                 main.post { if (recorder === source && !Ride.muted) Ride.echoUnavailable() }
             }
-            input.add(frame)?.let { sound -> main.post {
-                if (recorder === source && !Ride.muted && (echo?.enabled == true || !audio.isMusicActive)) Ride.heard(sound)
-            } }
         }
     }
 
