@@ -10,7 +10,7 @@ android {
     defaultConfig {
         // The tailnet login belongs to this id: another one is another device.
         applicationId = "io.github.yhzion.veloride"
-        minSdk = 33
+        minSdk = 36
         targetSdk = 37
         versionCode = 46
         versionName = "0.7.0"

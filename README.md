@@ -2,7 +2,7 @@
 
 Operates an Android phone by voice with a model you choose on your own [OpenCodeX](https://github.com/lidge-jun/opencodex) server, over your Tailscale network. Based on [Joyride](https://github.com/fundotinc/joyride). It needs no ChatGPT account.
 
-The same APK works on 32-bit and 64-bit ARM phones running **Android 13 or later**.
+The same APK works on 32-bit and 64-bit ARM phones running **Android 16 or later**. Releases published before this requirement was added keep their original minimum.
 
 Veloride is a personal project. It is public so that its owner’s phones can update themselves; nobody promises that it works for you.
 
