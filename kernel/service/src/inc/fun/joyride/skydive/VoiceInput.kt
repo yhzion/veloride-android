@@ -14,7 +14,7 @@ internal class VoiceInput {
             reset = true
             if (utterances.announced != 0L) cutOff = utterances.announced
         }
-        utterances = Utterances()
+        utterances = utterances.restarted()
         return blocked
     }
 

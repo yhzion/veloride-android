@@ -277,7 +277,8 @@ object Ride {
             beginTrace = { Recordings.of(ax).open() },
             commit = { text, meaning, context, calls, trace -> commit(ax, mine, text, meaning, context, calls, trace) },
             failed = { failure -> failed(ax, mine, failure) },
-            timing = { Log.i(TAG, it) })
+            timing = { Log.i(TAG, it) },
+            previewClassify = { text, context, calls -> classify(ax, text, context, calls, null, preview = true) })
     }
 
     private fun speechContext(): SpeechContext {
@@ -301,19 +302,22 @@ object Ride {
             val length = sound.size * 1000 / Utterances.RATE
             val understood = SystemClock.elapsedRealtime() - began
             Log.i(TAG, "heard $length ms, understood in $understood ms")
-            Record(ax.noBackupFilesDir).add("recognized", "words" to text, "length" to length, "understood" to understood)
+            // Without the words: they are kept once, when the sentence is taken up.
+            Record(ax.noBackupFilesDir).add("recognized", "length" to length, "understood" to understood)
         }
         return text
     }
 
-    /** What [text] means for the request in [context]. It changes nothing. */
-    private suspend fun classify(ax: SkydiveWindows, text: String, context: SpeechContext, calls: VoiceCall, trace: Replay.Trace?): Heard {
-        // Sorted with the words of that request, so from here on each may hold the other's text.
-        context.request?.trace?.let { trace?.link(it) }
+    /** What [text] means for the request in [context]. It changes nothing. A [preview] is of words he has not finished. */
+    private suspend fun classify(ax: SkydiveWindows, text: String, context: SpeechContext, calls: VoiceCall, trace: Replay.Trace?,
+                                 preview: Boolean = false): Heard {
         val words = context.revision?.words
         if (context.working && text == words) return Heard.NONE
         return withContext(Dispatchers.IO) {
             val server = ModelServer(ax, trace, calls)
+            // The model may have been changed since the job last used one: what counts is what this server would ask.
+            // A failure, not NONE, which would be taken for a guess about the finished sentence.
+            check(!preview || server.model.startsWith("local/")) { "Not a model of his own." }
             sort(text, words, context.working) { server.ask(it, false) }
         }
     }
@@ -359,23 +363,16 @@ object Ride {
         }
     }
 
-    /** A finished sentence and what it was sorted as. Its utterance is still open, so nothing goes on meanwhile. */
-    private suspend fun commit(ax: SkydiveWindows, mine: Int, text: String, meaning: Heard, heard: SpeechContext,
+    /**
+     * A finished sentence and what it was sorted as, for [context] as it is now. Its utterance is still open, so nothing
+     * goes on meanwhile, whatever else he is saying.
+     */
+    private suspend fun commit(ax: SkydiveWindows, mine: Int, text: String, meaning: Heard, context: SpeechContext,
                                calls: VoiceCall, trace: Replay.Trace?) {
         currentCoroutineContext().ensureActive()
-        if (mine != number || heard.session != mine) return
-        var context = heard
-        var sorted = meaning
-        // Another request took that one's place after the sentence was sorted: what it means is asked about this one.
-        if (sorted != Heard.NEW && context.request !== asked && (context.request != null || job?.isActive == true)) {
-            context = speechContext()
-            sorted = classify(ax, text, context, calls, trace)
-            currentCoroutineContext().ensureActive()
-            if (mine != number) return
-        }
+        if (calls.cancelled || mine != number || context.session != mine) return
         val about = context.request
-        about?.trace?.let { trace?.link(it) }
-        val decision = if (sorted == Heard.STOP && (job?.isActive != true || about?.ended != false || asked !== about)) Heard.NONE else sorted
+        val decision = if (meaning == Heard.STOP && (job?.isActive != true || about?.ended != false || asked !== about)) Heard.NONE else meaning
         Log.i(TAG, "taken for $decision")
         trace?.taken(text, decision)
         Record(ax.noBackupFilesDir).add("heard", "words" to text, "about" to context.revision?.words, "working" to context.working,
@@ -390,18 +387,23 @@ object Ride {
         }
         notice?.cancel()
         if (decision == Heard.MORE && about != null) {
+            // What the server makes of it counts only while this session still has this job and this request.
+            val owner = job
+            fun stale() = calls.cancelled || mine != number || job !== owner || asked !== about
             while (job?.isActive == true && !about.ended) {
                 val turn = about.revision
                 val whole = try {
                     withContext(Dispatchers.IO) { ModelServer(ax, trace, calls).let { server -> changed(text, about) { server.ask(it, false) } } }
                 } catch (e: ServerFailure) {
                     currentCoroutineContext().ensureActive()
-                    if (mine == number) misunderstood(ax, trace, text) { say(e) }
+                    if (stale()) return
+                    if (turn !== about.revision) continue
+                    misunderstood(ax, trace, text) { say(e) }
                     return
                 }
                 currentCoroutineContext().ensureActive()
                 // An answer cut short is null: his words are still kept, behind the request.
-                if (mine != number || asked !== about) return
+                if (stale()) return
                 // Unless it came to its end while the server took its time: then it is a request of its own.
                 if (job?.isActive != true || about.ended) break
                 // Changed by something else meanwhile: put together once more, so that neither is lost.
@@ -414,19 +416,21 @@ object Ride {
                 Record(ax.noBackupFilesDir).add("changed", "to" to about.words)
                 return
             }
+            val turn = about.revision
             val wish = try {
                 withContext(Dispatchers.IO) { ModelServer(ax, trace, calls).let { server -> followUp(text, about) { server.ask(it, false) } } }
             } catch (e: ServerFailure) {
                 currentCoroutineContext().ensureActive()
-                if (mine == number) announce(ax, trace, text) { say(e) }
+                if (!stale() && turn === about.revision) announce(ax, trace, text) { say(e) }
                 return
             }
             currentCoroutineContext().ensureActive()
+            if (stale() || turn !== about.revision) return
             if (wish == null) {
-                if (mine == number) ax.hands.pass()
+                // Nothing is shown while he is saying something else.
+                if (floor.open <= 1) ax.hands.pass()
                 return
             }
-            if (mine != number || asked !== about) return
             // Only the last message about the finished request may still be on its way.
             job?.cancel()
             asked = wish

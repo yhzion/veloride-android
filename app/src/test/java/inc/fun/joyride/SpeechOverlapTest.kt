@@ -14,16 +14,24 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
 private const val DEADLINE = 5_000L
 private const val LOUD = 3000
+/** What is left of the voice between two syllables. */
+private const val FAINT = 150
 
 /** Sentences that overlap: the real VoiceInput and LiveSpeech, with recognition and intent answered when the test says. */
 class SpeechOverlapTest {
+    @get:Rule val tmp = TemporaryFolder()
     private val thread = Executors.newSingleThreadExecutor { Thread(it).apply { isDaemon = true } }
     private val main = thread.asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + main)
@@ -40,11 +48,16 @@ class SpeechOverlapTest {
 
     private fun <T> Channel<T>.next(): T = runBlocking { withTimeout(DEADLINE) { receive() } }
 
-    private class Recognition(val id: Int, val calls: VoiceCall) {
+    private class Recognition(val id: Int, val size: Int, val calls: VoiceCall, val trace: Replay.Trace?) {
         val answer = CompletableDeferred<String>()
     }
 
-    private inner class Session(local: Boolean = false) {
+    /** With [recording], each utterance gets a real trace, which also rules out asking about unfinished words. */
+    private inner class Session(local: Boolean = false, recording: Boolean = false) {
+        private val replay = if (!recording) null else tmp.newFolder().let { root ->
+            Replay(File(root, "replay"), "test", { _ -> { done -> done() } }, Record(root),
+                background = { Executor { it.run() } }).apply { on = true }
+        }
         private val request = Asked("목록 정리해 줘")
         private val context = SpeechContext(1, request, request.revision, true, Any(), local)
         val previews = Channel<Recognition>(Channel.UNLIMITED)
@@ -70,14 +83,16 @@ class SpeechOverlapTest {
                 releases += 0
                 ({ releases[n]++ })
             },
-            recognize = { samples, preview, calls, _ ->
-                val recognition = Recognition(samples.last().toInt(), calls)
+            recognize = { samples, preview, calls, trace ->
+                // Stands in for the upload: a request under a trace is what a recording holds.
+                trace?.call("http://server.example/transcribe", wav(samples), 200, 1, ByteArray(0))
+                val recognition = Recognition(samples.last().toInt(), samples.size, calls, trace)
                 (if (preview) previews else finals).trySend(recognition)
                 // A reply may arrive although nobody wants it any more.
                 withContext(NonCancellable) { recognition.answer.await() }
             },
             classify = { text, _, _, _ -> classified += text; meanings[text] ?: Heard.NONE },
-            beginTrace = { traces++; null },
+            beginTrace = { traces++; replay?.open() },
             commit = { text, meaning, _, _, _ ->
                 changing[text]?.let { gate ->
                     changeStarted.trySend(text)
@@ -99,9 +114,15 @@ class SpeechOverlapTest {
         }
 
         /** Each frame is its own turn of the main thread, as the microphone service posts them. */
-        fun feed(frames: Int, level: Int) = repeat(frames) {
-            onMain { input.feed(ShortArray(Utterances.FRAME) { level.toShort() }) { events += it; live.accept(it) } }
+        private fun hear(level: Int) = onMain {
+            input.feed(ShortArray(Utterances.FRAME) { level.toShort() }) { events += it; live.accept(it) }
         }
+
+        /** A steady sound, or silence. */
+        fun feed(frames: Int, level: Int) = repeat(frames) { hear(level) }
+
+        /** Syllables: 120 ms of voice, 80 ms almost without. */
+        fun talk(frames: Int) = repeat(frames) { hear(if (it % 5 < 3) LOUD else FAINT) }
 
         fun events() = onMain { events.toList() }
         fun classified() = onMain { classified.toList() }
@@ -110,29 +131,36 @@ class SpeechOverlapTest {
         fun releases() = onMain { releases.toList() }
         fun failures() = onMain { failures.toList() }
         fun traces() = onMain { traces }
+        /** How many calls each recording holds. */
+        fun recorded() = onMain { replay!!.list().map { JSONObject(it.second).getJSONArray("calls").length() } }
+        fun stored() = onMain { replay!!.size() }
     }
 
     /** The sound of the room, then 800 ms of speech that has not ended. */
     private fun Session.speak() {
         feed(5, 0)
-        feed(20, LOUD)
+        talk(20)
     }
 
     @Test fun aHungPreviewNeitherDelaysNorDecidesTheFinishedSentence() {
-        val session = Session()
+        val session = Session(recording = true)
         onMain { session.meanings["멈춰"] = Heard.STOP; session.meanings["음악 멈춰 줘"] = Heard.NEW }
         session.speak()
         val preview = session.previews.next()
         assertEquals(listOf(0), session.releases())
-        assertEquals(0, session.traces())
+        // The privacy checks began with the sound, but the unfinished words are under no trace.
+        assertEquals(1, session.traces())
+        assertNull(preview.trace)
         // More speech while the first preview hangs does not pile up requests.
-        session.feed(50, LOUD)
+        session.talk(50)
         drain()
         assertNull(session.previews.tryReceive().getOrNull())
         session.feed(14, 0)
         val whole = session.finals.next()
         assertTrue(preview.calls.cancelled)
         assertFalse(whole.calls.cancelled)
+        assertNotNull(whole.trace)
+        assertTrue(whole.size > preview.size)
         whole.answer.complete("음악 멈춰 줘")
         assertEquals("음악 멈춰 줘" to Heard.NEW, session.commits.next())
         preview.answer.complete("멈춰")
@@ -140,6 +168,10 @@ class SpeechOverlapTest {
         assertEquals(listOf("음악 멈춰 줘" to Heard.NEW), session.acted())
         assertEquals(listOf("음악 멈춰 줘"), session.classified())
         assertEquals(listOf(1), session.releases())
+        assertNull(session.previews.tryReceive().getOrNull())
+        assertEquals(1, session.traces())
+        // One recording, with the call for the whole sentence alone.
+        assertEquals(listOf(1), session.recorded())
     }
 
     @Test fun aProvisionalStopIsReplacedByWhatTheWholeSentenceSays() {
@@ -147,36 +179,66 @@ class SpeechOverlapTest {
             val session = Session(local)
             onMain { session.meanings["멈춰"] = Heard.STOP; session.meanings["음악 멈춰 줘"] = Heard.NEW }
             session.speak()
-            session.previews.next().answer.complete("멈춰")
+            val first = session.previews.next()
+            // A pause too short to end the sentence. Its preview waits for the one that is out.
+            session.feed(8, 0)
             drain()
-            assertEquals(emptyList<Pair<String, Heard>>(), session.acted())
+            assertNull(session.previews.tryReceive().getOrNull())
+            first.answer.complete("멈춰")
+            val paused = session.previews.next()
+            assertTrue(paused.size > first.size)
+            paused.answer.complete("멈춰")
+            drain()
+            assertNull(session.commits.tryReceive().getOrNull())
+            assertNull(session.finals.tryReceive().getOrNull())
             assertEquals(listOf(0), session.releases())
-            // Only a model on this phone may be asked about unfinished words.
-            if (!local) assertEquals(emptyList<String>(), session.classified())
+            // Only a model on this phone may be asked about unfinished words, and once about the same ones.
+            val guessed = if (local) listOf("멈춰") else emptyList()
+            assertEquals(guessed, session.classified())
+            // He goes on, and it turns out to be something else.
+            session.talk(20)
+            val continued = session.previews.next()
+            assertTrue(continued.size > paused.size)
+            assertNull(session.commits.tryReceive().getOrNull())
             session.feed(14, 0)
-            session.finals.next().answer.complete("음악 멈춰 줘")
+            val whole = session.finals.next()
+            assertTrue(continued.calls.cancelled)
+            assertTrue(whole.size > continued.size)
+            whole.answer.complete("음악 멈춰 줘")
             assertEquals("음악 멈춰 줘" to Heard.NEW, session.commits.next())
+            continued.answer.complete("멈춰")
             drain()
             assertEquals(listOf("음악 멈춰 줘" to Heard.NEW), session.acted())
-            assertEquals("음악 멈춰 줘", session.classified().last())
+            assertEquals(guessed + "음악 멈춰 줘", session.classified())
+            assertNull(session.previews.tryReceive().getOrNull())
+            val events = session.events()
+            assertEquals(1, events.count { it is Speech.Onset })
+            assertEquals(1, events.count { it is Speech.Final })
+            assertEquals(1, session.traces())
             assertEquals(listOf(1), session.releases())
         }
     }
 
-    @Test fun aSteadyHumThatWasTakenForSpeechChangesNothing() {
-        val session = Session()
-        onMain { session.meanings["멈춰"] = Heard.STOP }
-        session.speak()
-        session.previews.next().answer.complete("멈춰")
-        session.feed(230, LOUD)
+    @Test fun aSteadyHumThatWasTakenForSpeechIsNeverUploadedAndChangesNothing() {
+        val session = Session(recording = true)
+        session.feed(5, 0)
+        session.feed(250, LOUD)
         drain()
         val events = session.events()
         assertEquals(1, events.count { it is Speech.Onset })
         assertEquals(1, events.count { it is Speech.Abort })
+        assertEquals(0, events.count { it is Speech.Partial })
         assertEquals(0, events.count { it is Speech.Final })
-        assertEquals(emptyList<Pair<String, Heard>>(), session.acted())
+        assertNull(session.previews.tryReceive().getOrNull())
+        assertNull(session.finals.tryReceive().getOrNull())
+        assertNull(session.commits.tryReceive().getOrNull())
+        assertEquals(emptyList<String>(), session.classified())
         assertEquals(listOf(1), session.releases())
         assertEquals(emptyList<Throwable?>(), session.failures())
+        // The checks began at the onset; nothing of the rejected sound was kept.
+        assertEquals(1, session.traces())
+        assertEquals(emptyList<Int>(), session.recorded())
+        assertEquals(0L, session.stored())
     }
 
     @Test fun aLaterStopOrNewRequestOvertakesASentenceStillBeingRecognized() {

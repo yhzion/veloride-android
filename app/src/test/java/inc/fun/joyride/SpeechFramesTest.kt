@@ -100,6 +100,59 @@ class SpeechFramesTest {
         assertTrue(events.filterIsInstance<Speech.Partial>().all { it.pcm.size <= 250 * Utterances.FRAME })
     }
 
+    @Test fun aLongTailIsSuppressedUntilHeStopsAndTheNextCommandIsClean() {
+        // Several times the longest length. With the two soft frames before it, each pause is one short of the end.
+        val tail = speech(1200) + silence(10) + speech(1200) + silence(10) + speech(600)
+        val input = VoiceInput()
+        val long = heard(input, silence(20) + tail).map { it.second }.filterNot { it is Speech.Partial }
+        assertEquals(2, long.size)
+        val cut = long[1] as Speech.Final
+        assertEquals(Speech.Onset(cut.id), long[0])
+        assertTrue(cut.truncated)
+
+        assertEquals(emptyList<Pair<Int, Speech>>(), heard(input, silence(13)))
+        val next = heard(input, speech(30) + silence(40)).map { it.second }
+        val final = next.last() as Speech.Final
+        assertEquals(Speech.Onset(final.id), next.first())
+        assertFalse(final.truncated)
+        assertTrue("${final.pcm.size}", final.pcm.size <= 60 * Utterances.FRAME)
+    }
+
+    @Test fun blockingDoesNotMakeACommandOfACutTail() {
+        val input = VoiceInput()
+        heard(input, silence(20) + speech(600))
+        input.setBlocked(true)
+        assertEquals(listOf<Speech>(Speech.Reset()), heard(input, speech(30)).map { it.second })
+        input.setBlocked(false)
+        assertEquals(emptyList<Pair<Int, Speech>>(), heard(input, speech(100)))
+        val next = heard(input, silence(40) + speech(30) + silence(40)).map { it.second }
+        assertFalse((next.last() as Speech.Final).truncated)
+    }
+
+    @Test fun aShortBurstOfHumIsNotSent() {
+        val events = events(silence(20) + sound(30) { .02 } + silence(40))
+        assertEquals(2, events.size)
+        val onset = events[0] as Speech.Onset
+        assertEquals(Speech.Abort(onset.id), events[1])
+    }
+
+    @Test fun aLossIsNoSilentResetAndNothingOfItFollows() {
+        val queue = SpeechQueue()
+        for (id in 1L..12L) queue.add(Speech.Onset(id))
+        queue.add(Speech.Final(12, ShortArray(1)))
+        // Playback that begins before the main thread gets to it does not hide the loss.
+        queue.add(Speech.Reset())
+        queue.add(Speech.Partial(12, ShortArray(1)))
+        queue.add(Speech.Final(12, ShortArray(1)))
+        val left = generateSequence(queue::take).toList()
+        assertEquals(listOf<Speech>(Speech.Reset(-1L), Speech.Reset()), left)
+        assertNotEquals(Speech.Reset(), left.first())
+        assertFalse(queue.add(Speech.Final(3, ShortArray(1))))
+        assertNull(queue.take())
+        assertTrue(queue.add(Speech.Onset(13)))
+        assertEquals(Speech.Onset(13), queue.take())
+    }
+
     @Test fun blockingCutsOffAndResetsOnceAndRecognitionResumes() {
         val input = VoiceInput()
         val onset = heard(input, silence(20) + speech(30)).first().second
@@ -145,6 +198,7 @@ class SpeechFramesTest {
         }
         val left = generateSequence(queue::take).toList()
         assertTrue("${left.size}", left.size <= 12)
-        assertEquals(Speech.Reset(), left.first())
+        assertEquals(Speech.Reset(-1L), left.first())
+        assertEquals(1, left.count { it is Speech.Reset })
     }
 }

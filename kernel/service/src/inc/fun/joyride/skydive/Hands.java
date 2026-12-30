@@ -44,6 +44,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
@@ -472,15 +473,14 @@ final class Hands implements AutoCloseable {
         main.post(() -> { if (ticket == null || ticket.grant()) work.run(); });
     }
 
-    /** Runs {@code work} on the main thread and waits for it. For a voice order it is granted there, or never runs. */
+    /**
+     * Runs {@code work} on the main thread and waits for it; what it throws, or a post that is not taken, is thrown
+     * here. For a voice order it is granted there, or never runs.
+     */
     private void onMain(Runnable work) throws Exception {
-        if (order != null) {
-            if (!order.handOff(main::post, work)) throw new Held();
-            return;
-        }
-        CompletableFuture<Void> done = new CompletableFuture<>();
-        main.post(() -> { work.run(); done.complete(null); });
-        done.join();
+        Executor queue = DispatchGate.posting(main::post);
+        if (order == null) DispatchGate.runOn(queue, work);
+        else if (!order.handOff(queue, work)) throw new Held();
     }
 
     void happened(AccessibilityEvent event) {
@@ -1346,6 +1346,17 @@ final class Hands implements AutoCloseable {
             toast = null;
             did++;
             frameAfterAction = finished = SystemClock.elapsedRealtime();
+        } catch (JSONException | RuntimeException e) {
+            // With something out, an error reply would lose the count: the batch ends like a refused one.
+            if (did == 0 && !delivered) throw e;
+            Log.w(TAG, "failed", e);
+            out.put("refused", e.toString());
+            if (delivered) {
+                out.put("unseen", INTERRUPTED);
+                toast = null;
+                did++;
+                frameAfterAction = finished = SystemClock.elapsedRealtime();
+            }
         } finally {
             if (latest != null) {
                 // Where all is moving anyway, a change says nothing; nor does it say which of several steps it came from.
@@ -1769,7 +1780,7 @@ final class Hands implements AutoCloseable {
                 deliver();
             } catch (Refused blocked) {
                 // End only the original contact. Cancellation must not depend on an open session or a new target.
-                send(held.continueStroke(down, 0, 32, false));
+                lift(blocked, held.continueStroke(down, 0, 32, false));
                 throw blocked;
             }
             point(end.box.centerX(), end.box.centerY(), false, 450);
@@ -2501,7 +2512,7 @@ final class Hands implements AutoCloseable {
             deliver();
         } catch (Refused stop) {
             // The drag is already down. Release that contact in place, never start a new one or move it further.
-            send(move.continueStroke(tail, 0, 80, false));
+            lift(stop, move.continueStroke(tail, 0, 80, false));
             throw stop;
         }
         tail.lineTo(x + dx * reach, y + dy * reach);
@@ -2540,6 +2551,16 @@ final class Hands implements AutoCloseable {
         deliver();
         dispatched();
         send(strokes);
+    }
+
+    /** Lifts a contact that is down. Trouble with that does not replace a hold, or the part that went would not count. */
+    private void lift(Refused why, GestureDescription.StrokeDescription still) throws Exception {
+        try {
+            send(still);
+        } catch (Refused | TimeoutException | RuntimeException lost) {
+            if (!(why instanceof Held)) throw lost;
+            why.addSuppressed(lost);
+        }
     }
 
     private void send(GestureDescription.StrokeDescription... strokes) throws Exception {

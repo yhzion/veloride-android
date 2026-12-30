@@ -737,7 +737,7 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
             if (steering.stopped) throw CancellationException("stopped")
             settle()
             if (steering.refresh()) return
-            Thread.sleep(5)
+            steering.awaitRelease()
         }
     }
 
@@ -851,7 +851,11 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
         val component = label?.let { catalog.optString(it) }.orEmpty()
         record?.add("selection", "name" to name, "label" to label, "component" to component, "ms" to ms(began))
         if (label == null || component.isEmpty()) return told(Told.APP_UNDECIDED, name)
-        if (words() !== revision) return null
+        if (words() !== revision) {
+            // A steered run takes the new wording on itself: returning would end it with nothing done.
+            if (steering != null) throw VoiceInterrupted()
+            return null
+        }
         val opening = System.nanoTime()
         val opened = hands(op("launch").put("name", label).put("component", component))
         val error = opened.optString("error")
@@ -865,10 +869,10 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
             val now = hands(op("look"))
             return if (words() === revision && stableTextScreen(opened, now)) verified() else unconfirmed()
         }
-        return when {
-            confirmed -> null
-            "locked" in error || "system prompt" in error -> blocked(error)
-            else -> told(Told.APP_UNCONFIRMED, label)
+        if (confirmed) return null
+        // The launch was sent: noise while this is worded is no reason to send it again. New wording is.
+        return steadily({ if (words() !== revision) throw VoiceInterrupted() }) {
+            if ("locked" in error || "system prompt" in error) blocked(error) else told(Told.APP_UNCONFIRMED, label)
         }
     }
 
@@ -1084,8 +1088,17 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
                 steps.clear()
                 pending = null
                 if (revised is RequestRoute.App) {
-                    deliveredPress = false
-                    pending = { launch(revised.name, words) }
+                    pending = {
+                        // An interrupted launch has not superseded the presses: a later wording must still count them.
+                        val pressed = deliveredPress
+                        deliveredPress = false
+                        try {
+                            launch(revised.name, words)
+                        } catch (e: VoiceInterrupted) {
+                            deliveredPress = pressed
+                            throw e
+                        }
+                    }
                 }
                 if (repeated != null && !repeated.revise(turn, scope)) pending = ::restatePresses
                 cleared.clear()
@@ -1410,6 +1423,8 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
                     // It stays listed as unconfirmed; the screen is read again rather than concluding from this answer.
                     if (cut) throw VoiceInterrupted()
                     if (current() !== turn) {
+                        // He may have spoken only after `cut` was read: an unread edit stays unconfirmed.
+                        if (after.has("unseen")) delivery?.let { request.unconfirmed += it }
                         view = if (after.has("elements")) after else hands(op("look"))
                         return@repeat
                     }
