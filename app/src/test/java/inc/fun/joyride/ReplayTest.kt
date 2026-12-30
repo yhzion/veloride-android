@@ -25,6 +25,8 @@ class ReplayTest {
     private val chat = "http://server.example:10100/v1/chat/completions"
     private val speech = "http://server.example:8130/transcribe"
     private var now = 1_800_000_000_000L
+    /** What happens whenever the store reads the clock. */
+    private var tick = {}
     private val spoils = mutableListOf<(String) -> Unit>()
     private var closed = 0
     private val checks: Checks = { spoil -> spoils += spoil; { done -> closed++; done() } }
@@ -34,7 +36,8 @@ class ReplayTest {
     private fun store(
         maxBytes: Long = 2_000_000_000, maxTrace: Long = 64L shl 20,
         background: () -> Executor = { Executor { it.run() } }, changing: (File) -> Unit = {},
-    ) = Replay(folder, "1.0", checks, Record(root), { now }, maxBytes, maxTrace, background, changing).apply { on = true }
+    ) = Replay(folder, "1.0", checks, Record(root), { tick(); now }, maxBytes, maxTrace, background, changing)
+        .apply { on = true }
 
     private fun Replay.Trace.say(text: String, answer: String = "ok", url: String = chat, status: Int = 200) =
         call(url, text.toByteArray(), status, 7, answer.toByteArray())
@@ -633,5 +636,113 @@ class ReplayTest {
         assertTrue(files().isEmpty())
         replay.finished("again")
         assertEquals(1, zips().size)
+    }
+
+    @Test fun droppedWhileOpening() {
+        val drops = listOf<Replay.() -> Unit>({ on = false }, { on = false; on = true }, { deleteAll() })
+        // The clock is read for the number of a trace, then for its time.
+        for (drop in drops) for (read in 1..2) {
+            folder.deleteRecursively()
+            val replay = store()
+            var reads = 0
+            tick = { if (++reads == read) replay.drop() }
+            val trace = replay.open()
+            tick = {}
+            if (read == 1) assertNull(trace)
+            trace?.apply { say("stale") }?.release()
+            assertTrue("$read", files().isEmpty())
+            replay.on = true
+            replay.finished("fresh")
+            assertEquals(1, zips().size)
+        }
+    }
+
+    @Test fun noRecordingGoesWhenThatCannotMakeRoom() {
+        val older = store().finished("older")
+        File(folder, "stray").writeBytes(ByteArray(20_000))
+        now += 1000
+        val replay = store(maxBytes = 20_000)
+        replay.open()!!.apply { say("newer") }.release()
+        assertEquals(listOf(older), zips())
+        assertEquals(listOf(older), replay.list().map { it.first })
+        assertNotNull(replay.failure)
+    }
+
+    @Test fun switchedOffWhileRoomIsMade() {
+        val before = store()
+        val names = List(5) { now += 1000; before.finished("number $it") }
+        now += 1000
+        lateinit var replay: Replay
+        replay = store(maxBytes = before.size(), changing = { replay.on = false })
+        replay.open()!!.apply { say("x".repeat(1000)) }.release()
+        // The one that had begun to go is gone as a whole, and no other.
+        assertEquals(names.drop(1), zips())
+        assertEquals(8, files().size)
+        assertNull(replay.failure)
+    }
+
+    /** Nothing but the revoked content itself makes room for the marker. */
+    @Test fun revocationTakesNoOtherRecording() {
+        val replay = store(maxBytes = 100_000)
+        val other = replay.finished("unrelated")
+        now += 1000
+        val first = replay.open()!!.apply { say("made-up words") }
+        first.release()
+        val name = replay.list().last().first
+        File(folder, "stray").writeBytes(ByteArray((100_000 - replay.size()).toInt()))
+        val next = replay.open()!!.apply { link(first) }
+        spoils.last()("password")
+        next.release()
+        assertNull(replay.zip(name))
+        assertNotNull(replay.zip(other))
+        assertEquals(listOf(other), zips())
+        assertFalse(about(name).getBoolean("kept"))
+        assertTrue(replay.size() <= 100_000)
+        assertNull(replay.failure)
+    }
+
+    @Test fun crashWhileRevoking() {
+        for (full in listOf(false, true)) for (step in 0..8) {
+            folder.deleteRecursively()
+            var left = Int.MAX_VALUE
+            val replay = store(maxBytes = 100_000, changing = { if (left-- <= 0) throw Crash() })
+            val other = replay.finished("unrelated")
+            now += 1000
+            val first = replay.open()!!.apply { say("first") }
+            first.release()
+            replay.open()!!.apply { link(first); say("second") }.release()
+            if (full) File(folder, "stray").writeBytes(ByteArray((100_000 - replay.size()).toInt()))
+            replay.open()!!.link(first)
+            left = step
+            try {
+                spoils.last()("password")
+            } catch (_: Crash) {
+            }
+            val after = store(maxBytes = 100_000)
+            after.clean()
+            // The first change that lasts: the marker's new name, or in a full store the content going.
+            if (step >= if (full) 1 else 2) {
+                assertEquals("$full $step", listOf(other), zips())
+                assertEquals(1, after.list().count { JSONObject(it.second).getBoolean("kept") })
+            } else {
+                // Unavoidable: it died before anything on disk told of the revocation.
+                assertEquals("$full $step", 3, zips().size)
+            }
+            assertNotNull(after.zip(other))
+        }
+    }
+
+    @Test fun revokedIsNotOfferedWhenTheDiskFails() {
+        var broken = false
+        val replay = store(changing = { if (broken) throw IOException("made-up disk failure") })
+        val first = replay.open()!!.apply { say("first") }
+        first.release()
+        val name = replay.list().single().first
+        val next = replay.open()!!.apply { link(first) }
+        broken = true
+        spoils.last()("password")
+        next.release()
+        assertNull(replay.zip(name))
+        assertNotNull(replay.failure)
     }
 }

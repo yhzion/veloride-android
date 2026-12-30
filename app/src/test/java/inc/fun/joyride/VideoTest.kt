@@ -460,6 +460,23 @@ class VideoTest {
         assertEquals(setOf(false, true), videos)
     }
 
+    @Test fun aVideoAloneNeverCostsAnOlderRecording() {
+        fun survives(limit: Long, screen: FakeScreen?): Boolean {
+            folder.deleteRecursively()
+            now = start
+            val replay = store(maxBytes = limit)
+            replay.request(null).release()
+            val older = replay.list().single().first
+            now += 1000
+            val trace = replay.request(screen)
+            screen?.let { show("v".repeat(500), it) }
+            trace.release()
+            return replay.list().any { it.first == older }
+        }
+        // In steps smaller than what the description says of a video.
+        for (limit in 500L..4000L step 5) assertEquals("$limit", survives(limit, null), survives(limit, FakeScreen()))
+    }
+
     @Test fun switchedOffWhileWritten() {
         for (spoiled in listOf(false, true)) for (again in listOf(false, true)) {
             // Before and after each file is written: the ZIP and its description, or the description alone.
