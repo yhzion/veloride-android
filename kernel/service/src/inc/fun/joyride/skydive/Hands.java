@@ -1347,16 +1347,15 @@ final class Hands implements AutoCloseable {
             did++;
             frameAfterAction = finished = SystemClock.elapsedRealtime();
         } catch (JSONException | RuntimeException e) {
-            // With something out, an error reply would lose the count: the batch ends like a refused one.
+            // A refusal names the first unsent step. An input already sent counts even without a readback.
             if (did == 0 && !delivered) throw e;
             Log.w(TAG, "failed", e);
-            out.put("refused", e.toString());
             if (delivered) {
                 out.put("unseen", INTERRUPTED);
                 toast = null;
                 did++;
                 frameAfterAction = finished = SystemClock.elapsedRealtime();
-            }
+            } else out.put("refused", e.toString());
         } finally {
             if (latest != null) {
                 // Where all is moving anyway, a change says nothing; nor does it say which of several steps it came from.

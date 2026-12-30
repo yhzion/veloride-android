@@ -264,7 +264,7 @@ class SteeringFlowTest {
             val said = try {
                 running.outcome()
             } catch (e: ExecutionException) {
-                assertFalse("${e.cause}", e.cause is AssertionError)
+                assertTrue("${e.cause}", e.cause is CancellationException)
                 null
             }
             assertNull(said)
