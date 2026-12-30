@@ -62,6 +62,9 @@ internal class SharedScreen private constructor(
     private var imageSource: CaptureFence.Source? = null
     /** What films this screen for a recording; known on the frame worker only. */
     private var watcher: Watcher? = null
+    /** Counts the frames taken from the readers; the watcher sees only those after [watchedFrom]. Frame worker only. */
+    private var frameNumber = 0L
+    private var watchedFrom = 0L
     private val offerAgain = Runnable { offer() }
     /** Android may still ask a surface for its size while the next one takes its place. Closed by then, it says 0, and no picture comes until the screen is turned again. */
     private val replaced = mutableListOf<ImageReader>()
@@ -120,18 +123,7 @@ internal class SharedScreen private constructor(
             latest = null
             if (old != null) replaced += old
         }
-        next.setOnImageAvailableListener({ input ->
-            if (!closed && fence.source === source) {
-                input.acquireLatestImage()?.let {
-                    latest?.close()
-                    latest = it
-                    arrivedAt = SystemClock.elapsedRealtime()
-                    imageSource = source
-                    closeReplaced()
-                    offer()
-                }
-            }
-        }, frames)
+        next.setOnImageAvailableListener({ input -> if (take(input, source)) offer() }, frames)
         val density = context.resources.configuration.densityDpi
         val live = display
         if (live == null) {
@@ -149,10 +141,34 @@ internal class SharedScreen private constructor(
         replaced.clear()
     }
 
+    /** Keeps the newest frame queued in [input], on the frame worker; false if there is none of the current [source]. */
+    private fun take(input: ImageReader, source: CaptureFence.Source): Boolean {
+        if (closed || fence.source !== source) return false
+        val image = input.acquireLatestImage() ?: return false
+        latest?.close()
+        latest = image
+        arrivedAt = SystemClock.elapsedRealtime()
+        imageSource = source
+        frameNumber++
+        closeReplaced()
+        return true
+    }
+
     override fun watch(watcher: Watcher) {
+        val input = reader
+        val source = fence.source
         frames.post {
+            // What is queued or kept by now was on the screen before the watcher came: it is for pictures only.
+            // A queued frame may be delivered late, and its own timestamp is on a clock of the producer's.
+            try {
+                if (input != null && source != null) take(input, source)
+            } catch (_: RuntimeException) {
+                // Where the old frames end is not known: nothing is shown.
+                return@post
+            }
+            frames.removeCallbacks(offerAgain)
+            watchedFrom = frameNumber
             this.watcher = watcher
-            offer()
         }
     }
 
@@ -160,7 +176,7 @@ internal class SharedScreen private constructor(
     private fun offer() {
         val watching = watcher ?: return
         frames.removeCallbacks(offerAgain)
-        val image = latest ?: return
+        val image = latest?.takeIf { frameNumber > watchedFrom } ?: return
         val wait = watching.frame(image, arrivedAt)
         if (wait < 0) watcher = null else if (wait > 0) frames.postDelayed(offerAgain, wait)
     }

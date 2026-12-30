@@ -134,7 +134,8 @@ internal class CodecFilm : Film {
                 muxer.release()
             }
             Os.lseek(file, 0, OsConstants.SEEK_SET)
-            return FileInputStream(file).readBytes()
+            // On Android a stream leaves a descriptor it was given open: it is closed below.
+            return FileInputStream(file).use { it.readBytes() }
         } finally {
             Os.close(file)
         }

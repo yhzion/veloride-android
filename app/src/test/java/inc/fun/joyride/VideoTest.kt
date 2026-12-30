@@ -6,6 +6,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 import java.util.Random
 import java.util.concurrent.Executor
 import java.util.zip.ZipInputStream
@@ -81,9 +82,11 @@ class VideoTest {
     private var busy = false
     private val waiting = mutableListOf<Runnable>()
 
-    private fun store(maxBytes: Long = 2_000_000_000, maxTrace: Long = 64L shl 20) = Replay(
+    private fun store(
+        maxBytes: Long = 2_000_000_000, maxTrace: Long = 64L shl 20, changing: (File) -> Unit = {},
+    ) = Replay(
         folder, "1.0", checks, Record(folder.parentFile!!), { now }, maxBytes, maxTrace,
-        { Executor { if (busy) waiting += it else it.run() } },
+        { Executor { if (busy) waiting += it else it.run() } }, changing,
         camera = Camera({ FakeFilm().also { films += it } }, { uptime }) { threads++; Executor { it.run() } },
     ).apply { on = true }
 
@@ -349,10 +352,13 @@ class VideoTest {
         }
     }
 
-    @Test fun twoGigabytesTakeVideosFirst() {
+    private fun used() = folder.listFiles().orEmpty().sumOf { it.length() }
+
+    @Test fun twoGigabytesTakeTheOldestAndAVideoOnlyWhatIsLeft() {
         val random = Random(3)
         fun text(size: Int) = String(CharArray(size) { (' ' + random.nextInt(90)) })
-        val replay = store(maxBytes = 30_000)
+        var most = 0L
+        val replay = store(maxBytes = 30_000, changing = { most = maxOf(most, used()) })
         fun record(call: Int, video: Int) {
             later(1000)
             val trace = replay.open()!!.apply { say(text(call)) }
@@ -361,24 +367,123 @@ class VideoTest {
                 show(text(video))
             }
             trace.release()
-            assertTrue(folder.listFiles()!!.sumOf { it.length() } <= 30_000)
+            most = maxOf(most, used())
+            assertTrue("$most", most <= 30_000)
         }
+        fun names() = replay.list().map { it.first }
+        fun videos() = replay.list().indices.map { "video.mp4" in replay.entries(it) }
         record(2000, 9000)
         record(2000, 9000)
-        assertEquals(listOf(true, true), replay.list().indices.map { "video.mp4" in replay.entries(it) })
-        // Calls that need the room: the older video goes, and no recording.
+        assertEquals(listOf(true, true), videos())
+        // A video that would need a whole recording to go is left out.
+        val two = names()
+        record(2000, 9000)
+        assertEquals(two, names().take(2))
+        assertEquals(listOf(true, true, false), videos())
+        assertNoVideo(replay, "size", 2)
+        // Calls that need the room: the oldest recording goes as a whole, and the others stay as they were.
+        val three = names()
         record(12_000, 0)
-        assertEquals(3, replay.list().size)
-        assertEquals(listOf(false, true, false), replay.list().indices.map { "video.mp4" in replay.entries(it) })
-        assertEquals("size", replay.about(0).getString("video"))
-        assertTrue(replay.entries(0).keys.any { it.startsWith("parts/") })
-        assertFalse("video.json" in replay.entries(0))
-        // A video that would not fit without a whole recording going is left out.
-        val names = replay.list().map { it.first }
-        record(100, 20_000)
-        assertEquals(names, replay.list().map { it.first }.take(3))
-        assertEquals("size", replay.about(3).getString("video"))
+        assertEquals(three.drop(1), names().dropLast(1))
+        assertEquals(listOf(true, false, false), videos())
+        assertTrue(replay.entries(2).keys.any { it.startsWith("parts/") })
         assertNull(replay.failure)
+    }
+
+    @Test fun smallLimits() {
+        val videos = mutableSetOf<Boolean>()
+        for (limit in 500L..4000L step 10) {
+            folder.deleteRecursively()
+            var most = 0L
+            val replay = store(maxBytes = limit, changing = { most = maxOf(most, used()) })
+            val trace = replay.request()
+            show("v".repeat(500))
+            trace.release()
+            assertTrue("$limit", maxOf(most, used()) <= limit)
+            assertNull(replay.failure)
+            if (replay.about().getBoolean("kept")) {
+                assertTrue("events.jsonl" in replay.entries())
+                videos += "video.mp4" in replay.entries()
+            } else assertEquals("size", replay.about().getString("reason"))
+        }
+        assertEquals(setOf(false, true), videos)
+    }
+
+    @Test fun switchedOffWhileWritten() {
+        for (spoiled in listOf(false, true)) for (again in listOf(false, true)) {
+            // Before and after each file is written: the ZIP and its description, or the description alone.
+            val steps = if (spoiled) 2 else 4
+            for (step in 0 until steps) {
+                folder.deleteRecursively()
+                var left = -1
+                lateinit var replay: Replay
+                replay = store(changing = {
+                    if (left-- == 0) {
+                        replay.on = false
+                        if (again) replay.on = true
+                    }
+                })
+                fun files() = folder.listFiles()!!.associate { it.name to it.readBytes().toList() }
+                replay.request().release()
+                val published = files()
+                val trace = replay.request()
+                show("frame")
+                if (spoiled) spoils.last()("password")
+                left = step
+                trace.release()
+                assertEquals("$spoiled $again $step", published, files())
+                assertNull(replay.failure)
+                replay.on = true
+                replay.request().release()
+                assertEquals(2, replay.list().size)
+            }
+        }
+    }
+
+    @Test fun aVideoThatCannotBeWrittenIsLeftOut() {
+        for (step in 0..3) {
+            folder.deleteRecursively()
+            var left = -1
+            val replay = store(changing = { if (left-- == 0) throw IOException("made-up full disk") })
+            replay.request().release()
+            val older = replay.list().single()
+            val trace = replay.request()
+            show("frame")
+            left = step
+            trace.release()
+            assertEquals(older, replay.list().first())
+            assertNoVideo(replay, "size", 1)
+            assertTrue(folder.listFiles()!!.none { it.name.endsWith(".part") })
+            assertNull(replay.failure)
+        }
+    }
+
+    private class Crash : Error()
+
+    @Test fun onlyOneRetryAndNoneAfterACrash() {
+        var broken: Throwable? = null
+        var once = false
+        val replay = store(changing = { broken?.let { if (once) broken = null; throw it } })
+        replay.request().release()
+        val older = replay.list()
+        var trace = replay.request()
+        show("frame")
+        broken = IOException("made-up full disk")
+        trace.release()
+        assertNotNull(replay.failure)
+        assertEquals(older, replay.list())
+
+        broken = null
+        trace = replay.request()
+        show("frame")
+        once = true
+        broken = Crash()
+        try {
+            trace.release()
+            fail("swallowed")
+        } catch (_: Crash) {
+        }
+        assertEquals(older, replay.list())
     }
 
     @Test fun shapes() {

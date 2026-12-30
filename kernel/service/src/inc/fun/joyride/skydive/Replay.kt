@@ -20,7 +20,6 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 /** Starts the checks of one trace. What it returns ends them: it runs the closing check, then calls done once. */
@@ -55,7 +54,7 @@ internal class Replay(
     /** Makes the videos; without one there are none. */
     private val camera: Camera? = null,
 ) {
-    /** Turning it off also drops what is running: none of that is written. */
+    /** Turning it off also drops whatever is not published yet, also while it is written. Never waits for the disk. */
     @Volatile var on = false
         set(value) {
             field = value
@@ -148,32 +147,39 @@ internal class Replay(
         if (!file.delete() && file.exists()) throw IOException("Couldn't delete ${file.name}")
     }
 
-    /** A file appears under its name only when it is complete. */
-    private fun put(name: String, content: (OutputStream) -> Unit) {
+    /** A file appears under its name only when it is complete. False, and no file, once it is not [wanted]. */
+    private fun put(name: String, wanted: () -> Boolean = { true }, content: (OutputStream) -> Unit): Boolean {
         val part = file("$name.part")
         val target = file(name)
         try {
             changing(part)
+            if (!wanted()) return false
             if (!folder.isDirectory && !folder.mkdirs()) throw IOException("Couldn't make the recordings folder")
             FileOutputStream(part).use(content)
             changing(target)
+            if (!wanted()) return false
             if (!part.renameTo(target)) throw IOException("Couldn't rename ${part.name}")
+            // Switched off during the rename. Readers wait for the store's lock, so none has seen it.
+            if (!wanted()) {
+                delete(target)
+                return false
+            }
+            return true
         } finally {
             if (part.exists()) attempt { delete(part) }
         }
     }
 
-    /** Makes room before [need] bytes are written: what is too old goes, then videos, then the oldest. */
-    private fun room(need: Long) {
+    /** Makes room before [need] bytes are written: what is too old goes, then the oldest while still [wanted]. */
+    private fun room(need: Long, wanted: () -> Boolean = { true }) {
         val now = clock()
         for ((name, about) in recordings()) if (now - about.optLong("at") > AGE_MS) remove(name)
-        if (shed(need)) return
         var total = size()
         for ((name, _) in recordings()) {
-            if (total + need <= maxBytes) break
+            if (total + need <= maxBytes || !wanted()) break
             total -= remove(name)
         }
-        if (total + need > maxBytes) throw IOException("No room for a recording")
+        if (total + need > maxBytes && wanted()) throw IOException("No room for a recording")
     }
 
     /** How many bytes went. */
@@ -185,33 +191,6 @@ internal class Replay(
             gone += length
         }
         return gone
-    }
-
-    /** Takes the videos out of the oldest recordings until [need] more bytes fit; false if that was not enough. */
-    private fun shed(need: Long): Boolean {
-        if (size() + need <= maxBytes) return true
-        for ((name, about) in recordings()) {
-            if (about.optJSONObject("video") == null) continue
-            attempt { strip(name, about) }
-            if (size() + need <= maxBytes) return true
-        }
-        return false
-    }
-
-    private fun strip(name: String, about: JSONObject) {
-        put("$name.zip") { out ->
-            ZipInputStream(file("$name.zip").inputStream()).use { input ->
-                val zip = ZipOutputStream(out)
-                zip.setLevel(Deflater.BEST_SPEED)
-                generateSequence { input.nextEntry }.filterNot { it.name.startsWith("video.") }.forEach {
-                    zip.putNextEntry(ZipEntry(it.name))
-                    input.copyTo(zip)
-                    zip.closeEntry()
-                }
-                zip.finish()
-            }
-        }
-        put("$name.json") { it.write(about.put("video", "size").toString().toByteArray()) }
     }
 
     private fun spoil(group: Group, reason: String) {
@@ -243,6 +222,8 @@ internal class Replay(
         private var group = Group(id)
         private val at = clock()
         private val holds = AtomicInteger(1)
+        /** Neither switched off nor deleted since this began. */
+        private val wanted = { born == epoch.get() }
         private var model = ""
         private var outcome = "ended"
         private val secrets = HashMap<String, ByteArray>()
@@ -440,33 +421,46 @@ internal class Replay(
             // No ZIP is larger than its entries with their headers.
             fun most(size: Int) = size + size / 1000 + 256L
             val need = if (reason == null) parts.values.sumOf { most(it.size) } + most(content.size) else 0
-            if (need + about.toString().toByteArray().size + 64 > maxBytes) reason = "size"
+            fun described(video: Any?): ByteArray {
+                about.remove("video")
+                return about.putOpt("video", video).toString().toByteArray()
+            }
+            val mp4 = clip?.second
+            // What the description says of the video when the ZIP has none.
+            val word = if (mp4 == null) clip?.first else "size"
             about.put("kept", reason == null).putOpt("reason", reason)
+            if (reason == null && need + described(word).size > maxBytes) reason = "size"
             if (reason != null) {
-                val bytes = about.toString().toByteArray()
-                room(bytes.size.toLong())
-                put("$name.json") { it.write(bytes) }
+                about.put("kept", false).put("reason", reason)
+                val bytes = described(null)
+                room(bytes.size.toLong(), wanted)
+                put("$name.json", wanted) { it.write(bytes) }
                 return
             }
-            // Room for the rest first: only other videos make way for this one.
-            val rest = need + about.toString().toByteArray().size + 256
-            room(rest)
-            var video = clip
-            val mp4 = clip?.second
+            // Older recordings go only for the rest. The video gets what room is left.
+            room(need + described(word).size, wanted)
             if (mp4 != null) {
-                val more = rest + most(mp4.size) + most(clip.first.toString().length)
-                if (more > maxBytes || !shed(more)) video = "size" to null
+                val bytes = described(clip.first)
+                if (size() + need + most(mp4.size) + most(clip.first.toString().length) + bytes.size <= maxBytes) try {
+                    if (publish(name, bytes, content, clip)) group.kept += name
+                    return
+                } catch (_: Exception) {
+                    // The disk may be fuller than the limit tells: once more, without the video.
+                }
             }
-            video?.let { about.put("video", it.first) }
-            val bytes = about.toString().toByteArray()
-            put("$name.zip") { pack(it, content, video) }
+            if (publish(name, described(word), content, null)) group.kept += name
+        }
+
+        /** The ZIP, then the description that makes it a recording. Leaves neither unless both are there. */
+        private fun publish(name: String, about: ByteArray, content: ByteArray, video: Pair<Any, ByteArray?>?): Boolean {
+            var published = false
             try {
-                put("$name.json") { it.write(bytes) }
-            } catch (e: Exception) {
-                attempt { delete(file("$name.zip")) }
-                throw e
+                published = put("$name.zip", wanted) { pack(it, content, video) } &&
+                    put("$name.json", wanted) { it.write(about) }
+            } finally {
+                if (!published && file("$name.zip").exists()) attempt { delete(file("$name.zip")) }
             }
-            group.kept += name
+            return published
         }
 
         private fun pack(out: OutputStream, content: ByteArray, video: Pair<Any, ByteArray?>?) {

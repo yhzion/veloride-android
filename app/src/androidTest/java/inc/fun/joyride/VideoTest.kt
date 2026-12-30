@@ -1,7 +1,9 @@
 package inc.`fun`.joyride.skydive
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.media.Image
@@ -12,28 +14,34 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
+import android.view.Gravity
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import inc.`fun`.joyride.MainActivity
 import inc.`fun`.joyride.Recordings
 import inc.`fun`.joyride.Tailnet
 import inc.`fun`.joyride.TailnetState
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.zip.ZipFile
 import kotlin.math.abs
 
 /**
  * What only a device shows of the videos of the recordings: Android's encoder and muxer, and a shared screen that
- * is filmed while pictures are taken of it. The second runs on an emulator only, whose recordings it deletes.
+ * is filmed while pictures are taken of it. The second runs on an emulator only, and deletes only its own recording.
  */
 class VideoTest {
     private val driver = InstrumentationRegistry.getInstrumentation()
@@ -163,8 +171,63 @@ class VideoTest {
         } finally {
             for ((name, value) in settings) command(if (value.isEmpty() || value == "null") "settings delete secure $name" else "settings put secure $name $value")
             command("input keyevent HOME")
-            Recordings.of(app).deleteAll()
             Recordings.record(app, chosen == true)
+        }
+    }
+
+    /** A number that keeps changing, and how often it was drawn. */
+    private class Counter(val activity: Activity) : TextView(activity), Runnable {
+        @Volatile var draws = 0
+            private set
+        private var count = 0
+
+        override fun run() {
+            text = "${count++}"
+            postDelayed(this, 30)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            draws++
+        }
+
+        fun stop() {
+            removeCallbacks(this)
+            (parent as? ViewGroup)?.removeView(this)
+        }
+    }
+
+    /** Runs [test] while a [Counter] is visibly drawn in front. The greeting of the session has gone home. */
+    private fun counting(test: () -> Unit) {
+        var counter: Counter? = null
+        try {
+            until("the counter is not visible") {
+                var behind = false
+                var visible = false
+                driver.runOnMainSync {
+                    val front = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                        .firstOrNull { it is MainActivity && it.hasWindowFocus() }
+                    behind = front == null
+                    if (front != null) {
+                        if (counter?.activity !== front) {
+                            counter?.stop()
+                            counter = Counter(front).also {
+                                it.textSize = 64f
+                                (front.window.decorView as ViewGroup).addView(it, FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+                                it.run()
+                            }
+                        }
+                        visible = counter!!.let { it.isShown && it.draws >= 30 }
+                    }
+                }
+                // Single top: the activity that is there, not another one.
+                if (behind) command("am start -W -f 0x20000000 -n ${app.packageName}/${MainActivity::class.java.name}")
+                visible
+            }
+            test()
+        } finally {
+            driver.runOnMainSync { counter?.stop() }
         }
     }
 
@@ -172,43 +235,60 @@ class VideoTest {
         assumeTrue("an emulator only", Build.HARDWARE == "ranchu")
         session()
         Recordings.record(app, true)
-        // Something that moves all the time, so that frames keep coming.
-        home!!.onActivity { activity ->
-            val counter = TextView(activity).apply { textSize = 64f }
-            activity.addContentView(counter, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            var count = 0
-            fun tick() {
-                counter.text = "${count++}"
-                counter.postDelayed({ tick() }, 30)
-            }
-            tick()
-        }
-        val screen = Ride.screen!!
-        val bounds = SkydiveWindows.instance!!.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
-        var trace: Replay.Trace? = null
-        driver.runOnMainSync {
-            trace = Recordings.of(app).open()!!.apply {
-                call("http://made-up.invalid/v1/chat/completions", "{}".toByteArray(), 200, 1, "ok".toByteArray())
-                film(screen)
-            }
-        }
-        val took = List(30) {
-            val began = SystemClock.elapsedRealtime()
-            val picture = screen.picture(bounds.width(), bounds.height(), began)
-            assertNotNull("no picture", picture)
-            picture!!.recycle()
-            val ms = SystemClock.elapsedRealtime() - began
-            SystemClock.sleep(100)
-            ms
-        }
-        Log.i("VideoTest", "pictures while filmed took ${took.sorted()} ms")
-        assertTrue("$took", took.max() < 600)
-        driver.runOnMainSync { trace!!.release() }
         val replay = Recordings.of(app)
-        until("nothing was recorded") { replay.list().isNotEmpty() }
-        val (name, about) = replay.list().last()
-        ZipFile(replay.zip(name) ?: throw AssertionError("not kept: $about")).use {
-            assertNotNull("no video: $about", it.getEntry("video.mp4"))
+        // Tells the recording of this run from any that were there before.
+        val path = "/video-test-${UUID.randomUUID()}"
+        fun recorded() = replay.list().firstOrNull {
+            JSONObject(it.second).optJSONArray("calls")?.optJSONObject(0)?.optString("path") == path
+        }
+        var trace: Replay.Trace? = null
+        var recording = false
+        fun release() = driver.runOnMainSync {
+            trace?.release()
+            trace = null
+        }
+        try {
+            // Something that moves all the time, so that frames keep coming.
+            counting {
+                val screen = Ride.screen!!
+                val bounds = SkydiveWindows.instance!!.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+                driver.runOnMainSync {
+                    trace = replay.open()!!.apply {
+                        recording = true
+                        call("http://made-up.invalid$path", "{}".toByteArray(), 200, 1, "ok".toByteArray())
+                        film(screen)
+                    }
+                }
+                val took = List(30) {
+                    val began = SystemClock.elapsedRealtime()
+                    val picture = screen.picture(bounds.width(), bounds.height(), began)
+                    assertNotNull("no picture", picture)
+                    picture!!.recycle()
+                    val ms = SystemClock.elapsedRealtime() - began
+                    SystemClock.sleep(100)
+                    ms
+                }
+                Log.i("VideoTest", "pictures while filmed took ${took.sorted()} ms")
+                assertTrue("$took", took.max() < 600)
+                release()
+            }
+            until("nothing was recorded") { recorded() != null }
+            val (name, about) = recorded()!!
+            ZipFile(replay.zip(name) ?: throw AssertionError("not kept: $about")).use {
+                assertNotNull("no video: $about", it.getEntry("video.mp4"))
+            }
+        } finally {
+            release()
+            if (recording) {
+                // Also after a failure it is written a moment later.
+                for (i in 1..100) if (recorded() == null) SystemClock.sleep(100) else break
+                recorded()?.let { (name, _) ->
+                    replay.zip(name)?.let {
+                        File(it.parentFile, "$name.json").delete()
+                        it.delete()
+                    }
+                }
+            }
         }
     }
 }

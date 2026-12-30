@@ -25,7 +25,7 @@ internal class Sample(val data: ByteArray, val us: Long, val key: Boolean)
 
 /** The encoder and muxer of one video: [CodecFilm] on Android. */
 internal interface Film {
-    /** Copies [frame], on the frame worker. Never while [encode] runs. */
+    /** Copies [frame], on the frame worker. Never while [encode] runs, and [close] waits for it. */
     fun copy(frame: Any)
     /** Encodes the copy and returns what the encoder has given out by now, one entry a frame, in their order. */
     fun encode(): List<Encoded>
@@ -73,6 +73,11 @@ private const val DRAIN_MS = 2000L
 internal class Video(private val camera: Camera, private val since: Long, private val wall: () -> Long, private val most: Long) : Watcher {
     private var taking = true
     private var busy = false
+    /** A frame is being copied into the film; an encoding was accepted by the thread and has not returned. */
+    private var copying = false
+    private var encoding = false
+    /** The thread took no more work while it was encoding: that encoding closes the film. */
+    private var orphaned = false
     private var film: Film? = null
     /** The arrival of each frame that the encoder still holds. */
     private val pending = ArrayDeque<Long>()
@@ -107,18 +112,35 @@ internal class Video(private val camera: Camera, private val since: Long, privat
                 if (wait > 0) return wait
                 busy = true
                 taken = now
-                film ?: camera.film().also { film = it }
+                (film ?: camera.film().also { film = it }).also { copying = true }
             }
-            film.copy(frame)
+            var failure: Throwable? = null
+            try {
+                film.copy(frame)
+            } catch (e: Throwable) {
+                failure = e
+            }
             synchronized(this) {
-                if (!taking) return -1
+                copying = false
+                // It ended meanwhile and left the film to this thread, which was writing into it.
+                if (!taking) {
+                    shut()
+                    return -1
+                }
+                failure?.let { throw it }
                 if (last < 0) {
                     first = arrived
                     start = wall() - (camera.uptime() - arrived)
                 }
                 last = arrived
                 pending.addLast(arrived)
-                camera.thread.execute { encode(film) }
+                encoding = true
+                try {
+                    camera.thread.execute { encode(film) }
+                } catch (e: Throwable) {
+                    encoding = false
+                    throw e
+                }
             }
             return 0
         } catch (e: Throwable) {
@@ -130,22 +152,39 @@ internal class Video(private val camera: Camera, private val since: Long, privat
 
     private fun encode(film: Film) {
         try {
-            add(film.encode())
+            if (!synchronized(this) { dropped || failed != null }) add(film.encode(), false)
         } catch (e: Throwable) {
             fail(e)
         } finally {
-            synchronized(this) { busy = false }
+            val closing = synchronized(this) {
+                busy = false
+                encoding = false
+                orphaned
+            }
+            if (closing) close(film)
         }
     }
 
-    @Synchronized private fun add(encoded: List<Encoded>) {
+    /**
+     * Frames come out in the order they went in, one each, which is all that tells their times: with one too many, or
+     * one missing when the [rest] is out, there is no video.
+     */
+    @Synchronized private fun add(encoded: List<Encoded>, rest: Boolean) {
+        if (dropped || failed != null) return
+        var over: Long? = null
         for (frame in encoded) {
-            val arrived = pending.removeFirstOrNull() ?: return
-            if (dropped || failed != null || cut == "size") return
-            if (bytes + frame.data.size > limit) return full(arrived)
+            val arrived = pending.removeFirstOrNull() ?: return fail(IllegalStateException("A frame too many"))
+            // Past the size limit they are still counted.
+            if (over != null || cut == "size") continue
+            if (bytes + frame.data.size > limit) {
+                over = arrived
+                continue
+            }
             samples.add(Sample(frame.data, (arrived - first) * 1000, frame.key))
             bytes += frame.data.size
         }
+        over?.let(::full)
+        if (rest && pending.isNotEmpty()) fail(IllegalStateException("A frame is missing"))
     }
 
     /** The trace has room for [room] bytes of video from now on: what is beyond that goes, from the end. */
@@ -179,36 +218,59 @@ internal class Video(private val camera: Camera, private val since: Long, privat
                 until = first + LONG_MS
             }
         }
+        // Not while a frame is being copied into the film: [frame] does it when that returns.
+        if (!copying) shut()
+    }
+
+    /** Lets the thread finish and close the film. Called once, after [end], with the lock held. */
+    private fun shut() {
         val film = film ?: return finished.countDown()
-        camera.thread.execute {
-            try {
-                if (!synchronized(this) { dropped }) add(film.finish())
-            } catch (e: Throwable) {
-                fail(e)
-            } finally {
-                try {
-                    film.close()
-                } catch (e: Throwable) {
-                    fail(e)
-                }
-                finished.countDown()
-            }
+        try {
+            camera.thread.execute { finish(film) }
+        } catch (e: Throwable) {
+            // No thread to finish it on: there is no video, and the film still has to be closed.
+            fail(e)
+            if (encoding) orphaned = true else close(film)
+        }
+    }
+
+    private fun finish(film: Film) {
+        try {
+            if (!synchronized(this) { dropped || failed != null }) add(film.finish(), true)
+        } catch (e: Throwable) {
+            fail(e)
+        } finally {
+            close(film)
+        }
+    }
+
+    private fun close(film: Film) {
+        try {
+            film.close()
+        } catch (e: Throwable) {
+            fail(e)
+        } finally {
+            finished.countDown()
         }
     }
 
     /** Nothing of it will be written: its frames go at once. */
     @Synchronized fun drop() {
         dropped = true
-        samples.clear()
-        bytes = 0
+        forget()
         end()
     }
 
     @Synchronized private fun fail(e: Throwable) {
         if (failed == null) failed = if (e is OutOfMemoryError) "memory" else "encoder"
-        samples.clear()
-        bytes = 0
+        forget()
         end()
+    }
+
+    private fun forget() {
+        samples.clear()
+        pending.clear()
+        bytes = 0
     }
 
     /** The description of the MP4 and the MP4, or one word for why there is none. Waits for the encoder. */
