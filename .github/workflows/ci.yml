@@ -65,3 +65,30 @@ jobs:
             ./gradlew --no-daemon --no-build-cache --console=plain \
               testDebugUnitTest lintRelease assembleDebugAndroidTest assembleRelease
           test -s app/build/outputs/apk/release/app-release-unsigned.apk
+
+      # The venv holds test-only packages; PyO3 links the image's Python 3.12.
+      - name: Backend Python headers and test packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3.12-dev python3.12-venv
+          /usr/bin/python3.12 -m venv "$RUNNER_TEMP/backend-venv"
+          "$RUNNER_TEMP/backend-venv/bin/pip" install --only-binary=:all: numpy==2.2.6 scipy==1.15.3
+          echo "PYO3_PYTHON=$RUNNER_TEMP/backend-venv/bin/python" >> "$GITHUB_ENV"
+
+      - name: Backend format, tests, release build and contracts
+        run: |
+          rustc --version
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/backend-target"
+          # The embedded interpreter does not discover the venv by itself.
+          PYTHONPATH="$("$PYO3_PYTHON" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+          export PYTHONPATH
+          for crate in router speech; do
+            cargo fmt --manifest-path "backend/$crate/Cargo.toml" --check
+            cargo test --locked --manifest-path "backend/$crate/Cargo.toml"
+            cargo build --locked --release --manifest-path "backend/$crate/Cargo.toml"
+          done
+          python3 backend/tests/contracts.py \
+            "$CARGO_TARGET_DIR/release/veloride-router" "$CARGO_TARGET_DIR/release/veloride-speech"
+
+      - name: Backend swap and rollback rehearsal
+        run: /usr/bin/python3.12 backend/deploy/rehearse.py
