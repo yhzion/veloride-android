@@ -91,9 +91,10 @@ internal fun exchange(url: String, key: String, body: ByteArray?, timeoutMs: Int
 /**
  * The OpenCodeX server and the model that decides. The address, the API key and the model are kept
  * encrypted, and requests go through the app's own tailnet node only. [trace] keeps what goes to it for replay;
- * whoever carries out or hears nothing for the owner passes null.
+ * whoever carries out or hears nothing for the owner passes null. Once [calls] is cancelled, what is asked of a server
+ * here ends in [VoiceInterrupted].
  */
-internal class ModelServer(context: Context, private val trace: Replay.Trace?) {
+internal class ModelServer(context: Context, private val trace: Replay.Trace?, private val calls: VoiceCall? = null) {
     private val store = context.getSharedPreferences("server", Context.MODE_PRIVATE)
     private var snapshot = synchronized(store) { store.getString("settings", null) }
     private var saved = runCatching { snapshot?.let(::read) }.getOrNull() ?: JSONObject()
@@ -111,8 +112,10 @@ internal class ModelServer(context: Context, private val trace: Replay.Trace?) {
     val decisions: ((JSONObject) -> String)? get() = decisionServer?.let { server ->
         val bound = snapshot
         { body ->
-            if (bound == null || bound != store.getString("settings", null)) throw ServerFailure("Decision settings changed.")
-            server.send(body, ::request)
+            calls.guarded {
+                if (bound == null || bound != store.getString("settings", null)) throw ServerFailure("Decision settings changed.")
+                server.send(body, ::request)
+            }
         }
     }
 
@@ -168,32 +171,39 @@ internal class ModelServer(context: Context, private val trace: Replay.Trace?) {
     fun ask(messages: JSONArray, think: Boolean): String = ask(model, saved.optBoolean("direct"), messages, 30_000, think)
 
     /** Blocks. The words in [wav]. The service gets no API key, and is asked to keep the words out of its log. */
-    fun hear(wav: ByteArray): String {
+    fun hear(wav: ByteArray): String = recognize(wav, 15_000, trace)
+
+    /** Blocks, for a second at most. The words so far, while he is still speaking; never kept for replay. */
+    fun preview(wav: ByteArray): String = recognize(wav, PREVIEW_MS, null)
+
+    private fun recognize(wav: ByteArray, timeoutMs: Int, kept: Replay.Trace?): String = calls.guarded {
         val body = JSONObject().put("audio_wav_b64", Base64.encodeToString(wav, Base64.NO_WRAP)).put("private", true)
-        val answer = request(speechAddress(origin), "", body, 15_000)
-        return try { JSONObject(answer).optString("text").trim() } catch (_: JSONException) {
+        val answer = traced(speechAddress(origin), "", body, timeoutMs, kept)
+        try { JSONObject(answer).optString("text").trim() } catch (_: JSONException) {
             throw ServerFailure(Sentence(Told.UNREADABLE_SPEECH))
         }
     }
 
     /** Blocks. [english] in [language], which the app has no words in; null when the model can't be had for it in time. */
-    fun translate(english: String, language: String): String? = runCatching {
-        ask(model, saved.optBoolean("direct"), translation(english, language), TRANSLATE_MS)
-    }.getOrNull()
-
-    private fun ask(model: String, direct: Boolean, messages: JSONArray, timeoutMs: Int, think: Boolean = false): String {
-        val body = modelRequest(model, direct, messages, think)
-        val answer = request("$origin/v1/chat/completions", saved.optString("key"), body, timeoutMs)
-        return modelReply(answer)
+    fun translate(english: String, language: String): String? = calls.guarded {
+        // The guard is outside: a cancelled translation is not one that could not be had.
+        runCatching { ask(model, saved.optBoolean("direct"), translation(english, language), TRANSLATE_MS) }.getOrNull()
     }
 
-    private fun request(url: String, key: String, body: JSONObject?, timeoutMs: Int): String {
-        val answer = ByteBuffer.wrap(exchange(url, key, body?.toString()?.toByteArray(), timeoutMs, trace) { to, with, bytes, within ->
-            TailnetNative.http(to, with, bytes, within)
-        })
+    private fun ask(model: String, direct: Boolean, messages: JSONArray, timeoutMs: Int, think: Boolean = false): String = calls.guarded {
+        val body = modelRequest(model, direct, messages, think)
+        val answer = request("$origin/v1/chat/completions", saved.optString("key"), body, timeoutMs)
+        modelReply(answer)
+    }
+
+    private fun request(url: String, key: String, body: JSONObject?, timeoutMs: Int): String =
+        traced(url, key, body, timeoutMs, trace)
+
+    private fun traced(url: String, key: String, body: JSONObject?, timeoutMs: Int, kept: Replay.Trace?): String = calls.guarded {
+        val answer = ByteBuffer.wrap(exchange(url, key, body?.toString()?.toByteArray(), timeoutMs, kept, ::transport))
         val status = answer.getInt()
         val text = String(answer.array(), 4, answer.array().size - 4)
-        if (status == 200) return text
+        if (status == 200) return@guarded text
         throw ServerFailure(when {
             status == 0 -> Sentence(when (text) {
                 "offline" -> Told.SERVER_OFFLINE
@@ -204,6 +214,13 @@ internal class ModelServer(context: Context, private val trace: Replay.Trace?) {
             status == 401 || status == 403 -> Sentence(Told.SERVER_KEY)
             else -> Sentence(Told.SERVER_ERROR, status)
         }, status)
+    }
+
+    private fun transport(url: String, key: String, body: ByteArray?, timeoutMs: Int): ByteArray {
+        val group = calls ?: return TailnetNative.http(url, key, body, timeoutMs)
+        return group.request(TailnetNative::reserve, TailnetNative::cancel, TailnetNative::release) {
+            TailnetNative.send(it, url, key, body, timeoutMs)
+        }
     }
 
     private fun key(): Key {
@@ -248,5 +265,7 @@ internal class ModelServer(context: Context, private val trace: Replay.Trace?) {
         const val ALIAS = "veloride.server"
         /** A translation is a courtesy: the owner is not kept waiting for it. */
         const val TRANSLATE_MS = 8_000
+        /** Words that come later than this have been overtaken by what he said since. */
+        const val PREVIEW_MS = 1_000
     }
 }
