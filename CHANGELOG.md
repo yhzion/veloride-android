@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Veloride now requires Android 16 or later (API level 36). Phones on Android 15 or earlier can’t install builds with this change.
+
 ## 0.6.0
 
 - “Recordings for replay” in the ••• menu can keep what a request sent and did, so that it can be sent again later. It is off until you turn it on.
