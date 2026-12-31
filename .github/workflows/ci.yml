@@ -62,8 +62,7 @@ jobs:
       - name: Unit tests, lint, instrumentation APK and unsigned release
         run: |
           env -u VELORIDE_STORE -u VELORIDE_PASSWORD -u VELORIDE_KEY_DIR \
-            ./gradlew --no-daemon --no-build-cache --console=plain \
-              testDebugUnitTest lintRelease assembleDebugAndroidTest assembleRelease
+            ./scripts/gradle-ci.sh testDebugUnitTest lintRelease assembleDebugAndroidTest assembleRelease
           test -s app/build/outputs/apk/release/app-release-unsigned.apk
 
       # The venv holds test-only packages; PyO3 links the image's Python 3.12.
@@ -101,7 +100,7 @@ jobs:
       # One machine would take over half an hour. Each part builds for itself and says what failed in it.
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5]
     env:
       GOTOOLCHAIN: auto
     steps:
@@ -127,7 +126,7 @@ jobs:
       - name: Screen tests
         run: |
           status=0
-          ./gradlew --no-daemon --no-build-cache --console=plain emulatorDebugAndroidTest \
+          ./scripts/gradle-ci.sh emulatorDebugAndroidTest \
             -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect \
             -Pandroid.testInstrumentationRunnerArguments.numShards=${{ strategy.job-total }} \
             -Pandroid.testInstrumentationRunnerArguments.shardIndex=${{ strategy.job-index }} \
