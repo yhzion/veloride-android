@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.4
+
+- A task from another app now waits while you look at something else, such as the app that asked for it. Return to the task's app within 2 minutes and Joy goes on from there. Before, the task ended as soon as you left.
+- Tasks from another app work again with the local model `dmvm-flash`. Since that name stands for another model, they ended at once. Quick questions during voice requests are asked in the same new way.
+- A task from another app now begins to read once the home screen stands still. Before, it could end because the screen was still changing.
+
 ## 0.10.3
 
 - The filter in “Choose a model” now looks like the other fields of the app and lines up with the title and the models.
