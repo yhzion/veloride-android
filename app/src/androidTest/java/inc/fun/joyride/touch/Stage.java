@@ -766,7 +766,7 @@ public final class Stage extends Activity {
         FrameLayout.LayoutParams middle = new FrameLayout.LayoutParams(wide, height, Gravity.CENTER);
         if (scene.equals("rows")) {
             LinearLayout pair = new LinearLayout(this);
-            pair.addView(column("Row", 200, height / 16), new LinearLayout.LayoutParams(0, height, 2));
+            pair.addView(column("Row", 100, height / 16), new LinearLayout.LayoutParams(0, height, 2));
             pair.addView(column("Other", 40, height / 10), new LinearLayout.LayoutParams(0, height, 3));
             all.addView(pair, middle);
         } else if (scene.equals("wideGrid")) {

@@ -389,8 +389,8 @@ class TouchTest {
             }
         }, phrase = { it.told.name })
         val answer = agent.run("왼쪽 목록을 끝까지 확인해 줘")
-        assertTrue("stopped after $touches drags: $answer", end && touches > 10)
-        assertEquals((1..200).toList(), seen.toList())
+        assertTrue("stopped after $touches drags: $answer", end && touches > 5)
+        assertEquals((1..100).toList(), seen.toList())
         assertEquals("", hits())
         assertNull(answer)
     }

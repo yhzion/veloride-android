@@ -1,6 +1,7 @@
 package inc.`fun`.joyride.skydive
 
 import android.animation.ValueAnimator
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -19,12 +20,19 @@ import inc.`fun`.joyride.atOnce
 import inc.`fun`.joyride.R
 import org.json.JSONObject
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 class OverlayTest {
+    /** Straight to Home: without a graphics card the welcome animation may keep the app from ever coming to rest, and the test waits for that. */
+    @Before fun home() {
+        InstrumentationRegistry.getInstrumentation().targetContext.getSharedPreferences("setup", Context.MODE_PRIVATE)
+            .edit().putBoolean("welcomed", true).putBoolean("finished", true).commit()
+    }
+
     @Test fun connectionBubblePrecedesTheFirstTargetAndChangesInPlace() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             val shown = CountDownLatch(1)
