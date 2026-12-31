@@ -46,6 +46,12 @@ internal fun filterModels(models: List<String>, query: String): List<String> {
     return if (needle.isEmpty()) models else models.filter { it.lowercase().contains(needle) }
 }
 
+/** The settings once the server at [origin] has answered. Another server inherits only the Clef bridge: the owner alone turns that off. */
+internal fun connectedSettings(saved: JSONObject, origin: String, key: String): JSONObject =
+    (if (origin == saved.optString("origin")) JSONObject(saved.toString())
+    else JSONObject().putOpt("decision", saved.optJSONObject("decision")))
+        .put("origin", origin).put("key", key)
+
 /** A retry needs time to reason even when the selected model supports the direct-answer hint. */
 internal fun modelRequest(model: String, supportsDirect: Boolean, messages: JSONArray, think: Boolean): JSONObject {
     val name = model.removePrefix("local/")
@@ -143,9 +149,7 @@ internal class ModelServer(context: Context, private val trace: Replay.Trace?, p
     fun connect(origin: String, key: String, active: () -> Unit): List<String> {
         val used = key.ifEmpty { if (origin == this.origin) saved.optString("key") else "" }
         val models = screenModels(request("$origin/v1/models", used, null, 15_000))
-        val updated = if (origin == this.origin) JSONObject(saved.toString()) else JSONObject()
-        updated.remove("decision")
-        save(updated.put("origin", origin).put("key", used), active)
+        save(connectedSettings(saved, origin, used), active)
         return models
     }
 
@@ -166,9 +170,7 @@ internal class ModelServer(context: Context, private val trace: Replay.Trace?, p
                 failure = ServerFailure("This model couldn’t read a test picture. Choose another one.")
                 continue
             }
-            val updated = JSONObject(saved.toString()).put("model", model).put("direct", direct)
-            updated.remove("decision")
-            save(updated, active)
+            save(JSONObject(saved.toString()).put("model", model).put("direct", direct), active)
             return (System.nanoTime() - began) / 1_000_000
         }
         throw checkNotNull(failure)
