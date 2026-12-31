@@ -20,6 +20,7 @@ import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import inc.`fun`.joyride.MainActivity
+import inc.`fun`.joyride.NotOnCi
 import inc.`fun`.joyride.Tailnet
 import inc.`fun`.joyride.TailnetState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -224,7 +225,7 @@ class CleanCheckTest {
     }
 
     /** Row 19: a reading of a moving screen while it is being checked. */
-    @Test fun checksHardlySlowAReading() {
+    @NotOnCi @Test fun checksHardlySlowAReading() {
         session()
         stage("moving")
         ask("start")

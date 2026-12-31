@@ -3,9 +3,14 @@
 
 Gradle only names a report that is gone with the machine, and takes a run without any test for a success. This fails then."""
 
+import re
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+# What the device said about the app and about what can come between a test and its screen.
+TELLING = re.compile(r"joyride|veloride|\bRide\b|ANR|isn't responding|MediaProjection|PowerManager|lowmemorykiller|FATAL|AndroidRuntime", re.I)
+LINES = 80
 
 
 def main(folder):
@@ -19,6 +24,9 @@ def main(folder):
             failed += 1
             print(f"Failed {case.get('classname')}#{case.get('name')}")
             print((wrong[0].text or wrong[0].get("message") or "").rstrip())
+            for log in folder.rglob(f"logcat-{case.get('classname')}-{case.get('name')}.txt"):
+                lines = [line for line in log.read_text(errors="replace").splitlines() if TELLING.search(line)]
+                print("::group::Device log", *(line[:400] for line in lines[-LINES:]), "::endgroup::", sep="\n")
     print(f"{passed} passed, {failed} failed")
     return 0 if passed and not failed else 1
 

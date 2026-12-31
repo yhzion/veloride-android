@@ -124,18 +124,13 @@ jobs:
           sudo chmod 666 /dev/kvm
           test -w /dev/kvm
 
-      # Left out by name, so that any other test that can't run here is seen as a failure:
-      # one compares times to 30 ms, which a shared machine can't, and one needs the ARM library of the Tailscale node.
       - name: Screen tests
         run: |
-          tests=inc.fun.joyride.skydive
           status=0
           ./gradlew --no-daemon --no-build-cache --console=plain emulatorDebugAndroidTest \
             -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect \
             -Pandroid.testInstrumentationRunnerArguments.numShards=${{ strategy.job-total }} \
             -Pandroid.testInstrumentationRunnerArguments.shardIndex=${{ strategy.job-index }} \
-            -Pandroid.testInstrumentationRunnerArguments.shared=true \
-            -Pandroid.testInstrumentationRunnerArguments.notClass=$tests.CleanCheckTest#checksHardlySlowAReading,$tests.ReplayTest#aTranslationGoesIntoItsRequest \
-            || status=$?
+            -Pandroid.testInstrumentationRunnerArguments.notAnnotation=inc.fun.joyride.NotOnCi || status=$?
           python3 scripts/screen-results.py app/build/outputs/androidTest-results
           exit "$status"

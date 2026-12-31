@@ -49,7 +49,7 @@ android {
     // emulatorDebugAndroidTest runs the screen tests on an emulator that Gradle downloads, starts and removes.
     // The Google Play image is x86, but also runs ARM code, and the app has no other.
     testOptions.managedDevices.localDevices.create("emulator") {
-        device = "Pixel 6"
+        device = "Small Phone" // Without a graphics card every pixel costs time.
         apiLevel = 36
         systemImageSource = "google_apis_playstore"
         testedAbi = "arm64-v8a"

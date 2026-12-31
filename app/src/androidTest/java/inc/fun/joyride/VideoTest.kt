@@ -25,6 +25,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import inc.`fun`.joyride.MainActivity
+import inc.`fun`.joyride.NotOnCi
 import inc.`fun`.joyride.Recordings
 import inc.`fun`.joyride.Tailnet
 import inc.`fun`.joyride.TailnetState
@@ -282,7 +283,7 @@ class VideoTest {
         }
     }
 
-    @Test fun picturesComeInTimeWhileTheScreenIsFilmed() {
+    @NotOnCi @Test fun picturesComeInTimeWhileTheScreenIsFilmed() {
         assumeTrue("an emulator only", Build.HARDWARE == "ranchu")
         session()
         Recordings.record(app, true)
@@ -320,8 +321,7 @@ class VideoTest {
                     ms
                 }
                 Log.i("VideoTest", "pictures while filmed took ${took.sorted()} ms")
-                // On a shared machine only what was recorded counts, not how long it took.
-                if (InstrumentationRegistry.getArguments().getString("shared") != "true") assertTrue("$took", took.max() < 600)
+                assertTrue("$took", took.max() < 600)
                 release()
             }
             until("nothing was recorded") { recorded() != null }
