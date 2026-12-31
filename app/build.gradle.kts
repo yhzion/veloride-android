@@ -52,6 +52,7 @@ android {
         device = "Pixel 6"
         apiLevel = 36
         systemImageSource = "google_apis_playstore"
+        testedAbi = "arm64-v8a"
     }
 }
 

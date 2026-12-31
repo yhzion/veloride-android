@@ -25,8 +25,10 @@ for name, job in jobs.items():
         raise SystemExit(f"{name}: expected read-only access without an environment")
 
 # A skipped required job can look green. Forks and same-repo PRs must take the same path.
-check = jobs["check"]
-if "needs" in check or any(
-    "if" in part or "continue-on-error" in part for part in [check, *check["steps"]]
-):
-    raise SystemExit("Required checks must run unconditionally and propagate failures")
+if not {"check", "screens"} <= jobs.keys():
+    raise SystemExit("Expected the checks and the screen tests")
+for name, job in jobs.items():
+    if "needs" in job or any(
+        "if" in part or "continue-on-error" in part for part in [job, *job["steps"]]
+    ):
+        raise SystemExit(f"{name}: expected to run unconditionally and propagate failures")
