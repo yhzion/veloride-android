@@ -44,7 +44,7 @@ After choosing a screen model, open **••• → Clef 2 decisions**. This exp
 
 Use a separate, trusted [Decisions API](https://www.coralbricks.ai/docs/systemone) bridge on your tailnet. It must serve `POST /v1/systemone`, require its own bearer token (401 or 403 for missing or invalid credentials), and keep the CoralBricks key on the server. A chat model listing alone is not enough. If your bridge listens on loopback, expose it only to authorized tailnet clients, for example with Tailscale Serve. Do not use a public tunnel.
 
-Enter the bridge address with an explicit port and its existing bridge token, **not** a provider key or your chat key. **Test and enable** sends synthetic examples. Once enabled, the full request text, button label and press count may go to CoralBricks via that bridge. The decision call includes no picture, audio, other screen text or history. Choose **Turn off** to forget the bridge. Saving the chat server or model also turns it off.
+Enter the bridge address with an explicit port and its existing bridge token, **not** a provider key or your chat key. **Test and enable** sends synthetic examples. Once enabled, the full request text, button label and press count may go to CoralBricks via that bridge. The decision call includes no picture, audio, other screen text or history. The address and token stay saved, encrypted, until you choose **Turn off**, also through app updates and changes of the chat server or model. Clef isn’t used while no model is chosen, or while the chat server has the bridge’s address or token.
 
 ### Requests from other programs
 

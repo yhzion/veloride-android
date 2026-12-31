@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.6
+
+- The Clef 2 decision server and bridge token now stay saved until you choose Turn off. Before, saving the model server or choosing a model erased them. If they are already gone, enter them once more.
+
 ## 0.10.5
 
 - A delegated factual answer now gets one bounded retry when the model does not return exactly ANSWER or UNKNOWN. Before, a correct answer could be discarded as uncertain when the model added a colon, explanation, or repeated the answer.
