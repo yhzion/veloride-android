@@ -520,6 +520,9 @@ final class Hands implements AutoCloseable {
         }
     }
 
+    /** When a window last came, went or got the focus, in {@link SystemClock#elapsedRealtime()}. */
+    long movedAt() { return lastWindowAt; }
+
     /** Nothing is touched any more from now on, also not by a batch that is under way. */
     void halt() {
         stopped = true;

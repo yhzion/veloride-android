@@ -31,7 +31,8 @@ class TaskRecordsTest {
         val asked = checkNotNull(work.start(owner, wish))
         val plans = proposals.iterator()
         var visible = form()
-        val engine = TextEngine(work, "example.owner", { true }, { true }, { order, guard ->
+        val engine = TextEngine(work, "example.owner", { true }, { true }, front = { visible.getString("package") }, moved = { 0L }, now = { 0L },
+            paused = { fail("He has not left") }, send = { order, guard ->
             guard()
             when (order.getString("op")) {
                 "launchers" -> JSONObject().put("launchers", JSONObject())
@@ -55,7 +56,7 @@ class TaskRecordsTest {
                 }
                 else -> error("Unrequested action")
             }
-        }, { messages, _ ->
+        }, ask = { messages, _ ->
             val system = messages.getJSONObject(0).getString("content")
             when {
                 system.startsWith("Decide what the owner wants") -> "TASK"
@@ -68,7 +69,7 @@ class TaskRecordsTest {
                 }
                 else -> error("Unexpected model request: ${system.take(50)}")
             }
-        }, work::progress)
+        }, progress = work::progress)
         return engine.execute(asked, asked.revision)
     }
 

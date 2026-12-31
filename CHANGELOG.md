@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.3
+
+- A task from another app now waits while you look at something else, such as the app that asked for it. Return to the task's app within 2 minutes and Joy goes on from there. Before, the task ended as soon as you left.
+
 ## 0.10.2
 
 - The Discord link and the credit line are gone from the Home screen. The credit to Joyride stays in the README.

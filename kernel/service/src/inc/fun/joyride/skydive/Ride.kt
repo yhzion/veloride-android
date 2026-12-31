@@ -92,6 +92,14 @@ object Ride {
                     runBlocking(Dispatchers.Main.immediate) {
                         if (text === work && screen === capture && capture.isOpen()) work.progress(turn, count)
                     }
+                },
+                front = ax::front,
+                moved = ax.hands::movedAt,
+                now = SystemClock::elapsedRealtime,
+                paused = { app ->
+                    scope.launch {
+                        if (text === work) Toast.makeText(ax, "Task paused. Return to $app to continue.", Toast.LENGTH_LONG).show()
+                    }
                 })
             while (isActive) {
                 val turn = work.next()

@@ -140,10 +140,26 @@ class TextRunTest {
         var beforeInput: () -> Unit = {}
         var onInput: (JSONObject) -> Unit = {}
         var onVerify: () -> Unit = {}
+        var onPlan: () -> Unit = {}
+        /** What he has opened over the task's app: another app, a prompt (""), or nothing. */
+        var over: String? = null
+        var clock = 10_000L
+        var movedAt = 0L
+        var onNap: () -> Unit = {}
+        val paused = mutableListOf<String>()
         val plans = mutableListOf<String>()
         val actions = mutableListOf<String>()
         val checks = mutableListOf<String>()
-        private val engine = TextEngine(work, "example.owner", { readable }, { frameReadable }, ::send, ::ask, work::progress)
+        private val engine = TextEngine(work, "example.owner", { readable && over == null }, { frameReadable }, ::send, ::ask, work::progress,
+            front = { (over ?: pkg).ifEmpty { null } }, moved = { movedAt }, now = { clock }, paused = paused::add,
+            nap = { clock += 80; onNap() })
+
+        /** He looks at [app] for [ms] while the next step is planned. */
+        fun leaves(app: String, ms: Long) {
+            val back = clock + ms
+            onPlan = { over = app; onPlan = {} }
+            onNap = { if (clock >= back) over = null }
+        }
 
         fun execute() = engine.execute(wish, wish.revision)
 
@@ -187,6 +203,7 @@ class TextRunTest {
                 rules.startsWith("You operate") -> {
                     val parts = last.getJSONArray("content")
                     plans += parts.getJSONObject(parts.length() - 1).getString("text")
+                    onPlan()
                     plan
                 }
                 rules.startsWith("Independently check this proposed") -> safe
@@ -421,6 +438,86 @@ class TextRunTest {
         assertEquals(literal, spoken.filter { it in literal })
         for ((_, reply) in literal) assertTrue(reply, Regex("(?:tap \"[^\"]+\"(?:#\\d+)?|scroll down|back|done|say .+)").matches(reply))
         assertTrue(spoken.any { "dial " in it.second })
+    }
+
+    @Test fun theTaskWaitsWhileHeLooksAtAnotherAppAndGoesOnWhereItWas() {
+        for (app in listOf("example.caller", "example.owner", SYSTEM_UI, "example.launcher")) {
+            val phone = Phone("Open details").apply {
+                plan = "tap \"Details\""
+                onInput = { plan = "done" }
+                leaves(app, 20_000)
+            }
+            val result = phone.execute()
+            assertSame(app, TextResult.Verified, result)
+            assertEquals(app, listOf("tap"), phone.actions)
+            assertEquals(app, listOf("Notes"), phone.paused)
+            assertTrue(phone.work.finish(phone.wish.revision, result))
+            assertEquals(app, listOf("ready", 1, TextResult.Verified), phone.owner.events)
+        }
+    }
+
+    @Test fun whatWasDoneBeforeHeLeftIsStillDoneAfterwards() {
+        val phone = Phone("Open details").apply {
+            plan = "tap \"Details\""
+            onInput = { plan = "done"; facts = "Meeting at two"; leaves("example.caller", 20_000) }
+        }
+        assertSame(TextResult.Verified, phone.execute())
+        assertEquals(listOf("tap"), phone.actions)
+        assertEquals(3, phone.plans.size)
+        assertTrue(phone.plans[2], "tap \"Details\" -> done" in phone.plans[2])
+        assertFalse(phone.plans[2], "when his request was still" in phone.plans[2])
+    }
+
+    @Test fun nothingIsPressedWhileHeIsAwayAndItEndsWhenHeStaysAway() {
+        val gone = Phone("Open details").apply { plan = "tap \"Details\""; leaves("example.caller", 1_000_000) }
+        val began = gone.clock
+        assertSame(TextResult.Blocked, gone.execute())
+        assertTrue(gone.actions.isEmpty())
+        assertTrue(gone.clock - began in 120_000..121_000)
+        for (stop in listOf<Phone.() -> Unit>({ work.pause(owner) }, { work.cancel(owner) }, { work.close() })) {
+            val phone = Phone("Open details").apply {
+                plan = "tap \"Details\""
+                leaves("example.caller", 20_000)
+                onNap = { stop() }
+            }
+            phone.execute()
+            assertTrue(phone.actions.isEmpty())
+            assertTrue(phone.clock <= 10_080)
+        }
+    }
+
+    @Test fun aPromptIsNotTakenForHisLeaving() {
+        for (prompt in listOf("", "com.android.permissioncontroller", "com.android.settings")) {
+            val phone = Phone("Open details").apply { plan = "tap \"Details\""; leaves(prompt, 1_000_000) }
+            assertSame(prompt, TextResult.Blocked, phone.execute())
+            assertTrue(phone.clock <= 12_000)
+            assertTrue(prompt, phone.paused.isEmpty() && phone.actions.isEmpty())
+        }
+    }
+
+    @Test fun anInputThatNobodySawThroughIsNotSentAgainWhenHeIsBack() {
+        val phone = Phone("Open details").apply {
+            plan = "tap \"Details\""
+            onInput = { over = "example.caller"; onView = { it.put("unseen", "no matching frame") } }
+            onNap = { over = null; onView = {} }
+        }
+        assertSame(TextResult.Uncertain, phone.execute())
+        assertEquals(listOf("tap"), phone.actions)
+    }
+
+    @Test fun anAppThatTheTaskOpenedSlowlyIsNotTakenForHisLeaving() {
+        for ((after, own) in listOf(1_000L to true, 9_000L to false)) {
+            val phone = Phone("Open details").apply {
+                plan = "tap \"Details\""
+                onInput = {
+                    plan = "done"
+                    onPlan = { pkg = "example.maps"; movedAt = clock + after; onPlan = {} }
+                }
+            }
+            assertSame(if (own) TextResult.Verified else TextResult.Blocked, phone.execute())
+            assertEquals(if (own) emptyList<String>() else listOf("Notes"), phone.paused)
+            assertEquals(listOf("tap"), phone.actions)
+        }
     }
 
     @Test fun maskedPixelsCannotBeRescuedByLabelsKeyboardOrCursor() {

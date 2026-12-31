@@ -34,6 +34,13 @@ class SkydiveWindows : AccessibilityService() {
         }
     }
 
+    /** The app in front, whether a text task may read it or not: [SYSTEM_UI] for the open notification panel, null for any other prompt. */
+    internal fun front(): String? {
+        val root = rootInActiveWindow?.takeIf { instance === this } ?: return null
+        val name = root.packageName?.toString() ?: return null
+        return name.takeIf { root.window?.type == AccessibilityWindowInfo.TYPE_APPLICATION || it == SYSTEM_UI && notificationPanel(root) }
+    }
+
     override fun onServiceConnected() {
         if (instance != null && instance !== this) Ride.end()
         instance = this
@@ -79,6 +86,8 @@ class SkydiveWindows : AccessibilityService() {
         pill.postDelayed({ if (endAlert === pill) dismissEndAlert() }, durationMs)
     }
 }
+
+internal const val SYSTEM_UI = "com.android.systemui"
 
 // Match specific panel contents because System UI also owns confirmation dialogs.
 private val notificationPanelIds = listOf("notification_stack_scroller", "qs_panel", "quick_settings_panel")

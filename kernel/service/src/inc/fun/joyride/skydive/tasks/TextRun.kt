@@ -169,8 +169,21 @@ internal class TextEngine(
     private val send: (JSONObject, () -> Unit) -> JSONObject,
     private val ask: (JSONArray, Boolean) -> String,
     private val progress: (Asked.Revision, Int) -> Unit,
+    /** The app in front, also when it can't be read. Null between two screens and for a system prompt. */
+    private val front: () -> String?,
+    /** When a window last came to the front, by the clock of [now]. */
+    private val moved: () -> Long,
+    private val now: () -> Long,
+    /** The task waits until he is back in the app of this name. */
+    private val paused: (String) -> Unit,
+    private val nap: () -> Unit = { Thread.sleep(80) },
 ) {
-    private class Stop(val result: TextResult) : Exception()
+    /** [screen]: it could not be used as it was, and nothing had been sent to it. He may only have left it. */
+    private class Stop(val result: TextResult, val screen: Boolean = false) : Exception()
+    /** The app the task was last seen in, and what it is called. */
+    private var place: Pair<String, String>? = null
+    /** When the last input was sent. */
+    private var sentAt: Long? = null
     private lateinit var turn: Asked.Revision
     private var view: JSONObject? = null
     private var steps = 0
@@ -182,9 +195,36 @@ internal class TextEngine(
         if (!work.current(turn)) throw Stop(TextResult.Uncertain)
     }
 
+    /** An input can open another app, and slowly: what comes to the front soon after it is still the task's. */
+    private fun followed() = sentAt?.let { moved() - it in 0..FOLLOW_MS } == true
+    private fun here() = readable() && (place == null || front() == place?.first || followed())
+
     private fun checkScreen() {
-        if (!readable()) throw Stop(TextResult.Blocked)
         checkTurn()
+        if (!here()) throw Stop(TextResult.Blocked, screen = true)
+    }
+
+    /** He may look at something else meanwhile, such as the app that asked for the task. Nothing is done there. True once he is back;
+     * false when he had not left, so that it is the screen itself that can't be used, or stays away. */
+    private fun returned(): Boolean {
+        val (home, name) = place ?: return false
+        if (here()) return false
+        val began = now()
+        var left = false
+        var told = false
+        while (work.current(turn)) {
+            val other = front()
+            if (other != null && other != home && (other == own || other == SYSTEM_UI || textPackageAllowed(other, own))) left = true
+            else if (here()) return true
+            val waited = now() - began
+            if (waited >= if (left) AWAY_MS else SETTLE_MS) return false
+            if (left && !told && waited >= SETTLE_MS) {
+                told = true
+                paused(name)
+            }
+            nap()
+        }
+        return false
     }
 
     private fun model(messages: JSONArray, think: Boolean): String {
@@ -196,14 +236,18 @@ internal class TextEngine(
         turn = approved
         if (wish.revision !== approved || !work.current(approved) || unresolved) return TextResult.Uncertain
         if (credentials.containsMatchIn(approved.words)) return TextResult.Blocked
-        if (!readable()) return TextResult.Blocked
-        return try {
-            progress(approved, steps)
-            agent.runText(wish, approved, ::checkTurn)
-        } catch (e: Stop) {
-            e.result
-        } finally {
-            view = null
+        if (!here() && !returned()) return TextResult.Blocked
+        while (true) {
+            val stop = try {
+                progress(approved, steps)
+                return agent.runText(wish, approved, ::checkTurn)
+            } catch (e: Stop) {
+                e
+            } finally {
+                view = null
+            }
+            // An input that was sent and not seen through is never sent again: that ends here also when he had left.
+            if (!stop.screen || unresolved || !returned()) return stop.result
         }
     }
 
@@ -213,10 +257,11 @@ internal class TextEngine(
             (next.opt("image") as? String).isNullOrBlank() || !textPackageAllowed(next.opt("package") as? String ?: "", own) ||
             !frameReadable(next.getString("image")) ||
             next.optJSONArray("elements") == null || next.optJSONArray("texts") == null ||
-            next.getJSONArray("elements").length() == 0 && next.getJSONArray("texts").length() == 0 ||
-            credentials.containsMatchIn(describe(next))) throw Stop(TextResult.Blocked)
+            next.getJSONArray("elements").length() == 0 && next.getJSONArray("texts").length() == 0) throw Stop(TextResult.Blocked, screen = true)
+        if (credentials.containsMatchIn(describe(next))) throw Stop(TextResult.Blocked)
         if ((next.opt("look") as? Int ?: 0) <= (view?.optInt("look") ?: 0)) throw Stop(TextResult.Uncertain)
         view = next
+        place = next.getString("package") to next.optString("app")
         return next
     }
 
@@ -275,13 +320,18 @@ internal class TextEngine(
             if (!opening) command.put("look", fresh.getInt("look"))
         }
         // From here until readback a cancellation can leave a delivered input. Never re-issue it on revision.
-        val result = send(command) { checkScreen(); unresolved = true }
+        val result = send(command) {
+            checkScreen()
+            unresolved = true
+            sentAt = now()
+        }
         if (result.has("unseen")) throw Stop(TextResult.Uncertain)
         if (result.has("error") || result.has("self") || result.has("refused") || result.has("doubt")) throw Stop(TextResult.Blocked)
         if (!opening && result.opt("did") != 1) throw Stop(TextResult.Uncertain)
         val after = if (opening) {
             val pkg = command.getString("component").substringBefore('/')
             if (result.optString("package") != pkg) throw Stop(TextResult.Uncertain)
+            place = pkg to command.getString("name")
             val current = send(JSONObject().put("op", "look"), ::checkScreen)
             if (current.optString("package") != pkg) throw Stop(TextResult.Uncertain)
             current.put("did", 1)
@@ -296,5 +346,12 @@ internal class TextEngine(
         // Keep an already observed action in history even when its reply raced a pause.
         progress(turn, ++steps)
         return after
+    }
+
+    private companion object {
+        const val FOLLOW_MS = 3_000L
+        /** So long one screen may take to follow another. */
+        const val SETTLE_MS = 1_500L
+        const val AWAY_MS = 120_000L
     }
 }
