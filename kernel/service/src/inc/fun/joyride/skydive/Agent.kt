@@ -1171,7 +1171,9 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
             // Where he has to press himself, saying so is the end.
             if (said != null) {
                 val screen = view
-                if (textOnly && !answer.trimStart().startsWith("say ")) return unconfirmed()
+                // Models often leave out `say`. One plain line is an answer, and every check below still applies; a broken command is none.
+                val bare = answer.trim()
+                if (textOnly && !bare.startsWith("say ") && ('\n' in bare || begins.containsMatchIn(bare))) return unconfirmed()
                 // After a press that got no answer here, giving up needs no proof: what is told instead is known. Any other reply is checked.
                 val early = if (unanswered > 0) verdict(wish, said) else null
                 if (current() !== turn) return@repeat

@@ -221,16 +221,25 @@ class TextRunTest {
         assertFalse(reply.toString().contains(reply.text))
         assertEquals(listOf("read", "answer"), phone.checks)
         assertEquals(3, phone.serial)
-        for (verdict in listOf("UNKNOWN", "VERIFIED", "ANSWER plus more")) {
-            val rejected = Phone().apply { answerEvidence = verdict }
-            assertSame(TextResult.Uncertain, rejected.execute())
-            assertEquals(listOf("read", "answer"), rejected.checks)
+        for (answer in listOf("say Hall A", "Hall A")) {
+            for (verdict in listOf("UNKNOWN", "VERIFIED", "ANSWER plus more")) {
+                val rejected = Phone().apply { plan = answer; answerEvidence = verdict }
+                assertSame(TextResult.Uncertain, rejected.execute())
+                assertEquals(listOf("read", "answer"), rejected.checks)
+            }
+            val moved = Phone().apply { plan = answer; onVerify = { facts = "Meeting in hall B" } }
+            assertSame(TextResult.Uncertain, moved.execute())
+            assertEquals(listOf("read", "answer"), moved.checks)
+            assertSame(TextResult.Uncertain, Phone().apply { plan = answer; observation = "UNKNOWN" }.execute())
         }
-        val moved = Phone().apply { onVerify = { facts = "Meeting in hall B" } }
-        assertSame(TextResult.Uncertain, moved.execute())
-        assertEquals(listOf("read", "answer"), moved.checks)
-        assertSame(TextResult.Uncertain, Phone().apply { observation = "UNKNOWN" }.execute())
-        assertSame(TextResult.Uncertain, Phone().apply { plan = "Hall A" }.execute())
+        val bare = Phone().apply { plan = "Hall A" }
+        assertEquals("Hall A", (bare.execute() as TextResult.Reply).text)
+        assertEquals(listOf("read", "answer"), bare.checks)
+        for (broken in listOf("tap Details", "done, Hall A", "say", "Hall A\nHall B")) {
+            val rejected = Phone().apply { plan = broken }
+            assertFalse(broken, rejected.execute() is TextResult.Reply)
+            assertTrue(broken, rejected.checks.isEmpty() && rejected.actions.isEmpty())
+        }
         for (kind in listOf("DONE", "LOST", "WAIT", "FACT extra", "HAND", "NAME")) {
             val rejected = Phone().apply { this.kind = kind }
             val result = rejected.execute()
