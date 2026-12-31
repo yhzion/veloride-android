@@ -129,6 +129,7 @@ jobs:
           ./scripts/gradle-ci.sh emulatorDebugAndroidTest \
             -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect \
             -Pandroid.testInstrumentationRunnerArguments.timeout_msec=300000 \
+            -Pandroid.testInstrumentationRunnerArguments.listener=inc.fun.joyride.QuietEmulator \
             -Pandroid.testInstrumentationRunnerArguments.numShards=${{ strategy.job-total }} \
             -Pandroid.testInstrumentationRunnerArguments.shardIndex=${{ strategy.job-index }} \
             -Pandroid.testInstrumentationRunnerArguments.notAnnotation=inc.fun.joyride.NotOnCi || status=$?
