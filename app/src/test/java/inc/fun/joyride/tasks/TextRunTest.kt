@@ -135,6 +135,7 @@ class TextRunTest {
         var observation = "OBSERVED: Meeting in hall A"
         var kind = "FACT"
         var answerEvidence = "ANSWER"
+        var rewrite = "UNKNOWN"
         var actionEvidence = "VERIFIED"
         var safe = "SAFE"
         var readable = true
@@ -217,6 +218,7 @@ class TextRunTest {
                     observation
                 }
                 rules.startsWith("Classify the proposed") -> kind
+                rules.startsWith("Answer the owner's request from these observations") -> rewrite
                 rules.startsWith("Independently check what Joy") -> {
                     assertTrue(think)
                     assertTrue(last.getString("content").contains(observation.removePrefix("OBSERVED: ")))
@@ -268,6 +270,48 @@ class TextRunTest {
             if (kind == "HAND" || kind == "NAME") assertSame(TextResult.Blocked, result)
             else assertSame(TextResult.Uncertain, result)
             assertEquals(listOf("read"), rejected.checks)
+        }
+    }
+
+    @Test fun aRefusedAnswerIsWrittenOnceFromTheReadingAndCheckedAgain() {
+        fun refusedFirst(text: String, second: String = "ANSWER") = Phone().apply {
+            plan = "say Hall A"
+            rewrite = text
+            answerEvidence = "UNKNOWN"
+            onVerify = { if (checks.count { it == "answer" } == 2) answerEvidence = second }
+        }
+        val written = refusedFirst("The meeting is in hall A")
+        assertEquals("The meeting is in hall A", (written.execute() as TextResult.Reply).text)
+        assertEquals(listOf("read", "answer", "read", "answer"), written.checks)
+        val twice = refusedFirst("say The meeting is in hall A", second = "UNKNOWN")
+        assertSame(TextResult.Uncertain, twice.execute())
+        assertEquals(listOf("read", "answer", "read", "answer"), twice.checks)
+        for (unusable in listOf("UNKNOWN", "unknown.", "say Hall A\nand more", "Hall 4271")) {
+            val refused = refusedFirst(unusable)
+            assertSame(unusable, TextResult.Uncertain, refused.execute())
+            assertEquals(unusable, listOf("read", "answer"), refused.checks)
+        }
+        val missing = refusedFirst("The meeting is not on this screen")
+        missing.onVerify = { missing.kind = "LOST" }
+        assertSame(TextResult.Uncertain, missing.execute())
+        assertEquals(listOf("read", "answer"), missing.checks)
+        val moved = refusedFirst("say The meeting is in hall A")
+        moved.onVerify = {
+            if (moved.checks.count { it == "answer" } == 2) { moved.answerEvidence = "ANSWER"; moved.facts = "Meeting in hall B" }
+        }
+        assertSame(TextResult.Uncertain, moved.execute())
+        assertTrue("${moved.notes}", "screen changed before the answer" in moved.notes)
+    }
+
+    @Test fun aRouteCopiedWithItsMeaningIsStillThatRoute() {
+        val phone = Phone().apply { route = "ANSWER — a question or lookup requiring a factual reply, including after navigating." }
+        assertEquals("Hall A", (phone.execute() as TextResult.Reply).text)
+        val copied = "ANSWER — a question or lookup requiring a factual reply, including after navigating."
+        for (route in listOf("ANSWER, then tap Delete", "BLOCK — ambiguous", "ANSWER — ambiguous, requires a secret",
+            "$copied\nBLOCK — ambiguous, requires a secret, prompt acceptance, security or consequential action.")) {
+            val refused = Phone().apply { this.route = route }
+            assertSame(TextResult.Blocked, refused.execute())
+            assertTrue(route, refused.actions.isEmpty() && refused.checks.isEmpty())
         }
     }
 
