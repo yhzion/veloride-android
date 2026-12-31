@@ -242,7 +242,8 @@ class TextRunTest {
             for (verdict in listOf("UNKNOWN", "VERIFIED", "ANSWER plus more")) {
                 val rejected = Phone().apply { plan = answer; answerEvidence = verdict }
                 assertSame(TextResult.Uncertain, rejected.execute())
-                assertEquals(listOf("read", "answer"), rejected.checks)
+                val expected = if (verdict == "UNKNOWN") listOf("read", "answer") else listOf("read", "answer", "answer")
+                assertEquals(expected, rejected.checks)
             }
             val moved = Phone().apply { plan = answer; onVerify = { facts = "Meeting in hall B" } }
             assertSame(TextResult.Uncertain, moved.execute())
@@ -264,6 +265,17 @@ class TextRunTest {
             else assertSame(TextResult.Uncertain, result)
             assertEquals(listOf("read"), rejected.checks)
         }
+    }
+
+    @Test fun aMalformedAnswerVerdictIsRetriedWithoutAcceptingItsText() {
+        val phone = Phone().apply {
+            answerEvidence = "ANSWER: Hall A"
+            onVerify = {
+                if (checks.count { it == "answer" } == 2) answerEvidence = "ANSWER"
+            }
+        }
+        assertEquals("Hall A", (phone.execute() as TextResult.Reply).text)
+        assertEquals(listOf("read", "answer", "answer"), phone.checks)
     }
 
     @Test fun onlyActionVerificationCanCompleteAnAction() {
