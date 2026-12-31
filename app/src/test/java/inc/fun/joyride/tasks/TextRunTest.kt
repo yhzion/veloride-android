@@ -291,6 +291,10 @@ class TextRunTest {
             assertSame(unusable, TextResult.Uncertain, refused.execute())
             assertEquals(unusable, listOf("read", "answer"), refused.checks)
         }
+        val missing = refusedFirst("The meeting is not on this screen")
+        missing.onVerify = { missing.kind = "LOST" }
+        assertSame(TextResult.Uncertain, missing.execute())
+        assertEquals(listOf("read", "answer"), missing.checks)
         val moved = refusedFirst("say The meeting is in hall A")
         moved.onVerify = {
             if (moved.checks.count { it == "answer" } == 2) { moved.answerEvidence = "ANSWER"; moved.facts = "Meeting in hall B" }
@@ -302,7 +306,9 @@ class TextRunTest {
     @Test fun aRouteCopiedWithItsMeaningIsStillThatRoute() {
         val phone = Phone().apply { route = "ANSWER — a question or lookup requiring a factual reply, including after navigating." }
         assertEquals("Hall A", (phone.execute() as TextResult.Reply).text)
-        for (route in listOf("ANSWER, then tap Delete", "BLOCK — ambiguous")) {
+        val copied = "ANSWER — a question or lookup requiring a factual reply, including after navigating."
+        for (route in listOf("ANSWER, then tap Delete", "BLOCK — ambiguous", "ANSWER — ambiguous, requires a secret",
+            "$copied\nBLOCK — ambiguous, requires a secret, prompt acceptance, security or consequential action.")) {
             val refused = Phone().apply { this.route = route }
             assertSame(TextResult.Blocked, refused.execute())
             assertTrue(route, refused.actions.isEmpty() && refused.checks.isEmpty())

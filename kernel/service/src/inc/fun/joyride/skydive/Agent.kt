@@ -973,8 +973,9 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
                 // An icon on the current screen must never decide which application a name means.
                 revision = words()
                 val routing = System.nanoTime()
-                // The rules show each form with its meaning after a dash, and the model sometimes copies that too.
-                val kind = if (textOnly) answer(TEXT_ROUTE, emptyList(), heard) { ask(it, false) }.substringBefore(" —") else null
+                // The rules show each form with its meaning, and the model sometimes copies a whole line of them.
+                val kind = if (textOnly) answer(TEXT_ROUTE, emptyList(), heard) { ask(it, false) }
+                    .let { if (it in TEXT_ROUTE.lines()) it.substringBefore(" —") else it } else null
                 classification = kind
                 route = when (kind) {
                     null -> requestRoute(heard) { ask(it, false) }
@@ -1323,6 +1324,10 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
                         note("answer written again from the screen reading")
                         if (current() !== turn) return@repeat
                         if (unseen(again, view) != null) return unconfirmed("number not on screen")
+                        // Words that only say the fact is not there, or ask for him, are no answer, as with any reply.
+                        val rewritten = verdict(wish, again)
+                        if (current() !== turn) return@repeat
+                        if (rewritten != "FACT") return unconfirmed("verdict is not FACT")
                         val second = observe(wish, view) ?: return unconfirmed("no independent screen reading")
                         if (current() !== turn) return@repeat
                         if (!verifyReply(goal, again, second, earlier() + steps)) return unconfirmed("answer not accepted")
