@@ -151,9 +151,7 @@ open class MainActivity internal constructor(
                 .apply { fill(server.origin, server.hasKey) }
             Page.DECISIONS -> DecisionView(this, server.decisionServer?.origin, ::goBack, ::changeDecision)
             Page.ACCESS -> SetupView(this, true, ::goBack, ::enableAccess, ::skip)
-            Page.HOME -> HomeView(this, { if (live) Ride.end() else startRide() }, ::options) {
-                browse(Uri.parse("https://discord.gg/qYBbGmwBhr"))
-            }
+            Page.HOME -> HomeView(this, { if (live) Ride.end() else startRide() }, ::options)
             Page.UPDATES -> {
                 UpdateCheck.forget(this)
                 UpdatesView(this, ::goBack, ::getUpdate)

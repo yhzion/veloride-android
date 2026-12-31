@@ -3,7 +3,6 @@ package inc.`fun`.joyride
 import android.appwidget.AppWidgetManager
 import android.content.ClipData
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -11,7 +10,6 @@ import android.graphics.Rect
 import android.os.SystemClock
 import android.service.quicksettings.TileService
 import android.text.Spanned
-import android.text.method.LinkMovementMethod
 import android.text.method.PasswordTransformationMethod
 import android.text.style.CharacterStyle
 import android.view.ContentInfo
@@ -30,7 +28,6 @@ import android.widget.VideoView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import inc.`fun`.joyride.art.DecisionView
-import inc.`fun`.joyride.art.HomeView
 import inc.`fun`.joyride.art.GalaxyGuideView
 import inc.`fun`.joyride.art.ModelView
 import inc.`fun`.joyride.art.SetupView
@@ -101,14 +98,11 @@ class SetupTest {
             val tailnet = SetupView(context, false, {}, {}, {}).apply { show("Tailscale", "", "Log in with Tailscale") }
             val model = ModelView(context, {}, { _, _ -> }, {})
             val access = SetupView(context, true, {}, {}, {}).apply { show("Apps", "", "Enable app access", true) }
-            val home = HomeView(context, {}, {}, {})
             val next = welcome.footer("Next")
             assertEquals(height - context.dp(24), next.bottom)
             assertEquals(next, tailnet.footer("Log in with Tailscale"))
             assertEquals(next, model.footer(context.getString(R.string.server_connect)))
             assertEquals(next, access.footer("Skip for now"))
-            assertEquals(welcome.footer("Drag the blue dot to open the package").top,
-                home.footer(context.getString(R.string.home_credit)).top)
         }
     }
 
@@ -212,24 +206,6 @@ class SetupTest {
             assertEquals(1, view.descendants().count { it is VideoView })
             view.showAccessHelp(true, {}, {})
             assertTrue(view.descendants().none { it is VideoView })
-        }
-    }
-
-    @Test fun homeCreditLinksOnlyFunIncToItsProfile() {
-        InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            var opened: Intent? = null
-            val host = object : ContextWrapper(context) {
-                override fun startActivity(intent: Intent) { opened = intent }
-            }
-            val credit = HomeView(host, {}, {}, {}).descendants().filterIsInstance<TextView>()
-                .single { it.text.toString() == "An experiment by fun.inc\nNot affiliated with OpenAI" }
-            val text = credit.text as Spanned
-            val link = credit.urls.single()
-            assertEquals("fun.inc", text.toString().substring(text.getSpanStart(link), text.getSpanEnd(link)))
-            assertTrue(credit.movementMethod is LinkMovementMethod)
-            link.onClick(credit)
-            assertEquals(Intent.ACTION_VIEW, opened?.action)
-            assertEquals("https://x.com/fundotinc", opened?.dataString)
         }
     }
 

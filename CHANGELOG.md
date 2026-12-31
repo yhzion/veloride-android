@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.2
+
+- The Discord link and the credit line are gone from the Home screen. The credit to Joyride stays in the README.
+- On Samsung phones with gesture navigation, the bottom edge of the screen is now black like the rest, instead of light gray.
+
 ## 0.10.1
 
 - A task from another app that asks for a fact, such as the time of an alarm, now gets an answer. Before, it often ended without a result.

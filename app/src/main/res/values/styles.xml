@@ -14,6 +14,10 @@
         <item name="android:windowBackground">#000000</item>
         <item name="android:colorAccent">@color/joyride_blue</item>
         <item name="android:windowLightStatusBar">false</item>
+        <!-- Keep the bottom edge black. Without a color, One UI paints its own light gray behind the gesture handle;
+             with the contrast on, Android lays a dark gray under the three buttons. -->
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
         <item name="android:windowLightNavigationBar">false</item>
         <item name="android:alertDialogTheme">@style/OptionsDialog</item>
         <item name="android:fontFamily">sans</item>
