@@ -16,7 +16,6 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextPaint
 import android.text.TextUtils
-import android.text.method.LinkMovementMethod
 import android.text.style.CharacterStyle
 import android.view.Gravity
 import android.view.accessibility.AccessibilityNodeInfo
@@ -510,11 +509,9 @@ internal class UpdatesView(context: Context, back: () -> Unit, act: () -> Unit) 
     }
 }
 
-internal class HomeView(context: Context, start: () -> Unit, options: (View) -> Unit, discord: () -> Unit) :
-    FrameLayout(context) {
+internal class HomeView(context: Context, start: () -> Unit, options: (View) -> Unit) : FrameLayout(context) {
     private val art = context.illustration(SkyView.Scene.HOME)
     private val control = FrameLayout(context)
-    private val footer = LinearLayout(context)
     private val status = context.label("").apply { accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE }
     private val menu = ImageButton(context).apply {
         setImageResource(R.drawable.more)
@@ -564,40 +561,21 @@ internal class HomeView(context: Context, start: () -> Unit, options: (View) -> 
         addView(control, LayoutParams(size, size, Gravity.CENTER))
         status.setPadding(context.dp(20), 0, context.dp(20), 0)
         addView(status, LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
-        footer.apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPagePadding()
-            addView(context.label("Join our Discord", color = ink, weight = 600).apply {
-                setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.external, 0)
-                compoundDrawablePadding = context.dp(4)
-                minimumHeight = context.dp(48)
-                setOnClickListener { discord() }
-            }, WRAP_CONTENT, WRAP_CONTENT)
-            addView(context.label(context.getText(R.string.home_credit), size = 14).apply {
-                // Match the bottom baseline of the standard setup captions.
-                setLastBaselineToBottomHeight(status.paint.fontMetricsInt.descent)
-                setLinkTextColor(ink)
-                movementMethod = LinkMovementMethod.getInstance()
-            })
-        }
-        addView(footer, LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
     }
 
-    // Keep the button centered unless the footer or a multi-line error would overlap it.
+    // Keep the button centered unless a multi-line error would overlap it.
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
         val column = if (MeasureSpec.getMode(widthSpec) == MeasureSpec.UNSPECIFIED) context.dp(COLUMN_WIDTH_DP)
             else minOf(MeasureSpec.getSize(widthSpec), context.dp(COLUMN_WIDTH_DP))
         status.layoutParams.width = column
-        footer.layoutParams.width = column
         super.onMeasure(widthSpec, heightSpec)
-        val required = control.measuredHeight + status.measuredHeight + footer.measuredHeight + context.dp(96)
+        val required = control.measuredHeight + status.measuredHeight + context.dp(104)
         if (measuredHeight < required) super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(required, MeasureSpec.EXACTLY))
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)
-        val room = footer.top - status.measuredHeight - context.dp(32)
+        val room = height - status.measuredHeight - context.dp(40)
         control.offsetTopAndBottom(minOf(0, room - control.bottom))
         status.offsetTopAndBottom(control.bottom + context.dp(16) - status.top)
     }
