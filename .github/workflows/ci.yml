@@ -93,10 +93,15 @@ jobs:
       - name: Backend swap and rollback rehearsal
         run: /usr/bin/python3.12 backend/deploy/rehearse.py
 
-  # Beside the other checks, on a machine of its own: the emulator needs all of it, and neither waits for the other.
+  # Beside the other checks, on machines of their own: an emulator needs all of one, and neither waits for the other.
   screens:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 40
+    strategy:
+      # One machine would take over half an hour. Each part builds for itself and says what failed in it.
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     env:
       GOTOOLCHAIN: auto
     steps:
@@ -123,8 +128,10 @@ jobs:
         run: |
           status=0
           ./gradlew --no-daemon --no-build-cache --console=plain emulatorDebugAndroidTest \
-            -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect || status=$?
-          find app/build/outputs/androidTest-results -maxdepth 6 | head -40
-          head -c 1500 "$(find app/build/outputs/androidTest-results -name 'TEST-*.xml' | head -1)"
+            -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect \
+            -Pandroid.testInstrumentationRunnerArguments.numShards=${{ strategy.job-total }} \
+            -Pandroid.testInstrumentationRunnerArguments.shardIndex=${{ strategy.job-index }} || status=$?
+          find app/build/outputs/androidTest-results | head -30
+          grep -rhoE '<testcase [^>]*>' app/build/outputs/androidTest-results || true
           python3 scripts/screen-results.py app/build/outputs/androidTest-results
           exit "$status"
