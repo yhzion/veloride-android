@@ -382,6 +382,17 @@ class TextRunTest {
             assertSame(name, if (press) TextResult.Press else TextResult.Blocked, phone.execute())
             assertTrue(name, phone.actions.isEmpty())
         }
+        // The words that tell what a button stands for are often not on the button.
+        for (words in listOf("Enable accessibility access?", "이 앱에 마이크 권한이 필요합니다.")) for (asText in listOf(true, false)) {
+            val phone = Phone("Find details").apply {
+                label = "OK"
+                plan = "tap \"OK\""
+                if (asText) facts = words
+                else onView = { it.getJSONArray("elements").put(JSONObject().put("head", words).put("label", words).put("role", "item").put("state", "").put("x", 500).put("y", 200)) }
+            }
+            assertSame("$words $asText", TextResult.Blocked, phone.execute())
+            assertTrue(phone.actions.isEmpty())
+        }
         for (command in listOf("tap 40,500 \"Details\"", "tap \"Details\" \"Details\"", "notifications", "enter", "open Owner")) {
             val phone = Phone().apply { plan = command }
             assertSame(command, TextResult.Blocked, phone.execute())

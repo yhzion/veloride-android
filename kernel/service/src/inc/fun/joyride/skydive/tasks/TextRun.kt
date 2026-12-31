@@ -148,13 +148,16 @@ private fun permitted(step: JSONObject, view: JSONObject, turn: Asked.Revision):
         turn.said.any { value in it }
 }
 
-/** A plain tap on a named button that Joy leaves to the owner. Nobody is told to press what gives access or concerns security. */
+/** A plain tap on a named button that Joy leaves to the owner. Nobody is told to press what gives access or concerns security, and the button alone
+ * does not tell: what an "OK" stands for is often written elsewhere on the screen. */
 private fun ownersPress(step: JSONObject, view: JSONObject): Boolean {
     if (step.getString("do") != "tap" || listOf("x", "y", "id2", "text").any(step::has)) return false
     val field = view.optJSONArray("elements")?.optJSONObject(step.optInt("id") - 1) ?: return false
     if (field.optString("head").isBlank() || field.optString("doubt").isNotEmpty() || field.optBoolean("uri")) return false
+    val texts = view.getJSONArray("texts")
     return listOf("head", "label").any { Hands.protectedAction(field.optString(it)) } &&
-        listOf("head", "label", "beside").none { restricted.containsMatchIn(field.optString(it)) }
+        view.list("elements").none { e -> listOf("head", "label", "beside").any { restricted.containsMatchIn(e.optString(it)) } } &&
+        (0 until texts.length()).none { restricted.containsMatchIn(texts.getString(it)) }
 }
 
 /** One IO worker and one Agent across approvals. send must call the supplied guard inside the Hands lock. */
