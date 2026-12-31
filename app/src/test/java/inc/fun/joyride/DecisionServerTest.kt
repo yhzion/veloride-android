@@ -30,6 +30,27 @@ class DecisionServerTest {
         assertNull(DecisionServer.configured(chat))
     }
 
+    @Test fun anotherChatServerOrModelKeepsTheBridgeButNeverSharesIt() {
+        val stored = JSONObject(chat.toString()).put("decision", bridge.settings())
+        fun chosen(settings: JSONObject) = DecisionServer.configured(settings.put("model", "local/other"))
+        fun assertBridge(server: DecisionServer?) = assertEquals(all, checkNotNull(server).send(Clef.request("한 번", "더")) { url, token, _, _ ->
+            assertEquals("http://bridge:9000/v1/systemone", url)
+            assertEquals("D", token)
+            all
+        })
+        assertBridge(chosen(connectedSettings(stored, "http://chat:10100", "C2")))
+        val moved = connectedSettings(stored, "http://other:10100", "")
+        assertNull("no model is chosen there yet", DecisionServer.configured(moved))
+        assertBridge(chosen(moved))
+        for ((why, origin, key) in listOf(Triple("the chat server is the bridge", "http://bridge:9000", "C"),
+            Triple("the chat key is the bridge token", "http://chat:10100", "D"))) {
+            val shared = connectedSettings(stored, origin, key)
+            assertNull(why, chosen(shared))
+            assertTrue(why, shared.has("decision"))
+        }
+        assertFalse(connectedSettings(chat, "http://other:10100", "").has("decision"))
+    }
+
     @Test fun anUnreachableBridgeIsNotAnAuthenticationFailure() {
         val offline = ServerFailure("Connect to Tailscale first.")
         val error = assertThrows(ServerFailure::class.java) {

@@ -61,7 +61,7 @@
     <string name="decisions">Clef 2 decisions</string>
     <string name="decision_address">Decision server and port</string>
     <string name="decision_token">Bridge token</string>
-    <string name="decision_detail">For repeated adjustments, Joy can check whether one press was enough. Your full request, button label and press count go through a separate tailnet server to CoralBricks. No audio or pictures go to Clef.\n\nUse a trusted bridge and its own token, not a provider key. Setup sends sample requests. Saving your chat server or model turns this off.</string>
+    <string name="decision_detail">For repeated adjustments, Joy can check whether one press was enough. Your full request, button label and press count go through a separate tailnet server to CoralBricks. No audio or pictures go to Clef.\n\nUse a trusted bridge and its own token, not a provider key. Setup sends sample requests. It stays saved until you turn it off.</string>
     <string name="server_title">Which model should I use?</string>
     <string name="server_detail">Enter the OpenCodeX server on your tailnet. While I work, pictures and texts of your screen go to the model you choose there. Models in the cloud receive them too.</string>
     <string name="server_address">Address, such as my-computer</string>
