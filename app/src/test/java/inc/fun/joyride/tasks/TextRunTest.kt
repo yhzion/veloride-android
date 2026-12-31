@@ -146,12 +146,12 @@ class TextRunTest {
         var clock = 10_000L
         var movedAt = 0L
         var onNap: () -> Unit = {}
-        val paused = mutableListOf<String>()
+        val paused = mutableListOf<String?>()
         val plans = mutableListOf<String>()
         val actions = mutableListOf<String>()
         val checks = mutableListOf<String>()
         private val engine = TextEngine(work, "example.owner", { readable && over == null }, { frameReadable }, ::send, ::ask, work::progress,
-            front = { (over ?: pkg).ifEmpty { null } }, moved = { movedAt }, now = { clock }, paused = paused::add,
+            front = { (over ?: pkg).ifEmpty { null } }, launcher = "example.launcher", moved = { movedAt }, now = { clock }, paused = paused::add,
             nap = { clock += 80; onNap() })
 
         /** He looks at [app] for [ms] while the next step is planned. */
@@ -450,7 +450,7 @@ class TextRunTest {
             val result = phone.execute()
             assertSame(app, TextResult.Verified, result)
             assertEquals(app, listOf("tap"), phone.actions)
-            assertEquals(app, listOf("Notes"), phone.paused)
+            assertEquals(app, listOf("Notes", null), phone.paused)
             assertTrue(phone.work.finish(phone.wish.revision, result))
             assertEquals(app, listOf("ready", 1, TextResult.Verified), phone.owner.events)
         }
@@ -486,6 +486,25 @@ class TextRunTest {
         }
     }
 
+    @Test fun theHomeScreenRightAfterAnInputIsHisLeaving() {
+        val phone = Phone("Open details").apply {
+            plan = "tap \"Details\""
+            onInput = {
+                plan = "done"
+                onPlan = {
+                    val back = clock + 20_000
+                    pkg = "example.launcher"
+                    movedAt = clock + 500
+                    onPlan = {}
+                    onNap = { if (clock >= back) pkg = "example.notes" }
+                }
+            }
+        }
+        assertSame(TextResult.Verified, phone.execute())
+        assertEquals(listOf("Notes", null), phone.paused)
+        assertEquals(listOf("tap"), phone.actions)
+    }
+
     @Test fun aPromptIsNotTakenForHisLeaving() {
         for (prompt in listOf("", "com.android.permissioncontroller", "com.android.settings")) {
             val phone = Phone("Open details").apply { plan = "tap \"Details\""; leaves(prompt, 1_000_000) }
@@ -495,14 +514,23 @@ class TextRunTest {
         }
     }
 
-    @Test fun anInputThatNobodySawThroughIsNotSentAgainWhenHeIsBack() {
-        val phone = Phone("Open details").apply {
-            plan = "tap \"Details\""
-            onInput = { over = "example.caller"; onView = { it.put("unseen", "no matching frame") } }
-            onNap = { over = null; onView = {} }
+    @Test fun anInputThatHeCoveredIsLookedAtWhenHeIsBackAndNeverSentAgain() {
+        for ((next, away, result) in listOf(
+            Triple("done", 20_000L, TextResult.Verified), Triple("tap \"Details\"", 20_000L, TextResult.Uncertain), Triple("done", 1_000_000L, TextResult.Uncertain))) {
+            val phone = Phone("Open details").apply {
+                plan = "tap \"Details\""
+                onInput = {
+                    val back = clock + away
+                    plan = next
+                    over = "example.caller"
+                    onView = { it.put("unseen", "no matching frame") }
+                    onNap = { if (clock >= back) { over = null; onView = {} } }
+                }
+            }
+            assertSame("$next $away", result, phone.execute())
+            assertEquals(listOf("tap"), phone.actions)
+            if (away < 120_000) assertTrue(phone.plans[1], "could not be read right after it" in phone.plans[1])
         }
-        assertSame(TextResult.Uncertain, phone.execute())
-        assertEquals(listOf("tap"), phone.actions)
     }
 
     @Test fun anAppThatTheTaskOpenedSlowlyIsNotTakenForHisLeaving() {

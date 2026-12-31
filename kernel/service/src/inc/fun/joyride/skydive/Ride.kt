@@ -78,6 +78,7 @@ object Ride {
         // Do not enter carryOut: no trace, public record, speech correction, translated notices or announcement.
         job = scope.launch {
             val server by lazy(LazyThreadSafetyMode.NONE) { ModelServer(ax, null) }
+            var waiting: Toast? = null
             val engine = TextEngine(work, ax.packageName, { screen === capture && capture.isOpen() && ax.textReadable() },
                 frameReadable = ::textFrameReadable,
                 send = { order, guard ->
@@ -94,11 +95,16 @@ object Ride {
                     }
                 },
                 front = ax::front,
+                launcher = ax.launcher(),
                 moved = ax.hands::movedAt,
                 now = SystemClock::elapsedRealtime,
                 paused = { app ->
                     scope.launch {
-                        if (text === work) Toast.makeText(ax, "Task paused. Return to $app to continue.", Toast.LENGTH_LONG).show()
+                        // It would be in the picture of the screen that the task goes on with.
+                        waiting?.cancel()
+                        waiting = app?.takeIf { text === work }?.let {
+                            Toast.makeText(ax, "Task paused. Return to $it to continue.", Toast.LENGTH_LONG).apply { show() }
+                        }
                     }
                 })
             while (isActive) {

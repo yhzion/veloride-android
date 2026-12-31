@@ -3,6 +3,7 @@ package inc.`fun`.joyride.skydive
 import android.accessibilityservice.AccessibilityService
 import android.app.KeyguardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.os.PowerManager
 import android.util.Base64
@@ -34,12 +35,20 @@ class SkydiveWindows : AccessibilityService() {
         }
     }
 
-    /** The app in front, whether a text task may read it or not: [SYSTEM_UI] for the open notification panel, null for any other prompt. */
+    /** The app in front, whether a text task may read it or not, also under a prompt of the system: [SYSTEM_UI] for the open notification panel. */
     internal fun front(): String? {
-        val root = rootInActiveWindow?.takeIf { instance === this } ?: return null
-        val name = root.packageName?.toString() ?: return null
-        return name.takeIf { root.window?.type == AccessibilityWindowInfo.TYPE_APPLICATION || it == SYSTEM_UI && notificationPanel(root) }
+        if (instance !== this) return null
+        val active = rootInActiveWindow
+        val name = active?.packageName?.toString()
+        if (name == SYSTEM_UI && notificationPanel(active)) return name
+        if (active?.window?.type == AccessibilityWindowInfo.TYPE_APPLICATION) return name
+        // The uppermost comes first.
+        return windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }?.root?.packageName?.toString()
     }
+
+    /** The app that shows the home screen. */
+    internal fun launcher(): String? =
+        packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
 
     override fun onServiceConnected() {
         if (instance != null && instance !== this) Ride.end()
