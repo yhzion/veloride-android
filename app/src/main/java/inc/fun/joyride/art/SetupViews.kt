@@ -27,8 +27,10 @@ import android.view.animation.OvershootInterpolator
 import android.view.autofill.AutofillValue
 import android.widget.*
 import androidx.core.net.toUri
+import androidx.core.widget.doAfterTextChanged
 import inc.`fun`.joyride.AccessGuide
 import inc.`fun`.joyride.R
+import inc.`fun`.joyride.filterModels
 import kotlin.math.roundToInt
 
 internal const val COLUMN_WIDTH_DP = 520
@@ -368,7 +370,7 @@ internal class SetupView(
     }
 }
 
-private fun Context.serverField(hint: Int, type: Int) = object : EditText(this) {
+private fun Context.field(hint: Int, type: Int, fill: Int = 0xff1a1a1a.toInt()) = object : EditText(this) {
     // TextView also reads and fills editable text independently of its importance flag.
     override fun getAutofillType() = AUTOFILL_TYPE_NONE
     override fun getAutofillValue(): AutofillValue? = null
@@ -385,14 +387,14 @@ private fun Context.serverField(hint: Int, type: Int) = object : EditText(this) 
     setPadding(context.dp(20), context.dp(12), context.dp(20), context.dp(12))
     background = GradientDrawable().apply {
         cornerRadius = context.dp(20).toFloat()
-        setColor(0xff1a1a1a.toInt())
+        setColor(fill)
     }
 }
 
 internal class DecisionView(context: Context, enabledAt: String?, back: () -> Unit,
     change: (String, String) -> Unit) : LinearLayout(context) {
-    private val address = context.serverField(R.string.decision_address, InputType.TYPE_TEXT_VARIATION_URI)
-    private val token = context.serverField(R.string.decision_token, InputType.TYPE_TEXT_VARIATION_PASSWORD)
+    private val address = context.field(R.string.decision_address, InputType.TYPE_TEXT_VARIATION_URI)
+    private val token = context.field(R.string.decision_token, InputType.TYPE_TEXT_VARIATION_PASSWORD)
     private val status = context.label("").apply { accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE }
     private val action = context.pill(if (enabledAt == null) "Test and enable" else "Turn off") {
         change(address.text.toString(), token.text.toString())
@@ -425,8 +427,8 @@ internal class DecisionView(context: Context, enabledAt: String?, back: () -> Un
 /** The address and API key of the model server, and the model that was chosen there. */
 internal class ModelView(context: Context, back: () -> Unit, connect: (String, String) -> Unit, private val next: () -> Unit) :
     LinearLayout(context) {
-    private val address = context.serverField(R.string.server_address, InputType.TYPE_TEXT_VARIATION_URI)
-    private val key = context.serverField(R.string.server_key, InputType.TYPE_TEXT_VARIATION_PASSWORD)
+    private val address = context.field(R.string.server_address, InputType.TYPE_TEXT_VARIATION_URI)
+    private val key = context.field(R.string.server_key, InputType.TYPE_TEXT_VARIATION_PASSWORD)
     private val status = context.label("").apply { accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE }
     private val action = context.pill(context.getString(R.string.server_connect)) { connect(address.text.toString(), key.text.toString()) }
     private val done = context.pill("Continue", false) { next() }.apply { visibility = GONE }
@@ -463,6 +465,46 @@ internal class ModelView(context: Context, back: () -> Unit, connect: (String, S
         key.setHint(R.string.server_key_saved)
         action.setText(R.string.server_change)
         done.visibility = VISIBLE
+    }
+}
+
+/** What the dialog for the choice of a model holds: a filter above the models, with [current] marked. */
+internal class ModelPicker(context: Context, models: List<String>, private val current: String, pick: (String) -> Unit) :
+    LinearLayout(context) {
+    // As much lighter than the dialog as the other fields are than their black page.
+    private val filter = context.field(R.string.model_filter_hint, InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 0xff3a3a3e.toInt())
+    private val rows = ArrayAdapter(context, R.layout.choice, models.toMutableList())
+    private val list = ListView(context).apply {
+        adapter = rows
+        choiceMode = ListView.CHOICE_MODE_SINGLE
+        divider = null
+        setOnItemClickListener { _, _, row, _ -> rows.getItem(row)?.let(pick) }
+    }
+
+    init {
+        orientation = VERTICAL
+        val side = context.dp(24)
+        addView(filter, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(side, context.dp(16), side, context.dp(8)) })
+        val none = context.label(context.getString(R.string.model_no_matches))
+        list.emptyView = none
+        // The weight lets the list give way on a low screen or to the keyboard.
+        addView(FrameLayout(context).apply {
+            addView(list, MATCH_PARENT, MATCH_PARENT)
+            addView(none, MATCH_PARENT, MATCH_PARENT)
+        }, LayoutParams(MATCH_PARENT, context.dp(360), 1f))
+        mark()
+        filter.doAfterTextChanged {
+            rows.clear()
+            rows.addAll(filterModels(models, it.toString()))
+            mark()
+        }
+    }
+
+    private fun mark() {
+        val row = rows.getPosition(current)
+        list.clearChoices()
+        if (row >= 0) list.setItemChecked(row, true)
+        list.setSelection(maxOf(row, 0))
     }
 }
 

@@ -26,22 +26,26 @@ class ModelServerTest {
         val messages = JSONArray().put(JSONObject().put("role", "user").put("content", "첫차가 언제야?"))
         for (prefix in listOf("", "local/")) for (think in listOf(false, true)) for (supportsDirect in listOf(false, true)) {
             val direct = supportsDirect && !think
-            val flash = modelRequest(prefix + "dmvm-flash", supportsDirect, messages, think)
             val nano = modelRequest(prefix + "dmvm-nano", supportsDirect, messages, think)
-            assertEquals(prefix + "dmvm-flash", flash.getString("model"))
             assertEquals(prefix + "dmvm-nano", nano.getString("model"))
-            assertEquals(withoutModel(flash), withoutModel(nano))
-            assertFalse(flash.has("min_p"))
+            assertFalse(nano.has("min_p"))
             if (direct) {
-                assertEquals(0.0, flash.getDouble("temperature"), 0.0)
-                assertFalse(flash.has("top_p") || flash.has("top_k"))
-                assertFalse(flash.has("reasoning_effort"))
+                assertEquals(0.0, nano.getDouble("temperature"), 0.0)
+                assertFalse(nano.has("top_p") || nano.has("top_k"))
+                assertFalse(nano.has("reasoning_effort"))
             } else {
-                assertEquals(1.0, flash.getDouble("temperature"), 0.0)
-                assertEquals(.95, flash.getDouble("top_p"), 0.0)
-                assertEquals(64, flash.getInt("top_k"))
-                assertEquals(if (think) "medium" else "low", flash.getString("reasoning_effort"))
+                assertEquals(1.0, nano.getDouble("temperature"), 0.0)
+                assertEquals(.95, nano.getDouble("top_p"), 0.0)
+                assertEquals(64, nano.getInt("top_k"))
+                assertEquals(if (think) "medium" else "low", nano.getString("reasoning_effort"))
             }
+            // This one breaks the form of a short answer after the hint, also where the phone has saved that the hint may be used.
+            val flash = modelRequest(prefix + "dmvm-flash", supportsDirect, messages, think)
+            assertEquals(prefix + "dmvm-flash", flash.getString("model"))
+            assertEquals(1, flash.getJSONArray("messages").length())
+            assertEquals(0.0, flash.getDouble("temperature"), 0.0)
+            assertFalse(flash.has("top_p") || flash.has("top_k") || flash.has("min_p"))
+            assertEquals(if (think) "medium" else "low", flash.getString("reasoning_effort"))
         }
         for (model in listOf("other/dmvm-flash", "other/dmvm-nano", "cloud/test")) for (think in listOf(false, true)) for (supportsDirect in listOf(false, true)) {
             val other = modelRequest(model, supportsDirect, messages, think)
@@ -54,7 +58,7 @@ class ModelServerTest {
 
     @Test fun directRequestsKeepFullCapAndAddPrefill() {
         val messages = JSONArray().put(JSONObject().put("role", "user").put("content", "첫차가 언제야?"))
-        for (model in listOf("local/dmvm-flash", "local/dmvm-nano", "cloud/test")) {
+        for (model in listOf("local/dmvm-nano", "cloud/test")) {
             val direct = modelRequest(model, true, messages, false)
             assertEquals(3000, direct.getInt("max_tokens"))
             assertEquals(2, direct.getJSONArray("messages").length())
@@ -68,15 +72,6 @@ class ModelServerTest {
                 assertEquals(1, nonDirect.getJSONArray("messages").length())
             }
         }
-    }
-
-    private fun withoutModel(request: JSONObject): Map<String, Any?> =
-        request.keys().asSequence().filter { it != "model" }.associateWith { jsonValue(request.get(it)) }
-
-    private fun jsonValue(value: Any?): Any? = when (value) {
-        is JSONObject -> value.keys().asSequence().associateWith { jsonValue(value.get(it)) }
-        is JSONArray -> List(value.length()) { jsonValue(value.get(it)) }
-        else -> value
     }
 
     @Test fun onlyModelsThatSeeAreOfferedOwnOnesFirst() {

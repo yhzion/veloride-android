@@ -78,6 +78,7 @@ object Ride {
         // Do not enter carryOut: no trace, public record, speech correction, translated notices or announcement.
         job = scope.launch {
             val server by lazy(LazyThreadSafetyMode.NONE) { ModelServer(ax, null) }
+            var waiting: Toast? = null
             val engine = TextEngine(work, ax.packageName, { screen === capture && capture.isOpen() && ax.textReadable() },
                 frameReadable = ::textFrameReadable,
                 send = { order, guard ->
@@ -92,15 +93,24 @@ object Ride {
                     runBlocking(Dispatchers.Main.immediate) {
                         if (text === work && screen === capture && capture.isOpen()) work.progress(turn, count)
                     }
+                },
+                front = ax::front,
+                launcher = ax.launcher(),
+                moved = ax.hands::movedAt,
+                now = SystemClock::elapsedRealtime,
+                paused = { app ->
+                    scope.launch {
+                        // It would be in the picture of the screen that the task goes on with.
+                        waiting?.cancel()
+                        waiting = app?.takeIf { text === work }?.let {
+                            Toast.makeText(ax, "Task paused. Return to $it to continue.", Toast.LENGTH_LONG).apply { show() }
+                        }
+                    }
                 })
             while (isActive) {
                 val turn = work.next()
                 val result = try {
                     connected(ax)
-                    // Let the owner's approval window finish moving to the back. Never use Hands to dismiss it.
-                    withTimeoutOrNull(1_500L) {
-                        while (work.current(turn) && !withContext(Dispatchers.IO) { ax.textReadable() }) delay(80)
-                    }
                     if (!work.current(turn)) continue
                     withContext(Dispatchers.IO) { engine.execute(wish, turn) }
                 } catch (e: CancellationException) {

@@ -3,6 +3,7 @@ package inc.`fun`.joyride.skydive
 import android.accessibilityservice.AccessibilityService
 import android.app.KeyguardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.os.PowerManager
 import android.util.Base64
@@ -33,6 +34,21 @@ class SkydiveWindows : AccessibilityService() {
             it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.id != root.windowId
         }
     }
+
+    /** The app in front, whether a text task may read it or not, also under a prompt of the system: [SYSTEM_UI] for the open notification panel. */
+    internal fun front(): String? {
+        if (instance !== this) return null
+        val active = rootInActiveWindow
+        val name = active?.packageName?.toString()
+        if (name == SYSTEM_UI && notificationPanel(active)) return name
+        if (active?.window?.type == AccessibilityWindowInfo.TYPE_APPLICATION) return name
+        // The uppermost comes first.
+        return windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }?.root?.packageName?.toString()
+    }
+
+    /** The app that shows the home screen. */
+    internal fun launcher(): String? =
+        packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
 
     override fun onServiceConnected() {
         if (instance != null && instance !== this) Ride.end()
@@ -79,6 +95,8 @@ class SkydiveWindows : AccessibilityService() {
         pill.postDelayed({ if (endAlert === pill) dismissEndAlert() }, durationMs)
     }
 }
+
+internal const val SYSTEM_UI = "com.android.systemui"
 
 // Match specific panel contents because System UI also owns confirmation dialogs.
 private val notificationPanelIds = listOf("notification_stack_scroller", "qs_panel", "quick_settings_panel")

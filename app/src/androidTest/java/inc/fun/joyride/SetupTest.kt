@@ -29,6 +29,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import inc.`fun`.joyride.art.DecisionView
 import inc.`fun`.joyride.art.GalaxyGuideView
+import inc.`fun`.joyride.art.ModelPicker
 import inc.`fun`.joyride.art.ModelView
 import inc.`fun`.joyride.art.SetupView
 import inc.`fun`.joyride.art.WelcomeView
@@ -158,6 +159,30 @@ class SetupTest {
             enter(key, "test-", "value")
             model.descendants().filterIsInstance<Button>().single { it.text == context.getString(R.string.server_connect) }.performClick()
             assertEquals("https://new.example" to "test-value", submitted)
+        }
+    }
+
+    @Test fun theModelInUseStaysMarkedWhileFilteringAndNothingFoundIsSaid() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val models = listOf("one/alpha", "one/beta", "two/alpha")
+            var picked: String? = null
+            val picker = ModelPicker(context, models, "two/alpha") { picked = it }
+            val filter = picker.descendants().filterIsInstance<EditText>().single()
+            val list = picker.descendants().filterIsInstance<ListView>().single()
+            val none = picker.descendants().filterIsInstance<TextView>().single { it.text == context.getString(R.string.model_no_matches) }
+            fun check(typed: String, shown: List<String>, marked: String?) {
+                filter.setText(typed)
+                assertEquals(shown, (0 until list.count).map(list::getItemAtPosition))
+                assertEquals(marked, list.checkedItemPosition.takeIf { it >= 0 }?.let(list::getItemAtPosition))
+                assertEquals(if (shown.isEmpty()) View.VISIBLE else View.GONE, none.visibility)
+            }
+            check("", models, "two/alpha")
+            check("alpha", listOf("one/alpha", "two/alpha"), "two/alpha")
+            check("beta", listOf("one/beta"), null)
+            check("gamma", emptyList(), null)
+            check("", models, "two/alpha")
+            list.performItemClick(list, 1, 1)
+            assertEquals("one/beta", picked)
         }
     }
 

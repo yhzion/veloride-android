@@ -803,6 +803,8 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
     fun runText(request: Asked, approved: Asked.Revision, settle: () -> Unit): TextResult {
         textOnly = true
         evidence = TextResult.Uncertain
+        // The same request goes on after he had left the app: these steps are its own, not those of an older wording.
+        if (before.lastOrNull()?.first == approved.words) steps += before.removeAt(before.lastIndex).second
         return try {
             val message = run(request, settle)
             settle()
