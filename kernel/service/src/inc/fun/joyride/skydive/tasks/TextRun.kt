@@ -211,10 +211,23 @@ internal class TextEngine(
         if (!here()) throw Stop(TextResult.Blocked, left = true)
     }
 
+    /** At first the approval still fades and the home screen comes up: what is read then belongs to neither. */
+    private fun settled(): Boolean {
+        val began = now()
+        var since: Long? = null
+        while (work.current(turn)) {
+            since = if (here()) since ?: now() else null
+            if (since != null && now() - since >= BACK_MS) return true
+            if (since == null && now() - began >= START_MS) return false
+            nap()
+        }
+        return false
+    }
+
     /** He may look at something else meanwhile, such as the app that asked for the task. Nothing is done there. True once he is back;
      * false when he had not left, so that it is the screen itself that can't be used, or stays away. */
     private fun returned(): Boolean {
-        val name = place?.second ?: return false
+        val name = place?.second ?: return settled()
         val began = now()
         var left = false
         var told = false
@@ -248,7 +261,7 @@ internal class TextEngine(
         turn = approved
         if (wish.revision !== approved || !work.current(approved) || unresolved) return TextResult.Uncertain
         if (credentials.containsMatchIn(approved.words)) return TextResult.Blocked
-        if (!here() && !returned()) return TextResult.Blocked
+        if ((place == null || !here()) && !returned()) return TextResult.Blocked
         while (true) {
             val stop = try {
                 progress(approved, steps)
@@ -373,5 +386,6 @@ internal class TextEngine(
         const val SETTLE_MS = 1_500L
         const val AWAY_MS = 120_000L
         const val BACK_MS = 1_000L
+        const val START_MS = 5_000L
     }
 }

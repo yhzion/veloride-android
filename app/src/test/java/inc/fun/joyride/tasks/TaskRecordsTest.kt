@@ -31,7 +31,8 @@ class TaskRecordsTest {
         val asked = checkNotNull(work.start(owner, wish))
         val plans = proposals.iterator()
         var visible = form()
-        val engine = TextEngine(work, "example.owner", { true }, { true }, front = { visible.getString("package") }, launcher = null, moved = { 0L }, now = { 0L },
+        var clock = 0L
+        val engine = TextEngine(work, "example.owner", { true }, { true }, front = { visible.getString("package") }, launcher = null, moved = { 0L }, now = { clock += 500; clock },
             paused = { fail("He has not left") }, send = { order, guard ->
             guard()
             when (order.getString("op")) {

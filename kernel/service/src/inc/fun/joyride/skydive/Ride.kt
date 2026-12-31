@@ -111,10 +111,6 @@ object Ride {
                 val turn = work.next()
                 val result = try {
                     connected(ax)
-                    // Let the owner's approval window finish moving to the back. Never use Hands to dismiss it.
-                    withTimeoutOrNull(1_500L) {
-                        while (work.current(turn) && !withContext(Dispatchers.IO) { ax.textReadable() }) delay(80)
-                    }
                     if (!work.current(turn)) continue
                     withContext(Dispatchers.IO) { engine.execute(wish, turn) }
                 } catch (e: CancellationException) {

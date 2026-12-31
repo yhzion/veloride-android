@@ -468,21 +468,36 @@ class TextRunTest {
         assertFalse(phone.plans[2], "when his request was still" in phone.plans[2])
     }
 
+    @Test fun theFirstLookWaitsUntilTheScreenStandsStill() {
+        val phone = Phone("Show the meeting").apply {
+            plan = "done"
+            over = ""
+            onNap = { over = if (clock < 10_400 || clock in 10_800..11_200) "" else null }
+            onView = { if (serial == 1) assertTrue("$clock", clock in 12_200..12_400) }
+        }
+        assertSame(TextResult.Verified, phone.execute())
+        assertTrue(phone.paused.isEmpty())
+        val never = Phone("Show the meeting").apply { over = "" }
+        assertSame(TextResult.Blocked, never.execute())
+        assertEquals(0, never.serial)
+        assertTrue(never.clock in 15_000..15_100)
+    }
+
     @Test fun nothingIsPressedWhileHeIsAwayAndItEndsWhenHeStaysAway() {
         val gone = Phone("Open details").apply { plan = "tap \"Details\""; leaves("example.caller", 1_000_000) }
         val began = gone.clock
         assertSame(TextResult.Blocked, gone.execute())
         assertTrue(gone.actions.isEmpty())
-        assertTrue(gone.clock - began in 120_000..121_000)
+        assertTrue(gone.clock - began in 121_000..122_000)
         for (stop in listOf<Phone.() -> Unit>({ work.pause(owner) }, { work.cancel(owner) }, { work.close() })) {
             val phone = Phone("Open details").apply {
                 plan = "tap \"Details\""
                 leaves("example.caller", 20_000)
-                onNap = { stop() }
+                onNap = { if (over != null) stop() }
             }
             phone.execute()
             assertTrue(phone.actions.isEmpty())
-            assertTrue(phone.clock <= 10_080)
+            assertTrue(phone.clock <= 11_200)
         }
     }
 
@@ -509,7 +524,7 @@ class TextRunTest {
         for (prompt in listOf("", "com.android.permissioncontroller", "com.android.settings")) {
             val phone = Phone("Open details").apply { plan = "tap \"Details\""; leaves(prompt, 1_000_000) }
             assertSame(prompt, TextResult.Blocked, phone.execute())
-            assertTrue(phone.clock <= 12_000)
+            assertTrue(phone.clock <= 13_000)
             assertTrue(prompt, phone.paused.isEmpty() && phone.actions.isEmpty())
         }
     }

@@ -48,15 +48,16 @@ internal fun filterModels(models: List<String>, query: String): List<String> {
 
 /** A retry needs time to reason even when the selected model supports the direct-answer hint. */
 internal fun modelRequest(model: String, supportsDirect: Boolean, messages: JSONArray, think: Boolean): JSONObject {
-    val direct = supportsDirect && !think
+    val name = model.removePrefix("local/")
+    // After the hint, the model that has this name since 2026-12-31 (Mistral 5 Nano) repeats its answer or copies the rule it goes by.
+    val direct = supportsDirect && !think && name != "dmvm-flash"
     val all = if (!direct) messages else JSONArray(messages.toString()).put(JSONObject().put("role", "assistant").put("content", "")
         .put("reasoning_content", "Answer now.").put("reasoning", "Answer now."))
     // Keep the full cap on direct requests in case the model reasons past the prefill.
     val body = JSONObject().put("model", model).put("max_tokens", 3000).put("messages", all)
-    when (model.removePrefix("local/")) {
-        // Both names are served from the same model; direct answers varied at temperature 1.0
-        // and, on an earlier server, sometimes reasoned past the prefill for half a minute.
-        "dmvm-flash", "dmvm-nano" -> if (direct) body.put("temperature", 0) else body.put("temperature", 1.0).put("top_p", .95).put("top_k", 64)
+    when (name) {
+        // Direct answers varied at temperature 1.0 and, on an earlier server, sometimes reasoned past the prefill for half a minute.
+        "dmvm-nano" -> if (direct) body.put("temperature", 0) else body.put("temperature", 1.0).put("top_p", .95).put("top_k", 64)
         else -> body.put("temperature", 0)
     }
     if (!direct) body.put("reasoning_effort", if (think) "medium" else "low")
