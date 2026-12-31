@@ -18,7 +18,9 @@ import android.widget.ListView
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import inc.`fun`.joyride.GO_HOME
 import inc.`fun`.joyride.MainActivity
+import inc.`fun`.joyride.NotOnCi
 import inc.`fun`.joyride.R
 import inc.`fun`.joyride.Recordings
 import inc.`fun`.joyride.Sentence
@@ -81,7 +83,7 @@ class ReplayTest {
         val settings = found
         if (settings != null) {
             for ((name, value) in settings) shell(if (value.isEmpty() || value == "null") "settings delete secure $name" else "settings put secure $name $value")
-            shell("input keyevent HOME")
+            shell(GO_HOME)
         }
         if (settings != null && arguments.getString("keep") != "true") Recordings.of(app).deleteAll()
         Recordings.record(app, chosen == true)
@@ -102,7 +104,7 @@ class ReplayTest {
         shell("settings put secure enabled_accessibility_services ${(others + "${app.packageName}/${SkydiveWindows::class.java.name}").joinToString(":")}")
         shell("settings put secure accessibility_enabled 1")
         until("app control is off") { SkydiveWindows.instance != null }
-        shell("input keyevent HOME")
+        shell(GO_HOME)
         SystemClock.sleep(1500)
         Recordings.record(app, true)
     }
@@ -197,7 +199,7 @@ class ReplayTest {
     private fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
     /** The app's own wording for a request in another language than the phone's: with no server here, the call still goes in. */
-    @Test fun aTranslationGoesIntoItsRequest() {
+    @NotOnCi @Test fun aTranslationGoesIntoItsRequest() {
         // The model call really goes to the native node, and a Go library crashes an x86 emulator that translates ARM.
         assumeTrue("the native node would run translated",
             !Build.SUPPORTED_ABIS[0].startsWith("x86") || "x86" in app.applicationInfo.nativeLibraryDir)

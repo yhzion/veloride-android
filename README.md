@@ -122,7 +122,8 @@ Look for **Veloride Dev** and **Veloride Controls (Dev)** when testing alongside
 
 ```sh
 ./gradlew testDebugUnitTest lintRelease
-./gradlew connectedDebugAndroidTest  # Set ANDROID_SERIAL first
+./gradlew emulatorDebugAndroidTest  # The screen tests, on an Android 16 emulator that Gradle downloads, starts and removes
+./gradlew connectedDebugAndroidTest  # The same on a device of yours. Set ANDROID_SERIAL first
 ```
 
 ## Before every push

@@ -46,6 +46,14 @@ android {
         }
         debug { applicationIdSuffix = ".debug" }
     }
+    // emulatorDebugAndroidTest runs the screen tests on an emulator that Gradle downloads, starts and removes.
+    // The Google Play image is x86, but also runs ARM code, and the app has no other.
+    testOptions.managedDevices.localDevices.create("emulator") {
+        device = "Pixel 6" // Some scenes of the tests are drawn for its size.
+        apiLevel = 36
+        systemImageSource = "google_apis_playstore"
+        testedAbi = "arm64-v8a"
+    }
 }
 
 // The app's Tailscale node, built with Go and the NDK.

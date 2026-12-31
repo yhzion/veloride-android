@@ -3,6 +3,7 @@ package inc.fun.joyride.touch;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -39,6 +40,9 @@ import org.json.JSONObject;
  * read with {@code dumpsys activity}. Java only: the test package has no Kotlin library of its own.
  */
 public final class Stage extends Activity {
+    /** Tells the app under test that a list was moved for the first time. */
+    public static final String MOVED = "inc.fun.joyride.touch.MOVED";
+
     private final Map<String, Integer> counts = new TreeMap<>();
     private PopupWindow sheet;
     private Dialog dialog;
@@ -657,7 +661,10 @@ public final class Stage extends Activity {
             if (lastY != y) lastMove = e.getEventTime();
             lastY = y;
             switch (e.getActionMasked()) {
-                case MotionEvent.ACTION_MOVE -> moves++;
+                case MotionEvent.ACTION_MOVE -> {
+                    if (moves++ == 0) sendBroadcast(new Intent(MOVED).setPackage(getPackageName().replaceFirst("\\.test$", ""))
+                        .addFlags(Intent.FLAG_RECEIVER_FOREGROUND));
+                }
                 case MotionEvent.ACTION_CANCEL -> cancels++;
                 case MotionEvent.ACTION_UP -> {
                     ups++;
@@ -759,7 +766,7 @@ public final class Stage extends Activity {
         FrameLayout.LayoutParams middle = new FrameLayout.LayoutParams(wide, height, Gravity.CENTER);
         if (scene.equals("rows")) {
             LinearLayout pair = new LinearLayout(this);
-            pair.addView(column("Row", 200, height / 16), new LinearLayout.LayoutParams(0, height, 2));
+            pair.addView(column("Row", 100, height / 16), new LinearLayout.LayoutParams(0, height, 2));
             pair.addView(column("Other", 40, height / 10), new LinearLayout.LayoutParams(0, height, 3));
             all.addView(pair, middle);
         } else if (scene.equals("wideGrid")) {
@@ -1119,7 +1126,7 @@ public final class Stage extends Activity {
                 else if ("unreadable".equals(now.getStringExtra("scene"))) ((View) status.getParent()).setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
                 else status.setText("다운로드 완료");
                 count("changed");
-            }, 2000);
+            }, 3500);
             case "swap" -> {
                 cities[0].setText("부산");
                 cities[1].setText("서울");

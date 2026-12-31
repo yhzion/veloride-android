@@ -6,6 +6,7 @@ import android.app.UiAutomation
 import org.junit.Assume.assumeFalse
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
+import inc.`fun`.joyride.GO_HOME
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -47,7 +48,7 @@ class NavigationWindowTest {
             expect("com.android.systemui")
         } finally {
             command("cmd statusbar collapse")
-            command("input keyevent HOME")
+            command(GO_HOME)
         }
     }
 }
