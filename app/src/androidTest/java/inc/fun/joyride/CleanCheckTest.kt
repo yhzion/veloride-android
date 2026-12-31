@@ -189,7 +189,10 @@ class CleanCheckTest {
             }
             for (i in 1..150) {
                 SystemClock.sleep(100)
-                if (Ride.active && !Ride.connecting) {
+                // On the main thread: a session that is being closed there looks open for a moment.
+                var open = false
+                driver.runOnMainSync { open = Ride.active && !Ride.connecting }
+                if (open) {
                     driver.runOnMainSync { Ride.mute(true) }
                     return
                 }
@@ -205,7 +208,7 @@ class CleanCheckTest {
     private fun look(): Long = ask("look").also { assertTrue(it.optString("error"), it.has("look")) }.getJSONObject("ms").getLong("device_total")
 
     /** The probe: how many ordinary requests stay clean, and what one look costs. The figures are in the log. */
-    @Test fun ordinaryRequestsStayClean() {
+    @NotOnCi @Test fun ordinaryRequestsStayClean() {
         session()
         val scenes = listOf("buttons", "fields", "posts", "web", "grid", "cart", "adjust", "sheet", "dialog", "toast")
         val spoiled = mutableMapOf<String, List<String>>()

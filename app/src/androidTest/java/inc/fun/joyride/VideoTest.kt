@@ -204,7 +204,10 @@ class VideoTest {
             }
             for (i in 1..150) {
                 SystemClock.sleep(100)
-                if (Ride.active && !Ride.connecting) {
+                // On the main thread: a session that is being closed there looks open for a moment.
+                var open = false
+                driver.runOnMainSync { open = Ride.active && !Ride.connecting }
+                if (open) {
                     driver.runOnMainSync { Ride.mute(true) }
                     return
                 }

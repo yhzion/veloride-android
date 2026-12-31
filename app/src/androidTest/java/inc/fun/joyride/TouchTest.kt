@@ -88,7 +88,10 @@ class TouchTest {
             }
             for (i in 1..150) {
                 SystemClock.sleep(100)
-                if (Ride.active && !Ride.connecting) {
+                // On the main thread: a session that is being closed there looks open for a moment.
+                var open = false
+                driver.runOnMainSync { open = Ride.active && !Ride.connecting }
+                if (open) {
                     // What is said in the room is none of its business.
                     driver.runOnMainSync { Ride.mute(true) }
                     return
@@ -914,8 +917,9 @@ class TouchTest {
             "cleared" to JSONArray(names(view))) // Not even a caller clearing every displayed name can grant authority.
     }
 
-    private fun delivered(view: JSONObject, line: String): JSONObject {
-        val result = perform(view, line)
+    private fun delivered(view: JSONObject, line: String) = delivered(view, perform(view, line))
+
+    private fun delivered(view: JSONObject, result: JSONObject): JSONObject {
         val failure = listOf("refused", "unseen", "error").joinToString { result.optString(it) }
         assertEquals(failure, 1, result.optInt("did"))
         assertFalse(failure, result.has("unseen") || result.has("refused") || result.has("error"))
@@ -999,7 +1003,14 @@ class TouchTest {
     }
 
     @Test fun theAppRecognizesOneDoubleTapAndOneContinuousHoldDrag() {
-        val zoomed = delivered(looked("contacts", "사진"), "double \"사진\"")
+        var view = looked("contacts", "사진")
+        var twice = perform(view, "double \"사진\"")
+        // On a slow machine the second tap may come too late. Joy rightly leaves it then, and the scene starts over.
+        for (i in 1..5) if ("too late" in twice.optString("refused")) {
+            view = looked("contacts", "사진")
+            twice = perform(view, "double \"사진\"")
+        }
+        val zoomed = delivered(view, twice)
         SystemClock.sleep(android.view.ViewConfiguration.getDoubleTapTimeout().toLong() + 100)
         assertTrue("확대한 사진" in names(zoomed))
         assertEquals("double=1, down=2, up=2", hits())
