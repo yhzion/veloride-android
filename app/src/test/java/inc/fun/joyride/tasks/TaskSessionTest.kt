@@ -180,6 +180,38 @@ class TaskSessionTest {
         assertEquals(listOf(goal), calls)
     }
 
+    @Test fun aButtonLeftToTheOwnerIsToldAsSuchAndNothingElseIs() {
+        call("start", goal)
+        allow()
+        assertFalse(session.over)
+        session.finished(TextResult.Press)
+        val out = call("status")
+        assertEquals("blocked", out.getString("state"))
+        assertEquals("press", out.getString("reason"))
+        assertFalse(out.has("text"))
+        for (result in listOf(TextResult.Blocked, TextResult.Uncertain, TextResult.Verified)) {
+            val other = TaskSession(owner, { now }, {}, {})
+            val key = JSONObject(other.exchange(JSONObject().put("v", 1).put("op", "claim").put("key", other.invitation()).toString())).getString("token")
+            fun ask(op: String, text: String? = null) =
+                JSONObject(other.exchange(JSONObject().put("v", 1).put("op", op).put("key", key).put("id", id).put("text", text).toString()))
+            ask("start", goal)
+            other.decide(checkNotNull(other.review), true)
+            other.finished(result)
+            assertFalse(ask("status").has("reason"))
+        }
+    }
+
+    @Test fun aTaskThatHasEndedCanStillBeReadUntilTheSessionCloses() {
+        call("start", goal)
+        assertFalse(session.over)
+        session.decide(checkNotNull(session.review), false)
+        assertTrue(session.over)
+        assertEquals("declined", call("status").getString("state"))
+        now += 90_000
+        assertEquals("unavailable", call("status").getString("error"))
+        assertFalse(session.over)
+    }
+
     @Test fun expiredApprovalCannotRunAndADeadSessionCannotBeReclaimed() {
         call("start", goal)
         val old = checkNotNull(session.review)

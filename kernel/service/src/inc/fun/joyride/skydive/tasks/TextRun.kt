@@ -17,6 +17,8 @@ internal sealed interface TextResult {
     data object Verified : TextResult
     class Reply(val text: String) : TextResult
     data object Blocked : TextResult
+    /** It stopped before a button that only the owner presses, such as a confirmation. */
+    data object Press : TextResult
     data object Uncertain : TextResult
 }
 
@@ -146,6 +148,15 @@ private fun permitted(step: JSONObject, view: JSONObject, turn: Asked.Revision):
         turn.said.any { value in it }
 }
 
+/** A plain tap on a named button that Joy leaves to the owner. Nobody is told to press what gives access or concerns security. */
+private fun ownersPress(step: JSONObject, view: JSONObject): Boolean {
+    if (step.getString("do") != "tap" || listOf("x", "y", "id2", "text").any(step::has)) return false
+    val field = view.optJSONArray("elements")?.optJSONObject(step.optInt("id") - 1) ?: return false
+    if (field.optString("head").isBlank() || field.optString("doubt").isNotEmpty() || field.optBoolean("uri")) return false
+    return listOf("head", "label").any { Hands.protectedAction(field.optString(it)) } &&
+        listOf("head", "label", "beside").none { restricted.containsMatchIn(field.optString(it)) }
+}
+
 /** One IO worker and one Agent across approvals. send must call the supplied guard inside the Hands lock. */
 internal class TextEngine(
     private val work: TextWork,
@@ -236,9 +247,10 @@ internal class TextEngine(
         val step = if (op == "act") {
             val batch = order.getJSONArray("steps")
             if (batch.length() != 1 || order.getInt("look") != seen.getInt("look") ||
-                order.optJSONArray("cleared")?.length() != 0 || !permitted(batch.getJSONObject(0), seen, turn))
-                throw Stop(TextResult.Blocked)
-            batch.getJSONObject(0)
+                order.optJSONArray("cleared")?.length() != 0) throw Stop(TextResult.Blocked)
+            val input = batch.getJSONObject(0)
+            if (!permitted(input, seen, turn)) throw Stop(if (ownersPress(input, seen)) TextResult.Press else TextResult.Blocked)
+            input
         } else order
         // Bind even an in-task open to a unique launcher. Don't clear a signed-in app's existing task.
         val opening = op == "launch" || step.optString("do") == "open"
