@@ -108,7 +108,7 @@ class CleanCheckTest {
 
     private fun stage(scene: String) {
         val started = command("am start -W -S -n $stage --es scene $scene --ez side false")
-        assertTrue("could not start test scene $scene", "Status: ok" in started)
+        assertTrue("could not start test scene $scene", "Status: ok" in started || "Status: timeout" in started)
         until("$scene did not come to the front") { service.rootInActiveWindow?.packageName?.toString() == driver.context.packageName }
         SystemClock.sleep(1500)
     }

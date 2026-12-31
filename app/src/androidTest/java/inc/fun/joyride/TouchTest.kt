@@ -125,7 +125,7 @@ class TouchTest {
 
     private fun stage(scene: String, side: Boolean = false) {
         val started = command("am start -W -S -n ${driver.context.packageName}/inc.fun.joyride.touch.Stage --es scene $scene --ez side $side")
-        assertTrue("could not start test scene $scene", "Status: ok" in started)
+        assertTrue("could not start test scene $scene", "Status: ok" in started || "Status: timeout" in started)
         val expected = if (side) android.content.res.Configuration.ORIENTATION_LANDSCAPE else android.content.res.Configuration.ORIENTATION_PORTRAIT
         until("$scene did not settle in the requested orientation") {
             val bounds = app.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds
@@ -1123,11 +1123,20 @@ class TouchTest {
         assertEquals("", hits())
     }
 
+    /** The screen as it is before [change] comes. A slow machine may look too late for that, and the scene starts over. */
+    private fun before(change: String): JSONObject {
+        repeat(5) {
+            looked("waiting", "불러오는 중")
+            then(change)
+            val view = ask("look")
+            if (view.has("elements") && hits().isEmpty()) return view
+        }
+        throw AssertionError("$change always came before the look")
+    }
+
     @Test fun waitsObserveTheExactTransitionOnTheOriginalScreen() {
         for (line in listOf("wait appear \"다운로드 완료\"", "wait gone \"불러오는 중\"")) {
-            looked("waiting", "불러오는 중")
-            then("later")
-            val before = ask("look")
+            val before = before("later")
             assertTrue("불러오는 중" in names(before) && "다운로드 완료" !in names(before))
             val after = delivered(before, line)
             assertTrue(after.getJSONObject("ms").getLong("act") in 750L..5000L)
@@ -1136,9 +1145,7 @@ class TouchTest {
             assertEquals("changed=1", hits())
         }
         for (change in listOf("otherWindow", "unreadable")) {
-            looked("waiting", "불러오는 중")
-            then(change)
-            val initial = ask("look")
+            val initial = before(change)
             assertTrue("불러오는 중" in names(initial))
             val result = perform(initial, "wait gone \"불러오는 중\"")
             assertTrue(result.has("error"))

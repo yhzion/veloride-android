@@ -1126,7 +1126,7 @@ public final class Stage extends Activity {
                 else if ("unreadable".equals(now.getStringExtra("scene"))) ((View) status.getParent()).setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
                 else status.setText("다운로드 완료");
                 count("changed");
-            }, 2000);
+            }, 3500);
             case "swap" -> {
                 cities[0].setText("부산");
                 cities[1].setText("서울");
