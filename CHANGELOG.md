@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.5
+
+- A delegated factual answer now gets one bounded retry when the model does not return exactly ANSWER or UNKNOWN. Before, a correct answer could be discarded as uncertain when the model added a colon, explanation, or repeated the answer.
+
 ## 0.10.4
 
 - A task from another app now waits while you look at something else, such as the app that asked for it. Return to the task's app within 2 minutes and Joy goes on from there. Before, the task ended as soon as you left.
