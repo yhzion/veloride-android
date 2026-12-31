@@ -729,9 +729,11 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
     phrase: (Sentence) -> String,
     private val record: Record? = null, before: List<Pair<String, List<String>>> = emptyList(),
     decide: ((JSONObject) -> String)? = null,
-    private val checking: (Asked.Revision, Boolean) -> Unit = { _, _ -> }, private val timing: (String) -> Unit = {},
+    private val checking: (Asked.Revision, Boolean) -> Unit = { _, _ -> },
     /** Where a text task stopped, for the phone's log: never a word of the screen, the request or an answer. */
-    private val note: (String) -> Unit = {}) {
+    private val note: (String) -> Unit = {},
+    // Stays last: a voice request passes it as the trailing lambda.
+    private val timing: (String) -> Unit = {}) {
     private var steering: Steering? = null
 
     // In these initializers the names mean the constructor's functions. Everything else goes through the guarded ones.

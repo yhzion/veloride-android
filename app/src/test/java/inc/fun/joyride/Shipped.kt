@@ -30,4 +30,4 @@ internal fun written(language: String, sentence: Sentence): String {
 internal fun Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean) -> String, record: Record? = null,
     before: List<Pair<String, List<String>>> = emptyList(), decide: ((JSONObject) -> String)? = null,
     checking: (Asked.Revision, Boolean) -> Unit = { _, _ -> }, timing: (String) -> Unit = {}) =
-    Agent(hands, ask, { written("ko", it) }, record, before, decide, checking, timing)
+    Agent(hands, ask, { written("ko", it) }, record, before, decide, checking, timing = timing)
