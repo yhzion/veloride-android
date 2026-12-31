@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.3
+
+- The filter in “Choose a model” now looks like the other fields of the app and lines up with the title and the models.
+- That list marks the model in use, and tells you when no model matches.
+
 ## 0.10.2
 
 - The Discord link and the credit line are gone from the Home screen. The credit to Joyride stays in the README.
