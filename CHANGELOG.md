@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.8
+
+- A question from another app could end without a result when Joy read a suggestion card, such as the sleep mode card among your alarms, as the first item. When the check now refuses such an answer, Joy writes it once more from a second reading of the screen, and the check runs again.
+- A question from another app no longer stops at once when the model repeats an explanation after naming the kind of request.
+
 ## 0.10.7
 
 - When a task from another app ends without a result, the phone's log now says at which step it stopped. Nothing from your screen, your request or the answer is written there.
