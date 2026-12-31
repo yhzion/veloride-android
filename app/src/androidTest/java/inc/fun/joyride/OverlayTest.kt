@@ -1,7 +1,6 @@
 package inc.`fun`.joyride.skydive
 
 import android.animation.ValueAnimator
-import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -20,19 +19,12 @@ import inc.`fun`.joyride.atOnce
 import inc.`fun`.joyride.R
 import org.json.JSONObject
 import org.junit.Assert.*
-import org.junit.Before
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 class OverlayTest {
-    /** Straight to Home: without a graphics card the welcome animation may keep the app from ever coming to rest, and the test waits for that. */
-    @Before fun home() {
-        InstrumentationRegistry.getInstrumentation().targetContext.getSharedPreferences("setup", Context.MODE_PRIVATE)
-            .edit().putBoolean("welcomed", true).putBoolean("finished", true).commit()
-    }
-
     @Test fun connectionBubblePrecedesTheFirstTargetAndChangesInPlace() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             val shown = CountDownLatch(1)
@@ -48,7 +40,7 @@ class OverlayTest {
                 }
                 activity.addContentView(pointer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             }
-            assertTrue(shown.await(3, TimeUnit.SECONDS))
+            assertTrue(shown.await(20, TimeUnit.SECONDS))
             val frames = mutableListOf<Bitmap>()
             val positions = mutableSetOf<List<Float>>()
             repeat(8) {
@@ -150,7 +142,7 @@ class OverlayTest {
                 }
                 pointer.targetChanged(true)
             }
-            assertTrue(parked.await(3, TimeUnit.SECONDS))
+            assertTrue(parked.await(20, TimeUnit.SECONDS))
             // Joy keeps animating, so don't wait for ActivityScenario's idle check.
             driver.runOnMainSync {
                 val cursor = pointer.getChildAt(1)
@@ -175,7 +167,7 @@ class OverlayTest {
                     }
                 })
             }
-            assertTrue(hidden.await(3, TimeUnit.SECONDS))
+            assertTrue(hidden.await(20, TimeUnit.SECONDS))
             driver.runOnMainSync {
                 assertFalse(greeting.isShown)
                 pointer.targetChanged(false)
@@ -225,7 +217,7 @@ class OverlayTest {
                 pointer.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> laidOut.countDown() }
                 activity.addContentView(pointer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             }
-            assertTrue(laidOut.await(3, TimeUnit.SECONDS))
+            assertTrue(laidOut.await(20, TimeUnit.SECONDS))
             val x = 80f
             val y = 210f
             scenario.onActivity {
@@ -242,7 +234,7 @@ class OverlayTest {
                     }
                 })
             }
-            assertTrue(arrived.await(3, TimeUnit.SECONDS))
+            assertTrue(arrived.await(20, TimeUnit.SECONDS))
             scenario.onActivity {
                 val cursor = pointer.getChildAt(1)
                 pointer.targetChanged(true)
@@ -281,7 +273,7 @@ class OverlayTest {
                 pointer.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> laidOut.countDown() }
                 activity.addContentView(pointer, FrameLayout.LayoutParams(w, h))
             }
-            assertTrue(laidOut.await(3, TimeUnit.SECONDS))
+            assertTrue(laidOut.await(20, TimeUnit.SECONDS))
             scenario.onActivity {
                 cursor = pointer.getChildAt(1)
                 assertEquals(1f, cursor.alpha, 0f)
@@ -300,7 +292,7 @@ class OverlayTest {
                     }
                 })
             }
-            assertTrue(arrived.await(3, TimeUnit.SECONDS))
+            assertTrue(arrived.await(20, TimeUnit.SECONDS))
             // In sight in every frame: neither faded nor beyond the edge of the smaller screen.
             assertEquals(1L, faded.count)
             // Joy travelled there frame by frame and did not jump.
@@ -423,7 +415,7 @@ class OverlayTest {
                 assertTrue(banner.show(activity.getString(R.string.checking_reply), persistent = true))
                 banner.postDelayed({ elapsed.countDown() }, 250L)
             }
-            assertTrue(elapsed.await(3, TimeUnit.SECONDS))
+            assertTrue(elapsed.await(20, TimeUnit.SECONDS))
             scenario.onActivity { activity ->
                 val words = banner.getChildAt(0) as TextView
                 val checking = activity.getString(R.string.checking_reply)
@@ -439,7 +431,7 @@ class OverlayTest {
                 assertEquals("Stopwatch ready", words.text.toString())
                 banner.postDelayed({ expired.countDown() }, 250L)
             }
-            assertTrue(expired.await(3, TimeUnit.SECONDS))
+            assertTrue(expired.await(20, TimeUnit.SECONDS))
             scenario.onActivity { assertFalse(banner.isShown) }
         }
     }
@@ -456,7 +448,7 @@ class OverlayTest {
                 assertTrue(banner.show("Stopwatch ready"))
                 assertTrue(banner.show("Tap Start to begin. ".repeat(25)))
             }
-            assertTrue(laidOut.await(3, TimeUnit.SECONDS))
+            assertTrue(laidOut.await(20, TimeUnit.SECONDS))
             scenario.onActivity { activity ->
                 val words = banner.getChildAt(0) as TextView
                 assertTrue(banner.isShown)

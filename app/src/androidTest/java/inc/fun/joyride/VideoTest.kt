@@ -24,6 +24,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
+import inc.`fun`.joyride.GO_HOME
 import inc.`fun`.joyride.MainActivity
 import inc.`fun`.joyride.NotOnCi
 import inc.`fun`.joyride.Recordings
@@ -225,7 +226,7 @@ class VideoTest {
             home?.close()
         } finally {
             for ((name, value) in settings) command(if (value.isEmpty() || value == "null") "settings delete secure $name" else "settings put secure $name $value")
-            command("input keyevent HOME")
+            command(GO_HOME)
             Recordings.record(app, chosen == true)
         }
     }

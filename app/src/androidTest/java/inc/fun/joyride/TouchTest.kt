@@ -15,6 +15,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import inc.`fun`.joyride.GO_HOME
 import inc.`fun`.joyride.MainActivity
 import inc.`fun`.joyride.Sentence
 import inc.`fun`.joyride.Told
@@ -110,7 +111,7 @@ class TouchTest {
             if (::home.isInitialized) home.close()
         } finally {
             for ((name, value) in found) command(if (value.isEmpty() || value == "null") "settings delete secure $name" else "settings put secure $name $value")
-            command("input keyevent HOME")
+            command(GO_HOME)
         }
     }
 
