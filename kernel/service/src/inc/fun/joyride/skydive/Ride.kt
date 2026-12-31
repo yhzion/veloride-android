@@ -106,7 +106,7 @@ object Ride {
                             Toast.makeText(ax, "Task paused. Return to $it to continue.", Toast.LENGTH_LONG).apply { show() }
                         }
                     }
-                })
+                }, note = { Log.i("TextTask", it) })
             while (isActive) {
                 val turn = work.next()
                 val result = try {
@@ -115,7 +115,8 @@ object Ride {
                     withContext(Dispatchers.IO) { engine.execute(wish, turn) }
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.i("TextTask", "failed: ${e.javaClass.simpleName}" + ((e as? ServerFailure)?.let { ", status ${it.status}, ${it.sentence?.told?.name.orEmpty()}" }.orEmpty()))
                     TextResult.Uncertain
                 }
                 if (text !== work) return@launch

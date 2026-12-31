@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.7
+
+- When a task from another app ends without a result, the phone's log now says at which step it stopped. Nothing from your screen, your request or the answer is written there.
+
 ## 0.10.6
 
 - The Clef 2 decision server and bridge token now stay saved until you choose Turn off. Before, saving the model server or choosing a model erased them. If they are already gone, enter them once more.

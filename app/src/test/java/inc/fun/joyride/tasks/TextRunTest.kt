@@ -1,5 +1,8 @@
 package inc.`fun`.joyride.skydive
 
+import inc.`fun`.joyride.Sentence
+import inc.`fun`.joyride.ServerFailure
+import inc.`fun`.joyride.Told
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -150,9 +153,10 @@ class TextRunTest {
         val plans = mutableListOf<String>()
         val actions = mutableListOf<String>()
         val checks = mutableListOf<String>()
+        val notes = mutableListOf<String>()
         private val engine = TextEngine(work, "example.owner", { readable && over == null }, { frameReadable }, ::send, ::ask, work::progress,
             front = { (over ?: pkg).ifEmpty { null } }, launcher = "example.launcher", moved = { movedAt }, now = { clock }, paused = paused::add,
-            nap = { clock += 80; onNap() })
+            nap = { clock += 80; onNap() }, note = notes::add)
 
         /** He looks at [app] for [ms] while the next step is planned. */
         fun leaves(app: String, ms: Long) {
@@ -265,6 +269,41 @@ class TextRunTest {
             else assertSame(TextResult.Uncertain, result)
             assertEquals(listOf("read"), rejected.checks)
         }
+    }
+
+    @Test fun aTextTaskNotesWhereItStoppedWithoutAnyContent() {
+        // Markers for everything that is private; none may reach the log.
+        fun phone() = Phone("Where is the Quokka meeting?").apply {
+            pkg = "example.ibex"; label = "Lynxlabel"; facts = "Meeting in Zebrahall"; observation = "OBSERVED: Meeting in Zebrahall"; plan = "say Zebrahall"
+            onView = { it.put("app", "Okapiapp") }
+        }
+        val secrets = listOf("Quokka", "ibex", "Lynxlabel", "Okapiapp", "Zebrahall", "Yakhall", "4271")
+        val moved = phone().apply { onView = { it.put("app", "Okapiapp"); if ("read" in checks) it.getJSONArray("texts").put(0, "Meeting in Yakhall") } }
+        val invented = phone().apply { plan = "say Zebrahall 4271" }
+        val malformed = phone().apply { observation = "Meeting in Zebrahall" }
+        val found = phone()
+        for ((run, reason) in listOf(moved to "screen differs: text 0", invented to "number not on screen", malformed to "screen read not in the asked form", found to null)) {
+            val result = run.execute()
+            if (reason == null) assertEquals("Zebrahall", (result as TextResult.Reply).text) else {
+                assertSame(reason, TextResult.Uncertain, result)
+                assertTrue("$reason: ${run.notes}", reason in run.notes)
+            }
+            assertTrue("${run.notes}", run.notes.lastOrNull()?.startsWith("ended ") == true)
+            for (note in run.notes) for (secret in secrets) assertFalse(note, note.contains(secret, ignoreCase = true))
+        }
+    }
+
+    @Test fun aModelFailureAfterATapIsNotedWithoutItsText() {
+        val phone = Phone("Open details").apply {
+            plan = "tap \"Details\""
+            onPlan = { if (plans.size == 2) throw ServerFailure(Sentence(Told.SERVER_TIMEOUT)) }
+        }
+        val result = phone.execute()
+        assertEquals(listOf("tap"), phone.actions)
+        assertSame(TextResult.Uncertain, result)
+        assertTrue("${phone.notes}", phone.notes.any { it.startsWith("model failed after a tap") })
+        assertTrue("${phone.notes}", phone.notes.last().startsWith("ended "))
+        for (note in phone.notes) assertFalse(note, note.contains("Details", ignoreCase = true))
     }
 
     @Test fun aMalformedAnswerVerdictIsRetriedWithoutAcceptingItsText() {
