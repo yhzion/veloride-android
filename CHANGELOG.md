@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.6
+
+- When a task from another app ends without a result, the phone's log now says at which step it stopped. Nothing from your screen, your request or the answer is written there.
+
 ## 0.10.5
 
 - A delegated factual answer now gets one bounded retry when the model does not return exactly ANSWER or UNKNOWN. Before, a correct answer could be discarded as uncertain when the model added a colon, explanation, or repeated the answer.
