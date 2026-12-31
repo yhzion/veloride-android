@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.1
+
+- A task from another app that asks for a fact, such as the time of an alarm, now gets an answer. Before, it often ended without a result.
+- When a task from another app has ended, was declined or was cancelled, Veloride stops sharing the screen at once and is ready for the next one. Before, it showed “Working” for up to 90 seconds.
+- Joy still leaves confirmation buttons to you. A task that stops at one now tells the other app that you have to press it.
+
 ## 0.10.0
 
 - The model picker can be filtered by model name, so a long server list can be narrowed down before choosing.

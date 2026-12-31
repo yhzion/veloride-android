@@ -39,10 +39,11 @@ internal class TaskSession(
         var seq = 1
         var steps = 0
         var reply: String? = null
+        var press = false
         var approved = emptyList<String>()
 
         fun status() = envelope().put("id", id).put("rev", rev).put("seq", seq).put("steps", steps)
-            .put("state", state.wire).put("text", reply).toString()
+            .put("state", state.wire).put("text", reply).put("reason", if (press) "press" else null).toString()
     }
 
     private val began = now()
@@ -56,6 +57,9 @@ internal class TaskSession(
         private set
 
     fun invitation() = checkNotNull(invitation)
+
+    /** The task has ended. All that is left is for its client to read how. */
+    val over get() = task?.state?.terminal == true
 
     fun expire(): Boolean {
         val at = now()
@@ -160,6 +164,10 @@ internal class TaskSession(
         when (result) {
             TextResult.Verified -> transition(current, State.VERIFIED)
             TextResult.Blocked -> transition(current, State.BLOCKED)
+            TextResult.Press -> {
+                current.press = true
+                transition(current, State.BLOCKED)
+            }
             TextResult.Uncertain -> transition(current, State.UNCERTAIN)
             is TextResult.Reply -> {
                 val text = result.text

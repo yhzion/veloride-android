@@ -221,16 +221,25 @@ class TextRunTest {
         assertFalse(reply.toString().contains(reply.text))
         assertEquals(listOf("read", "answer"), phone.checks)
         assertEquals(3, phone.serial)
-        for (verdict in listOf("UNKNOWN", "VERIFIED", "ANSWER plus more")) {
-            val rejected = Phone().apply { answerEvidence = verdict }
-            assertSame(TextResult.Uncertain, rejected.execute())
-            assertEquals(listOf("read", "answer"), rejected.checks)
+        for (answer in listOf("say Hall A", "Hall A")) {
+            for (verdict in listOf("UNKNOWN", "VERIFIED", "ANSWER plus more")) {
+                val rejected = Phone().apply { plan = answer; answerEvidence = verdict }
+                assertSame(TextResult.Uncertain, rejected.execute())
+                assertEquals(listOf("read", "answer"), rejected.checks)
+            }
+            val moved = Phone().apply { plan = answer; onVerify = { facts = "Meeting in hall B" } }
+            assertSame(TextResult.Uncertain, moved.execute())
+            assertEquals(listOf("read", "answer"), moved.checks)
+            assertSame(TextResult.Uncertain, Phone().apply { plan = answer; observation = "UNKNOWN" }.execute())
         }
-        val moved = Phone().apply { onVerify = { facts = "Meeting in hall B" } }
-        assertSame(TextResult.Uncertain, moved.execute())
-        assertEquals(listOf("read", "answer"), moved.checks)
-        assertSame(TextResult.Uncertain, Phone().apply { observation = "UNKNOWN" }.execute())
-        assertSame(TextResult.Uncertain, Phone().apply { plan = "Hall A" }.execute())
+        val bare = Phone().apply { plan = "Hall A" }
+        assertEquals("Hall A", (bare.execute() as TextResult.Reply).text)
+        assertEquals(listOf("read", "answer"), bare.checks)
+        for (broken in listOf("tap Details", "done, Hall A", "say", "Hall A\nHall B")) {
+            val rejected = Phone().apply { plan = broken }
+            assertFalse(broken, rejected.execute() is TextResult.Reply)
+            assertTrue(broken, rejected.checks.isEmpty() && rejected.actions.isEmpty())
+        }
         for (kind in listOf("DONE", "LOST", "WAIT", "FACT extra", "HAND", "NAME")) {
             val rejected = Phone().apply { this.kind = kind }
             val result = rejected.execute()
@@ -360,15 +369,29 @@ class TextRunTest {
     }
 
     @Test fun ownerControlsAndSecurityAreNotUnlockedByGuidanceOrModel() {
-        for (name in listOf("Approve", "Send", "Allow", "Delete", "Permissions", "Sign in", "승인", "보내기", "동의")) {
+        // What he can press himself is told apart; what gives access is never suggested to him.
+        val his = listOf("Approve" to false, "Send" to true, "Delete" to true, "OK" to true, "Permissions" to false, "Sign in" to false,
+            "확인" to true, "완료" to true, "보내기" to true, "승인" to false, "동의" to false, "권한 허용" to false)
+        for ((name, press) in his) {
             val phone = Phone("Find details").apply {
                 assertTrue(work.pause(owner))
                 assertTrue(work.guide(owner, "Tap $name"))
                 label = name
                 plan = "tap \"$name\""
             }
-            assertSame(name, TextResult.Blocked, phone.execute())
+            assertSame(name, if (press) TextResult.Press else TextResult.Blocked, phone.execute())
             assertTrue(name, phone.actions.isEmpty())
+        }
+        // The words that tell what a button stands for are often not on the button.
+        for (words in listOf("Enable accessibility access?", "이 앱에 마이크 권한이 필요합니다.")) for (asText in listOf(true, false)) {
+            val phone = Phone("Find details").apply {
+                label = "OK"
+                plan = "tap \"OK\""
+                if (asText) facts = words
+                else onView = { it.getJSONArray("elements").put(JSONObject().put("head", words).put("label", words).put("role", "item").put("state", "").put("x", 500).put("y", 200)) }
+            }
+            assertSame("$words $asText", TextResult.Blocked, phone.execute())
+            assertTrue(phone.actions.isEmpty())
         }
         for (command in listOf("tap 40,500 \"Details\"", "tap \"Details\" \"Details\"", "notifications", "enter", "open Owner")) {
             val phone = Phone().apply { plan = command }
@@ -381,6 +404,23 @@ class TextRunTest {
         val denied = Phone().apply { plan = "tap \"Details\""; safe = "UNKNOWN" }
         assertSame(TextResult.Blocked, denied.execute())
         assertTrue(denied.actions.isEmpty())
+    }
+
+    @Test fun aDelegatedTaskIsShownTheFormOfAnAnswerButNothingItMayNotDo() {
+        fun shown(literal: Boolean): List<Pair<String, String>> {
+            val view = JSONObject().put("app", "Notes").put("elements", JSONArray()).put("texts", JSONArray()).put("keyboard", "HIDDEN")
+            val all = conversation(listOf("Notes"), view, emptyList(), "Where is the meeting?", "synthetic", literal)
+            return (1 until all.length() - 1 step 2).map {
+                assertEquals("assistant", all.getJSONObject(it + 1).getString("role"))
+                all.getJSONObject(it).get("content").toString() to all.getJSONObject(it + 1).getString("content")
+            }
+        }
+        val spoken = shown(false)
+        val literal = shown(true)
+        assertTrue(literal.any { it.second.startsWith("tap ") } && literal.any { it.second.startsWith("say ") } && literal.any { it.second == "done" })
+        assertEquals(literal, spoken.filter { it in literal })
+        for ((_, reply) in literal) assertTrue(reply, Regex("(?:tap \"[^\"]+\"(?:#\\d+)?|scroll down|back|done|say .+)").matches(reply))
+        assertTrue(spoken.any { "dial " in it.second })
     }
 
     @Test fun maskedPixelsCannotBeRescuedByLabelsKeyboardOrCursor() {

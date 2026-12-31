@@ -23,6 +23,8 @@ internal class TextTask(context: Context, private val server: TaskServer) : Text
     private fun locked() = lock.isKeyguardLocked || lock.isDeviceLocked
     private val main = Handler(Looper.getMainLooper())
     private val session = TaskSession(this, SystemClock::elapsedRealtime, ::showReview, ::stop, ::locked)
+    /** The screen is shared for this task. That ends with the task; the server stays for its client to read how it ended. */
+    private var riding = false
     private val check = object : Runnable {
         override fun run() {
             if (current !== this@TextTask) return
@@ -33,10 +35,12 @@ internal class TextTask(context: Context, private val server: TaskServer) : Text
     fun invitation() = "vr1:${server.address}:${server.port}:${server.pin}:${session.invitation()}"
 
     fun share(consent: Intent): Boolean {
-        if (current != null || Ride.active || session.expire()) return false
+        if (current?.riding == true || Ride.active || session.expire()) return false
+        current?.close()
         current = this
+        riding = true
         if (!Ride.shareText(consent, this)) {
-            closed()
+            close()
             return false
         }
         main.post(check)
@@ -64,15 +68,23 @@ internal class TextTask(context: Context, private val server: TaskServer) : Text
     override fun finished(result: TextResult) = session.finished(result)
 
     private fun showReview() {
-        if (current === this) pending.value = session.review
+        if (current !== this) return
+        pending.value = session.review
+        // Later, not within the call that has just ended the task.
+        if (session.over) main.post { if (riding) Ride.end() }
     }
 
     private fun stop() {
-        if (current === this) Ride.end()
-        closed()
+        if (riding) Ride.end()
+        close()
     }
 
     override fun closed() {
+        riding = false
+        if (!session.over) close()
+    }
+
+    private fun close() {
         session.close()
         main.removeCallbacks(check)
         if (current === this) {

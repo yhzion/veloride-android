@@ -94,6 +94,9 @@ private val EXAMPLES = listOf(
     listOf("App in front: 여행\nElements:\nitem \"제주행\" (3월 2일 오전 9시) @500,200", "1. open 여행 -> done", "제주 가는 비행기 언제야?", "say 3월 2일 오전 9시예요."),
 )
 
+/** A delegated task takes one listed step at a time and its words literally: no example of several steps, a point or a misheard name. */
+private val TEXT_EXAMPLES = EXAMPLES.filter { (_, done, asked, reply) -> '\n' !in reply && "zoom" !in done && asked != "나디오 실행해 줘" }
+
 private const val NAME = "\"[^\"\\n]*\"(?:#\\d+)?"
 /** A name may come with what it is next to, as elements and steps are told. */
 private const val NEIGHBOUR = " \\(next to (?:[^\"\\n()]|\\([^\"\\n()]*\\))*\\)"
@@ -512,7 +515,8 @@ private fun turn(screen: String, steps: String, request: String, image: String? 
 
 internal fun conversation(apps: List<String>, view: JSONObject, steps: List<String>, request: String, image: String, literal: Boolean = false): JSONArray {
     val all = JSONArray().put(message("system", (if (literal) TEXT_HOW else HOW) + apps.joinToString()))
-    if (!literal) for ((screen, done, asked, reply) in EXAMPLES) all.put(turn(screen, done, asked)).put(message("assistant", reply))
+    for ((screen, done, asked, reply) in if (literal) TEXT_EXAMPLES else EXAMPLES)
+        all.put(turn(screen, done, asked)).put(message("assistant", reply))
     return all.put(turn(describe(view), steps.withIndex().joinToString("\n") { "${it.index + 1}. ${it.value}" }.ifEmpty { "(none)" },
         if (literal) request else actionRequest(request), image))
 }
@@ -1167,7 +1171,9 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
             // Where he has to press himself, saying so is the end.
             if (said != null) {
                 val screen = view
-                if (textOnly && !answer.trimStart().startsWith("say ")) return unconfirmed()
+                // Models often leave out `say`. One plain line is an answer, and every check below still applies; a broken command is none.
+                val bare = answer.trim()
+                if (textOnly && !bare.startsWith("say ") && ('\n' in bare || begins.containsMatchIn(bare))) return unconfirmed()
                 // After a press that got no answer here, giving up needs no proof: what is told instead is known. Any other reply is checked.
                 val early = if (unanswered > 0) verdict(wish, said) else null
                 if (current() !== turn) return@repeat
