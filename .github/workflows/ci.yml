@@ -92,3 +92,39 @@ jobs:
 
       - name: Backend swap and rollback rehearsal
         run: /usr/bin/python3.12 backend/deploy/rehearse.py
+
+  # Beside the other checks, on a machine of its own: the emulator needs all of it, and neither waits for the other.
+  screens:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GOTOOLCHAIN: auto
+    steps:
+      - name: Require GitHub hosting before checkout
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Prepare JDK 21, Android SDK 37 and the emulator
+        run: |
+          export JAVA_HOME="${JAVA_HOME_21_X64:?}"
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME/bin" >> "$GITHUB_PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;36.0.0' \
+            emulator 'system-images;android-36;google_apis_playstore;x86_64' > /dev/null
+          # Without it the emulator starts all the same, but is far too slow.
+          sudo chmod 666 /dev/kvm
+          test -w /dev/kvm
+
+      - name: Screen tests
+        run: |
+          status=0
+          ./gradlew --no-daemon --no-build-cache --console=plain emulatorDebugAndroidTest \
+            -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect || status=$?
+          find app/build/outputs/androidTest-results -maxdepth 6 | head -40
+          head -c 1500 "$(find app/build/outputs/androidTest-results -name 'TEST-*.xml' | head -1)"
+          python3 scripts/screen-results.py app/build/outputs/androidTest-results
+          exit "$status"
