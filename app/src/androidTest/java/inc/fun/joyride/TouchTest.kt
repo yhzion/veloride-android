@@ -2,10 +2,15 @@ package inc.`fun`.joyride.skydive
 
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.UiAutomation
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Resources
 import android.graphics.Bitmap
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.test.core.app.ActivityScenario
@@ -18,6 +23,7 @@ import inc.`fun`.joyride.written
 import inc.`fun`.joyride.Tailnet
 import inc.`fun`.joyride.TailnetState
 import inc.`fun`.joyride.skydive.names as controlNames
+import inc.`fun`.joyride.touch.Stage
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
@@ -497,20 +503,23 @@ class TouchTest {
 
     @Test fun stoppingDuringAScrollLiftsTheOriginalContact() {
         val view = looked("rows", "Row 1")
-        val worker = java.util.concurrent.FutureTask {
-            val until = SystemClock.elapsedRealtime() + 2500
-            while (SystemClock.elapsedRealtime() < until) {
-                val row = positions().getJSONObject("Row")
-                if (row.getInt("moves") > 0 && row.getInt("ups") == 0) {
-                    SkydiveWindows.instance!!.hands.halt()
-                    return@FutureTask true
-                }
+        // The stage tells of the first movement. The drag takes 280 ms, and asking the shell for it can take longer.
+        val halted = java.util.concurrent.CountDownLatch(1)
+        val moved = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                SkydiveWindows.instance!!.hands.halt()
+                halted.countDown()
             }
-            false
         }
-        Thread(worker).start()
-        val result = scroll(view, "down 200,500")
-        assertTrue("did not interrupt the drag", worker.get())
+        val thread = HandlerThread("moved").apply { start() }
+        app.registerReceiver(moved, IntentFilter(Stage.MOVED), null, Handler(thread.looper), Context.RECEIVER_EXPORTED)
+        val result = try {
+            scroll(view, "down 200,500")
+        } finally {
+            app.unregisterReceiver(moved)
+            thread.quitSafely()
+        }
+        assertEquals("did not interrupt the drag", 0L, halted.count)
         assertTrue("stopped" in result.optString("error") || "stopped" in result.optString("refused"))
         val all = positions()
         val row = all.getJSONObject("Row")

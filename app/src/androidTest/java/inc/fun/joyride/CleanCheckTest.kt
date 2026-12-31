@@ -157,10 +157,12 @@ class CleanCheckTest {
             it.startActivity(Intent().setClassName(driver.context.packageName, "inc.fun.joyride.touch.Stage").putExtra("scene", "privateEdit")
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT))
         }
-        SystemClock.sleep(3000)
         fun window(pkg: String) = service.windows.firstOrNull {
             it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.root?.packageName?.toString() == pkg
         }
+        // A slow machine takes a while to split the screen.
+        for (i in 1..150) if (window(app.packageName) == null || window(driver.context.packageName) == null) SystemClock.sleep(100) else break
+        SystemClock.sleep(1500)
         assumeTrue("no split screen here", window(app.packageName) != null && window(driver.context.packageName) != null)
         val mine = Rect().also { window(app.packageName)!!.getBoundsInScreen(it) }
         command("input tap ${mine.centerX()} ${mine.centerY()}")

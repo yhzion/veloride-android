@@ -3,6 +3,7 @@ package inc.fun.joyride.touch;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -39,6 +40,9 @@ import org.json.JSONObject;
  * read with {@code dumpsys activity}. Java only: the test package has no Kotlin library of its own.
  */
 public final class Stage extends Activity {
+    /** Tells the app under test that a list was moved for the first time. */
+    public static final String MOVED = "inc.fun.joyride.touch.MOVED";
+
     private final Map<String, Integer> counts = new TreeMap<>();
     private PopupWindow sheet;
     private Dialog dialog;
@@ -657,7 +661,10 @@ public final class Stage extends Activity {
             if (lastY != y) lastMove = e.getEventTime();
             lastY = y;
             switch (e.getActionMasked()) {
-                case MotionEvent.ACTION_MOVE -> moves++;
+                case MotionEvent.ACTION_MOVE -> {
+                    if (moves++ == 0) sendBroadcast(new Intent(MOVED).setPackage(getPackageName().replaceFirst("\\.test$", ""))
+                        .addFlags(Intent.FLAG_RECEIVER_FOREGROUND));
+                }
                 case MotionEvent.ACTION_CANCEL -> cancels++;
                 case MotionEvent.ACTION_UP -> {
                     ups++;

@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -58,6 +59,7 @@ class OverlayTest {
             }
             assertEquals(1, positions.size)
             if (ValueAnimator.areAnimatorsEnabled()) assertTrue(frames.any { !it.sameAs(frames.first()) })
+            var greeted = 0L
             scenario.onActivity {
                 val words = bubble.getChildAt(0) as TextView
                 val connecting = words.context.atOnce(Told.CONNECTING)
@@ -69,15 +71,19 @@ class OverlayTest {
                 pointer.targetChanged(false)
                 assertTrue(bubble.isShown)
                 pointer.targetChanged(true)
+                greeted = SystemClock.uptimeMillis()
                 pointer.greet()
                 assertTrue(bubble.isShown)
                 assertEquals("Let's ride!", words.text.toString())
             }
-            // The reading interval starts after the persistent connection message.
-            Thread.sleep(2700)
-            scenario.onActivity { assertTrue(bubble.isShown) }
-            Thread.sleep(1000)
-            scenario.onActivity { assertFalse(bubble.isShown) }
+            // The reading interval starts after the persistent connection message. A slow machine may look late: measure it.
+            var gone = false
+            while (!gone && SystemClock.uptimeMillis() - greeted < 10_000) {
+                Thread.sleep(50)
+                scenario.onActivity { gone = !bubble.isShown }
+            }
+            val read = SystemClock.uptimeMillis() - greeted
+            assertTrue("The greeting was gone: $gone, after $read ms", gone && read >= 2700)
         }
     }
 
