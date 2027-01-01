@@ -361,7 +361,9 @@ internal fun understand(reply: String, view: JSONObject, turn: Asked.Revision? =
             }
             type -> {
                 val field = id(g[1])
-                val value = if (turn == null) g[2] else addressValue(elements[field - 1], g[2], turn.words, turn.originals)
+                // The format gives TEXT bare, but a model may quote it as it quotes names. Quotes the owner said stay.
+                val text = if (g[2].count { it == '"' } == 2 && turn?.words?.contains(g[2]) != true) g[2].removeSurrounding("\"") else g[2]
+                val value = if (turn == null) text else addressValue(elements[field - 1], text, turn.words, turn.originals)
                 steps += Step(order("type", "id" to field, "text" to value), "type ${g[1]} $value")
             }
             scroll -> {
@@ -1207,7 +1209,10 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
             record?.add("step", "app" to view.getString("app"), "screen" to describe(view).take(1500), "asked" to wish, "thinking" to thinking,
                 "model" to answer, "ms" to ms(began))
             if (current() !== turn) return@repeat
-            val proposal = understand(answer, view, turn) { apps }
+            var proposal = understand(answer, view, turn) { apps }
+            // A task from another app never sends Enter. Typed text is already in the field, so the plan goes on instead of the task ending.
+            if (textOnly && proposal.steps.singleOrNull()?.order?.optString("do") == "enter")
+                proposal = Reply(wrong = "enter is not available in this task. Typed text is already in the field; go on with the next control")
             if (textOnly && (proposal.steps.size > 1 || proposal.say == null && '\n' in answer.trim() ||
                     proposal.done && answer.trim() != "done")) return blocked("batch".also { note("plan not one command") })
             // A batch must not bypass a pending count check or replay an unread press.

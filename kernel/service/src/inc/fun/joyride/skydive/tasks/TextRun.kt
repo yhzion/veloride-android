@@ -116,6 +116,10 @@ private val restricted = Regex(
 
 private val possibleCode = Regex("""(?<!\d)\d{3}[- ]?\d{3,}(?!\d)""")
 
+/** A button that keeps what was filled in is the owner's too: a task from another app may have filled it in wrong. */
+private val keeps = Regex("""(?:.*저장(?:하기)?|저장(?:하고| 후| 및) .*|save(?: .*)?)""", RegexOption.IGNORE_CASE)
+private fun keeping(field: JSONObject) = listOf("head", "label").any { keeps.matches(field.optString(it).trim()) }
+
 internal fun textPackageAllowed(pkg: String, own: String) = pkg.isNotBlank() && pkg != own && pkg != "android" &&
     pkg != "com.android.systemui" && !pkg.endsWith(".permissioncontroller") && !pkg.endsWith(".packageinstaller") &&
     !pkg.endsWith(".settings")
@@ -141,7 +145,7 @@ private fun permitted(step: JSONObject, view: JSONObject, turn: Asked.Revision):
         val words = field.optString(key)
         if (Hands.protectedAction(words) || restricted.containsMatchIn(words)) return false
     }
-    if (op == "tap") return !step.has("text")
+    if (op == "tap") return !step.has("text") && !keeping(field)
     val value = step.optString("text")
     // No transfer of screen content to an input. A value must come from the approved wording itself.
     return field.optString("role") == "input" && validText(value) && !credentials.containsMatchIn(value) &&
@@ -155,7 +159,7 @@ private fun ownersPress(step: JSONObject, view: JSONObject): Boolean {
     val field = view.optJSONArray("elements")?.optJSONObject(step.optInt("id") - 1) ?: return false
     if (field.optString("head").isBlank() || field.optString("doubt").isNotEmpty() || field.optBoolean("uri")) return false
     val texts = view.getJSONArray("texts")
-    return listOf("head", "label").any { Hands.protectedAction(field.optString(it)) } &&
+    return (keeping(field) || listOf("head", "label").any { Hands.protectedAction(field.optString(it)) }) &&
         view.list("elements").none { e -> listOf("head", "label", "beside").any { restricted.containsMatchIn(e.optString(it)) } } &&
         (0 until texts.length()).none { restricted.containsMatchIn(texts.getString(it)) }
 }
