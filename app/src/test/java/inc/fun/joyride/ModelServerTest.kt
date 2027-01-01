@@ -1,5 +1,6 @@
 package inc.`fun`.joyride
 
+import inc.`fun`.joyride.skydive.requestRoute
 import inc.`fun`.joyride.skydive.written
 import org.junit.Assert.*
 import org.json.JSONArray
@@ -53,6 +54,18 @@ class ModelServerTest {
             assertFalse(other.has("top_p") || other.has("top_k") || other.has("min_p"))
             if (supportsDirect && !think) assertFalse(other.has("reasoning_effort"))
             else assertEquals(if (think) "medium" else "low", other.getString("reasoning_effort"))
+        }
+    }
+
+    @Test fun onlyFlashReasonsMoreAboutWhetherToOnlyOpenAnApp() {
+        var asked: JSONArray? = null
+        requestRoute("지도 열어서 집으로 안내해 줘") { asked = it; "TASK" }
+        val question = asked!!
+        for (model in listOf("dmvm-flash", "local/dmvm-flash")) for (supportsDirect in listOf(false, true))
+            assertEquals("medium", modelRequest(model, supportsDirect, question, false).getString("reasoning_effort"))
+        for (model in listOf("local/dmvm-nano", "other/dmvm-flash", "cloud/test")) {
+            assertEquals("low", modelRequest(model, false, question, false).getString("reasoning_effort"))
+            assertFalse(modelRequest(model, true, question, false).has("reasoning_effort"))
         }
     }
 

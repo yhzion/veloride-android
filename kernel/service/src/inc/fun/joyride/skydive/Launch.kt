@@ -4,7 +4,7 @@ import org.json.JSONArray
 import java.lang.Character.UnicodeScript
 import java.text.Normalizer
 
-private const val ROUTE = """Decide what the owner wants a phone assistant to do. One line only, in any language:
+internal const val ROUTE = """Decide what the owner wants a phone assistant to do. One line only, in any language:
 APP name — Only open, show or switch to an app. Copy the complete name exactly as spoken, even if unfamiliar. A category or tool followed by 앱 counts as a name. Leave out articles, the word app or 앱, and object particles 을 or 를. Keep the final 로 of a short name, whether it starts in Korean or Latin script. Never shorten a mixed-script word to one letter. Do not translate or correct it.
 MEDIA_PANEL — The whole request is to pause or stop the currently playing media, without selecting an app, a particular recording, or a different output; also use this when the owner explicitly asks to pause it through the notification shade without adding any other goal.
 TASK — Any other goal: a question, a command in an app, closing or stopping an app, opening a page or item, changing a system feature, playing content or starting an activity. This includes a request with more to do after opening an app.
