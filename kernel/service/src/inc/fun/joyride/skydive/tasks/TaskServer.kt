@@ -109,11 +109,12 @@ internal class TaskServer private constructor(
         }
     }
 
-    @Synchronized fun serve(exchange: (String) -> String, onLost: () -> Unit) {
+    @Synchronized fun serve(exchange: (String) -> String, onLost: () -> Unit): Boolean {
         check(this.onLost == null)
         this.onLost = onLost
         if (!closed) acceptor = thread(isDaemon = true, name = "Task listener") { accept(exchange) }
         else if (lost) thread(isDaemon = true, name = "Task lost", block = onLost)
+        return !closed
     }
 
     private fun live(): Boolean {

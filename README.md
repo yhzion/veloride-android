@@ -70,6 +70,18 @@ Generate `id` before starting: 16 random bytes written as 32 lowercase hex digit
 
 `approval`, `guidance` and `sharing` require a decision on the receiving phone about a task, clarification or outgoing answer respectively. `running` includes verification. It also lasts while the owner has opened another app: the task waits up to 2 minutes for its own app to return to the front, then ends as `blocked`. If the owner leaves just after an input was sent, the task looks at its result once the app is back and never sends the input again. When it is not certain that the input was sent, the task ends as `uncertain` or `blocked`. Terminal states are `verified` (observed completion), `reply` (a checked answer the owner agreed to share), `blocked`, `uncertain`, `cancelled` and `declined`. An error has only `v` and `error`: `invalid`, `denied`, `busy`, `stale` or `unavailable`. Repeated failed authentication ends the session. If a response is lost, query status or cancel with the original ID. Never repeat a change, switch devices or assume success on loss of contact. Check the app before starting another task.
 
+#### Velody same-phone handoff v1
+
+On the same phone, Velody can ask for one task without a manual invitation. Check the exact request, account, destination and privacy on the sheet. **Allow once** approves that request and returning its checked answer to Velody. Only if the sheet says so, Velody also sends the answer to your PC to read aloud. People nearby can hear it. Android still asks to share the whole display with Veloride for **every** task. Tap the ongoing notification to stop. Android can hide notifications if they are disabled; the screen-sharing control also stops the task.
+
+Only `io.github.yhzion.velody` and `io.github.yhzion.veloride` with the pinned release certificates can pair this way. Debug builds pair only with their `.debug` counterparts signed with the same key. Both the launching app and the activity receiving the result must be Velody. Other clients use the text task API above.
+
+Start `io.github.yhzion.veloride.action.HAND_OFF_TASK` for a result with category `DEFAULT`, `setPackage` set to the matching Veloride package, identity sharing enabled in the activity options and no `NEW_TASK`. Supply only `v` (Int `1`), `text` (String, exact v1 goal), `launch` (String, fresh 32 lowercase hex digits) and `spoken` (Boolean, whether the answer may go to the PC for speech). The question expires after 90 seconds.
+
+`RESULT_OK` returns `launch` and `invitation` (a private loopback `vr1:` invitation). `RESULT_CANCELED` returns `launch` and `reason` (`declined`, `share`, `busy`, `setup`, `locked`, `invalid` or `expired`); an unproven caller gets no extras. Treat a missing, stale or malformed result as cancellation. Never save or log the invitation.
+
+Use the same TLS protocol. Claim and `start` within 15 seconds of session creation, with the exact text shown, including whitespace. A different goal ends access. Nothing runs until `start`. A successful start goes straight to `running` from Home. Each `guide` needs a separate approval of the exact clarification in Velody for this task and revision; it resumes `running` with the next `rev`. A checked answer goes straight to `reply`. Sharing stops before Velody comes forward for the answer. `blocked` with `reason: press` leaves the form in front for you. These exceptions to the review steps do not apply to manual or remote sessions.
+
 #### Local diagnostics over adb
 
 A computer connected over adb can send text during an idle, already-approved sharing session. Start sharing from Veloride first; adb cannot approve or start sharing. The sender needs Android’s `DUMP` permission.

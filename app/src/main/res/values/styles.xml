@@ -10,6 +10,24 @@
         <item name="android:windowBackground">@drawable/dialog_panel</item>
         <item name="android:colorAccent">#67B3FF</item>
     </style>
+    <style name="LocalTask" parent="App">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:windowDisablePreview">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
+    <style name="TaskSheet" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowMinWidthMajor">0dp</item>
+        <item name="android:windowMinWidthMinor">0dp</item>
+        <item name="android:windowAnimationStyle">@style/TaskSheetMotion</item>
+        <item name="android:colorAccent">#7CD6F4</item>
+        <item name="android:backgroundDimAmount">0.4</item>
+    </style>
+    <style name="TaskSheetMotion">
+        <item name="android:windowEnterAnimation">@anim/task_sheet_enter</item>
+    </style>
     <style name="App" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">#000000</item>
         <item name="android:colorAccent">@color/joyride_blue</item>

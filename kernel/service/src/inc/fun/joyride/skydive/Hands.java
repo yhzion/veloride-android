@@ -161,6 +161,8 @@ final class Hands implements AutoCloseable {
     private JSONObject ms;
     /** The ticket of the voice order under way; null for every other order. */
     private DispatchGate.Ticket order;
+    /** Set only inside a single synchronized text order. Also covers the readback inside an act. */
+    private String avoid;
     /** Input of the step under way has gone to the phone. */
     private boolean delivered;
     /** What came of an interrupted order is being looked at: once, without waiting, and the hold does not end that. */
@@ -458,6 +460,11 @@ final class Hands implements AutoCloseable {
 
     /** The last word before a call that changes something on the phone. Nothing that waits may come between the two. */
     private void grant() throws Held {
+        if (avoid != null) {
+            ax.clearCache();
+            AccessibilityNodeInfo root = ax.getRootInActiveWindow(0);
+            if (stopped || root == null || root.getPackageName() == null || avoid.contentEquals(root.getPackageName())) throw new Held();
+        }
         if (order != null && !order.grant()) throw new Held();
     }
 
@@ -566,6 +573,12 @@ final class Hands implements AutoCloseable {
         return carryOut(in, null);
     }
 
+    synchronized JSONObject askText(JSONObject in, String client) {
+        avoid = client;
+        try { return carryOut(in, null); }
+        finally { avoid = null; }
+    }
+
     /**
      * A voice order: once {@code ticket} is overtaken nothing more of it reaches the phone. The answer then has
      * {@code held} and {@code did}, the number of steps that went, and what is known of what came of those.
@@ -622,7 +635,7 @@ final class Hands implements AutoCloseable {
                     case "start" -> {
                         capture();
                         begin();
-                        leave();
+                        if (avoid == null) leave();
                         if (in.optBoolean("look", true)) look(out);
                     }
                     case "greet" -> {
@@ -680,8 +693,10 @@ final class Hands implements AutoCloseable {
         stopped = false;
         forget();
         boolean[] redraw = new boolean[1];
+        boolean quiet = avoid != null;
         onMain(() -> {
-            if (overlays == null) overlays = new SkydiveOverlays(ax, MESSAGE_MS);
+            if (overlays != null && overlays.getQuiet() != quiet) closeOverlays();
+            if (overlays == null) overlays = new SkydiveOverlays(ax, MESSAGE_MS, quiet);
             told++;
             redraw[0] = overlays.begin();
         });
@@ -704,7 +719,8 @@ final class Hands implements AutoCloseable {
         forget();
         onMain(() -> {
             told++;
-            if (overlays == null) overlays = new SkydiveOverlays(ax, MESSAGE_MS); else overlays.connect();
+            if (overlays != null && overlays.getQuiet()) closeOverlays();
+            if (overlays == null) overlays = new SkydiveOverlays(ax, MESSAGE_MS, false); else overlays.connect();
         });
     }
 
@@ -751,6 +767,7 @@ final class Hands implements AutoCloseable {
             AccessibilityWindowInfo window = root == null ? null : root.getWindow();
             String app = root == null ? "" : String.valueOf(root.getPackageName());
             boolean own = app.equals(ax.getPackageName());
+            if (app.equals(avoid)) throw new Refused("the calling app is in front");
             if (window != null && !own && SkydiveWindowsKt.navigationAllowed(window.getType(), app, root)) return root;
             // While a screen is being built, its window or its content is missing for a moment.
             long waited = SystemClock.elapsedRealtime() - began;
@@ -816,6 +833,10 @@ final class Hands implements AutoCloseable {
             if (observed == null) ax.clearCache();
             AccessibilityNodeInfo live = observed == null ? front() : currentRoot(observed);
             WindowSnapshot after = snapshot(windowListChanges, live.getWindowId(), now.area, listedWindows());
+            if (avoid != null && after.entries.stream().anyMatch(w ->
+                    w.type == AccessibilityWindowInfo.TYPE_APPLICATION && w.id != now.window)) {
+                throw new Refused("another application window is visible");
+            }
             if (shot == null || live.getWindowId() != now.window || !now.app.equals(String.valueOf(live.getPackageName()))
                     || now.windowVersion != windowChanges || !area().equals(now.area)) {
                 if (observed == null && SystemClock.elapsedRealtime() < until) continue;
@@ -1097,6 +1118,7 @@ final class Hands implements AutoCloseable {
         now.motion = motionChanges;
         now.window = root.getWindowId();
         now.app = String.valueOf(root.getPackageName());
+        if (now.app.equals(avoid)) throw new Refused("the calling app is in front");
         now.windowVersion = windowChanges;
         now.systemPanel = "com.android.systemui".equals(now.app);
         now.notificationPanel = now.systemPanel && SkydiveWindowsKt.notificationPanel(root);
@@ -2632,6 +2654,7 @@ final class Hands implements AutoCloseable {
         ResolveInfo r = launchable().get(name);
         if (r == null) throw new Refused("no unique app called: " + name);
         ComponentName target = component(r);
+        if (target.getPackageName().equals(avoid)) throw new Refused("not an available launcher");
         Intent intent = Intent.makeMainActivity(target).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         if (expected != null) {
             if (!expected.equals(target.flattenToString())) throw new Refused("launcher changed");

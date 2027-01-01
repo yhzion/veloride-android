@@ -13,7 +13,7 @@ import org.junit.Test
 
 class TextRunTest {
     // Distinct callbacks can be equal. Neither gets to use the other's invitation or approval.
-    private class Owner : TextRun {
+    private class Owner(override val avoid: String? = null) : TextRun {
         val events = mutableListOf<Any>()
         override fun ready() { events += "ready" }
         override fun progressed(count: Int) { events += count }
@@ -121,15 +121,15 @@ class TextRunTest {
     }
 
     /** Real parser, history, safety and verifiers. Only the blocking Android and model boundaries are synthetic. */
-    private class Phone(val goal: String = "Where is the meeting?") {
-        val owner = Owner()
+    private class Phone(val goal: String = "Where is the meeting?", avoid: String? = null) {
+        val owner = Owner(avoid)
         val work = TextWork(owner).apply { ready() }
         val wish = work.start(owner, goal)!!
         var serial = 0
         var label = "Details"
         var role = "button"
         var facts = "Meeting in hall A"
-        var pkg = "example.notes"
+        var pkg = if (avoid == null) "example.notes" else "example.launcher"
         var route = if (goal.endsWith('?')) "ANSWER" else "TASK"
         var plan = "say Hall A"
         var observation = "OBSERVED: Meeting in hall A"
@@ -155,6 +155,8 @@ class TextRunTest {
         val actions = mutableListOf<String>()
         val checks = mutableListOf<String>()
         val notes = mutableListOf<String>()
+        val orders = mutableListOf<Pair<String, String>>()
+        var observedPrivateFrame = false
         private val engine = TextEngine(work, "example.owner", { readable && over == null }, { frameReadable }, ::send, ::ask, work::progress,
             front = { (over ?: pkg).ifEmpty { null } }, launcher = "example.launcher", moved = { movedAt }, now = { clock }, paused = paused::add,
             nap = { clock += 80; onNap() }, note = notes::add)
@@ -171,7 +173,8 @@ class TextRunTest {
         private fun view(): JSONObject {
             val element = JSONObject().put("head", label).put("label", label).put("role", role)
                 .put("state", "").put("x", 40).put("y", 500)
-            return JSONObject().put("app", "Notes").put("package", pkg).put("image", "synthetic")
+            return JSONObject().put("app", if (owner.avoid != null && pkg == "example.launcher") "Home" else "Notes")
+                .put("package", pkg).put("image", "synthetic")
                 .put("window", 7).put("windows", JSONArray(listOf(7))).put("look", ++serial)
                 .put("truncated", false).put("incomplete", false).put("keyboard", "HIDDEN")
                 .put("elements", JSONArray().put(element)).put("texts", JSONArray().put(facts)).also(onView)
@@ -181,11 +184,13 @@ class TextRunTest {
             val op = order.getString("op")
             if (op == "act" || op == "launch") beforeInput()
             guard()
+            orders += op to pkg
             return when (op) {
                 "launchers" -> JSONObject().put("launchers", JSONObject().put("Notes", "example.notes/Main")
-                    .put("Owner", "example.owner/Main").put("Other", ""))
+                    .put("Owner", "example.owner/Main").put("Caller", "example.caller/Main").put("Other", ""))
                 "launch" -> {
                     actions += order.getString("component")
+                    if (owner.avoid != null) pkg = order.getString("component").substringBefore('/')
                     JSONObject().put("package", pkg)
                 }
                 "start", "look" -> view()
@@ -201,6 +206,7 @@ class TextRunTest {
         }
 
         private fun ask(messages: JSONArray, think: Boolean): String {
+            if ("private-frame" in messages.toString()) observedPrivateFrame = true
             val rules = messages.getJSONObject(0).getString("content")
             val last = messages.getJSONObject(messages.length() - 1)
             return when {
@@ -234,6 +240,109 @@ class TextRunTest {
                 }
                 else -> error("Unexpected model request")
             }
+        }
+    }
+
+    @Test fun aFailedHomeLaunchDoesNotGrantWorkAndManualRunsNeverLaunchHome() {
+        val owner = Owner("example.caller")
+        val work = TextWork(owner).apply { ready() }
+        var launches = 0
+        assertNull(work.start(Owner("example.caller"), "Open Notes") { error("wrong owner") })
+        assertNull(work.start(owner, "Open Notes") { launches++; false })
+        assertEquals(1, launches)
+        assertFalse(work.pause(owner))
+        val manual = Owner()
+        val other = TextWork(manual).apply { ready() }
+        assertNotNull(other.start(manual, "Open Notes") { error("manual pairing already left for Home") })
+    }
+
+    private fun inNotes(step: String) = Phone("Open details", "example.caller").apply {
+        plan = "open Notes"
+        onPlan = { if (pkg == "example.notes") { plan = step; onPlan = {} } }
+    }
+
+    @Test fun aHandoffNeedsHomeNotMerelyAnyReadableApp() {
+        for (other in listOf("example.caller", "example.notes", "")) {
+            val phone = Phone(avoid = "example.caller").apply { pkg = other }
+            assertSame(other, TextResult.Blocked, phone.execute())
+            assertTrue(phone.orders.isEmpty())
+        }
+        val ok = Phone("Open Notes", "example.caller").apply { route = "APP Notes" }
+        assertSame(TextResult.Verified, ok.execute())
+        assertEquals("start" to "example.launcher", ok.orders.first())
+        assertEquals(listOf("example.notes/Main"), ok.actions)
+        val manual = Phone().apply { pkg = "example.caller" }
+        assertTrue(manual.execute() is TextResult.Reply)
+    }
+
+    @Test fun theCallerCannotBeOpenedFromTheCatalogOrTouchedInsideTheInputLock() {
+        for (open in listOf(true, false)) {
+            val phone = Phone("Open Caller", "example.caller").apply {
+                if (open) route = "APP Caller" else plan = "open Caller"
+            }
+            assertFalse(phone.execute() is TextResult.Verified)
+            assertTrue(phone.orders.any { it.first == "launchers" })
+            assertTrue(phone.actions.isEmpty())
+        }
+        val icon = Phone("Open Caller", "example.caller").apply { label = "Caller"; plan = "tap \"Caller\"" }
+        assertSame(TextResult.Blocked, icon.execute())
+        assertTrue(icon.actions.isEmpty())
+        var intercepted = false
+        val queued = inNotes("tap \"Details\"").apply {
+            beforeInput = { if (pkg == "example.notes") { intercepted = true; pkg = "example.caller" } }
+        }
+        assertSame(TextResult.Blocked, queued.execute())
+        assertTrue(intercepted)
+        assertEquals(listOf("example.notes/Main"), queued.actions)
+    }
+
+    @Test fun neitherTheImmediateReadbackNorAWindowFollowingAnInputCanAdoptTheCaller() {
+        for (whenChanged in listOf("readback", "following", "stale frame")) {
+            val phone = inNotes("tap \"Details\"").apply {
+                onInput = {
+                    plan = "done"
+                    movedAt = clock + 50
+                    if (whenChanged == "following") onPlan = { pkg = "example.caller" }
+                    else {
+                        if (whenChanged == "readback") pkg = "example.caller"
+                        onView = { it.put("package", "example.caller").put("image", "private-frame").put("texts", JSONArray().put("private-frame")) }
+                    }
+                }
+            }
+            assertFalse(whenChanged, phone.execute() is TextResult.Verified)
+            assertEquals(whenChanged, listOf("example.notes/Main", "tap"), phone.actions)
+            assertFalse(whenChanged, phone.observedPrivateFrame)
+            assertTrue(whenChanged, phone.orders.none { it.second == "example.caller" })
+        }
+    }
+
+    @Test fun onlyTheCurrentOwnerCanReturnToTheObservedTaskForGuidance() {
+        val owner = Owner("example.caller")
+        val work = TextWork(owner).apply { ready() }
+        val first = work.start(owner, "See details")!!.revision
+        work.observed(first, "example.notes")
+        work.observed(first, "example.caller")
+        assertTrue(work.pause(owner))
+        work.observed(first, "example.late")
+        val resumed = mutableListOf<String?>()
+        assertFalse(work.guide(Owner("example.caller"), "change", resumed::add))
+        assertTrue(resumed.isEmpty())
+        assertTrue(work.guide(owner, "change", resumed::add))
+        assertEquals(listOf("example.notes"), resumed)
+        assertFalse(work.finish(first, TextResult.Reply("late")))
+        val manual = Phone()
+        assertTrue(manual.work.pause(manual.owner))
+        assertTrue(manual.work.guide(manual.owner, "change") { error("manual guidance should not launch") })
+    }
+
+    @Test fun sensitiveRepliesAndOwnerButtonsStayLocalOnAHandoff() {
+        for (answer in listOf("access token: abc", "access_token=abc", "Your password is spring", "비밀번호", "인증번호", "vr1:", "123456")) {
+            assertSame(answer, TextResult.Blocked, textAnswer(answer))
+        }
+        for (name in listOf("Save", "Send")) {
+            val phone = inNotes("tap \"$name\"").apply { label = name }
+            assertSame(name, TextResult.Press, phone.execute())
+            assertEquals(listOf("example.notes/Main"), phone.actions)
         }
     }
 

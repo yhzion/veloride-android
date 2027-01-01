@@ -19,6 +19,9 @@ internal interface TaskControl {
     fun cancel()
 }
 
+/** Created locally for one authenticated activity result. Never parsed from a network request. */
+internal class Handoff(val goal: String, val client: String, val launch: String)
+
 /** One projection, one controller, one operation. The host serializes all calls on the main thread. */
 internal class TaskSession(
     private val control: TaskControl,
@@ -26,6 +29,7 @@ internal class TaskSession(
     private val changed: () -> Unit,
     private val revoke: () -> Unit,
     private val locked: () -> Boolean = { false },
+    private val handoff: Handoff? = null,
 ) {
     private enum class State(val wire: String) {
         APPROVAL("approval"), RUNNING("running"), GUIDANCE("guidance"), SHARING("sharing"), VERIFIED("verified"), REPLY("reply"),
@@ -60,10 +64,12 @@ internal class TaskSession(
 
     /** The task has ended. All that is left is for its client to read how. */
     val over get() = task?.state?.terminal == true
+    val returnTo get() = handoff?.client?.takeIf { task?.state == State.REPLY }
 
     fun expire(): Boolean {
         val at = now()
-        if (!closed && (locked() || at - began >= 600_000L || at - last >= 90_000L)) {
+        val unused = handoff != null && task == null && at - began >= 15_000L
+        if (!closed && (unused || locked() || at - began >= 600_000L || at - last >= 90_000L)) {
             close()
             revoke()
         }
@@ -99,11 +105,18 @@ internal class TaskSession(
         }
         val current = task
         if (request.op == "start") {
+            if (handoff != null && request.text != handoff.goal) {
+                close()
+                revoke()
+                return error("denied")
+            }
             if (current != null) return if (current.id == request.id && current.goal == request.text) current.status() else error("busy")
             val created = Task(request.id, request.text)
             task = created
-            review = Review.Start(created.goal)
-            changed()
+            if (handoff == null) {
+                review = Review.Start(created.goal)
+                changed()
+            } else runApproved(created)
             return created.status()
         }
         if (current == null || current.id != request.id) return error("stale")
@@ -118,7 +131,8 @@ internal class TaskSession(
                 if (current.rev >= 4) return error("busy")
                 if (!control.pause()) return error("unavailable")
                 current.rev++
-                transition(current, State.GUIDANCE, Review.Guide(current.goal, current.approved, request.text))
+                if (handoff == null) transition(current, State.GUIDANCE, Review.Guide(current.goal, current.approved, request.text))
+                else runApproved(current, request.text)
             }
         }
         return current.status()
@@ -137,17 +151,20 @@ internal class TaskSession(
                 current.reply = pending.answer
                 transition(current, State.REPLY)
             }
-            is Review.Start, is Review.Guide -> {
-                transition(current, State.RUNNING)
-                val accepted = if (pending is Review.Guide) {
-                    current.approved = pending.approved + pending.addition
-                    control.guide(pending.addition)
-                } else control.start(current.goal)
-                if (!accepted && !current.state.terminal) {
-                    transition(current, if (current.steps == 0) State.BLOCKED else State.UNCERTAIN)
-                    control.cancel()
-                }
+            is Review.Start -> runApproved(current)
+            is Review.Guide -> {
+                current.approved = pending.approved + pending.addition
+                runApproved(current, pending.addition)
             }
+        }
+    }
+
+    private fun runApproved(current: Task, clarification: String? = null) {
+        transition(current, State.RUNNING)
+        val accepted = if (clarification == null) control.start(current.goal) else control.guide(clarification)
+        if (!accepted && !current.state.terminal) {
+            transition(current, if (current.steps == 0) State.BLOCKED else State.UNCERTAIN)
+            control.cancel()
         }
     }
 
@@ -171,8 +188,11 @@ internal class TaskSession(
             TextResult.Uncertain -> transition(current, State.UNCERTAIN)
             is TextResult.Reply -> {
                 val text = result.text
-                if (!taskText(text) || sensitive.containsMatchIn(text) || text.contains(token ?: return)) {
+                if (!taskText(text) || sensitiveAnswer(text) || sensitive.containsMatchIn(text) || text.contains(token ?: return)) {
                     transition(current, State.BLOCKED)
+                } else if (handoff != null) {
+                    current.reply = text
+                    transition(current, State.REPLY)
                 } else transition(current, State.SHARING, Review.Share(current.goal, text))
             }
         }

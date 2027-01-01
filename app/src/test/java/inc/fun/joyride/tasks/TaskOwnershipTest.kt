@@ -18,6 +18,35 @@ class TaskOwnershipTest {
     private fun TaskSession.send(op: String, key: String, text: String? = null, rev: Int? = null) = JSONObject(exchange(
         JSONObject().put("op", op).put("id", "a".repeat(32)).put("key", key).put("text", text).put("v", 1).put("rev", rev).toString()))
 
+    @Test fun theSameGoalAndIdOnANewLaunchNeverRecoverTheOldAuthorityOrLateAnswer() {
+        val goal = "같은 요청"
+        fun local(launch: Char) = TaskSession(actions, { 0L }, {}, {}, handoff = Handoff(goal, "example.client", launch.toString().repeat(32)))
+        val old = local('a')
+        val ticket = old.invitation()
+        val key = old.claim()
+        assertEquals("running", old.send("start", key, goal).getString("state"))
+        old.send("cancel", key)
+        old.finished(TextResult.Reply("늦은 답변"))
+        assertEquals("cancelled", old.send("status", key).getString("state"))
+        assertNull(old.returnTo)
+        old.close()
+        val next = local('b')
+        val stale = JSONObject().put("v", 1).put("op", "claim").put("key", ticket)
+        assertEquals("denied", JSONObject(next.exchange(stale.toString())).getString("error"))
+        val fresh = next.claim()
+        assertEquals("denied", next.send("start", key, goal).getString("error"))
+        assertEquals(1, deliveries)
+        next.send("start", fresh, goal)
+        old.finished(TextResult.Reply("예전 답변"))
+        assertEquals("running", next.send("status", fresh).getString("state"))
+        next.finished(TextResult.Reply("새 답변"))
+        val wrong = next.send("status", key)
+        assertEquals("denied", wrong.getString("error"))
+        assertFalse(wrong.has("text"))
+        assertEquals("새 답변", next.send("status", fresh).getString("text"))
+        assertEquals(2, deliveries)
+    }
+
     @Test fun aKnownIdDoesNotTransferTheAuthorityOrAnswer() {
         val left = session()
         val right = session()

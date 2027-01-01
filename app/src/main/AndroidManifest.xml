@@ -10,6 +10,7 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION"/>
     <queries>
+        <package android:name="io.github.yhzion.velody"/>
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.HOME"/></intent>
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
     </queries>
@@ -23,6 +24,14 @@
             </intent-filter>
         </activity>
         <activity android:name=".tasks.TaskInviteActivity" android:exported="false"/>
+        <activity android:name=".tasks.LocalTaskActivity" android:exported="true"
+            android:theme="@style/LocalTask" android:launchMode="standard"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|touchscreen|density|fontScale|fontWeightAdjustment|uiMode|colorMode|locale|layoutDirection">
+            <intent-filter>
+                <action android:name="io.github.yhzion.veloride.action.HAND_OFF_TASK"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+            </intent-filter>
+        </activity>
         <activity-alias android:name="${applicationId}.WidgetStart"
             android:targetActivity=".MainActivity" android:exported="false"/>
         <receiver android:name=".StartWidget" android:exported="false" android:label="@string/widget_name">
