@@ -2376,6 +2376,19 @@ final class Hands implements AutoCloseable {
         Element e = element(on, in);
         if (!e.node.isEditable() || e.node.isPassword() || sensitive(e.node.getInputType())) throw new Refused("not a text field for this");
         if (e.head().isEmpty()) checkContext(read(Integer.MAX_VALUE), e, true);
+        // A picker shows its own value. Text only set on its field is read back by accessibility and changes nothing there:
+        // the number has to be opened as a touch opens it, typed and confirmed.
+        AccessibilityNodeInfo around = e.node.getParent();
+        boolean picker = around != null && String.valueOf(around.getClassName()).endsWith("NumberPicker");
+        if (picker) {
+            tap(on, new JSONObject().put("id", in.getInt("id")), false);
+            long until = SystemClock.elapsedRealtime() + 1500;
+            while (!e.node.refresh() || !e.node.isFocused() || !e.node.getActionList().contains(AccessibilityAction.ACTION_IME_ENTER)) {
+                interrupted();
+                if (SystemClock.elapsedRealtime() >= until) throw new Refused("the picker did not open for typing");
+                SystemClock.sleep(50);
+            }
+        }
         shared();
         InputMethod method = ax.getInputMethod();
         grant();
@@ -2387,6 +2400,12 @@ final class Hands implements AutoCloseable {
         deliver();
         dispatched();
         if (!e.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, text)) throw new Refused("text not accepted");
+        if (picker) {
+            deliver();
+            if (!e.node.performAction(AccessibilityAction.ACTION_IME_ENTER.getId())) throw new Refused("the picker did not take the number");
+            // Some pickers take the value only when the field is left.
+            e.node.performAction(AccessibilityNodeInfo.ACTION_CLEAR_FOCUS);
+        }
     }
 
     /** Resolve the surface at the point before considering direction. Never choose a sibling by its scroll actions. */

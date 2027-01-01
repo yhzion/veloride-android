@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.11
+
+- Typing a number into a time or number wheel now sets it. Before, the new number was reported as typed while the wheel stayed where it was, so an alarm could be left at 6:00 instead of 6:45.
+
 ## 0.10.10
 
 - With the dmvm-flash model, some requests no longer make Joy ask which app you meant. The model sometimes gave back its reasoning instead of an answer when Joy checked whether you only asked to open an app, for example when asked to open the map and guide you home. That check now takes slightly longer.
