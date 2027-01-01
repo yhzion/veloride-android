@@ -2,6 +2,7 @@ package inc.`fun`.joyride.skydive
 
 import android.accessibilityservice.AccessibilityService
 import android.app.KeyguardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
@@ -47,9 +48,9 @@ class SkydiveWindows : AccessibilityService() {
                 if (returnToCaller) addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             }
         }
-        if (intent == null) false else {
+        // Recheck after intent resolution. Skipping a return must not close the caller's polling session.
+        if (intent == null) false else launchHandoff(handoffScreenReady(), instance === this) {
             startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            true
         }
     } catch (_: android.content.ActivityNotFoundException) {
         false
@@ -116,6 +117,20 @@ class SkydiveWindows : AccessibilityService() {
         endAlert = pill
         pill.postDelayed({ if (endAlert === pill) dismissEndAlert() }, durationMs)
     }
+}
+
+internal fun Context.handoffScreenReady(): Boolean {
+    val lock = getSystemService(KeyguardManager::class.java)
+    return handoffScreenReady(getSystemService(PowerManager::class.java).isInteractive, lock.isKeyguardLocked, lock.isDeviceLocked)
+}
+
+internal fun handoffScreenReady(interactive: Boolean, keyguardLocked: Boolean, deviceLocked: Boolean) =
+    interactive && !keyguardLocked && !deviceLocked
+
+internal inline fun launchHandoff(screenReady: Boolean, current: Boolean, launch: () -> Unit): Boolean {
+    if (!current || !screenReady) return false
+    launch()
+    return true
 }
 
 internal const val SYSTEM_UI = "com.android.systemui"
