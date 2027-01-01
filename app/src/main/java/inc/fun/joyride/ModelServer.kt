@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties.*
 import android.util.Base64
+import inc.`fun`.joyride.skydive.ROUTE
 import inc.`fun`.joyride.skydive.Replay
 import org.json.JSONArray
 import org.json.JSONException
@@ -66,7 +67,9 @@ internal fun modelRequest(model: String, supportsDirect: Boolean, messages: JSON
         "dmvm-nano" -> if (direct) body.put("temperature", 0) else body.put("temperature", 1.0).put("top_p", .95).put("top_k", 64)
         else -> body.put("temperature", 0)
     }
-    if (!direct) body.put("reasoning_effort", if (think) "medium" else "low")
+    // At "low" this model's server gives its reasoning back as the answer to some requests put to this question.
+    val unsteady = name == "dmvm-flash" && messages.getJSONObject(0).opt("content") == ROUTE
+    if (!direct) body.put("reasoning_effort", if (think || unsteady) "medium" else "low")
     return body
 }
 

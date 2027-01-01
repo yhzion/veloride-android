@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.10
+
+- With the dmvm-flash model, some requests no longer make Joy ask which app you meant. The model sometimes gave back its reasoning instead of an answer when Joy checked whether you only asked to open an app, for example when asked to open the map and guide you home. That check now takes slightly longer.
+
 ## 0.10.9
 
 - A task from another app no longer presses a Save button. It fills in the form and asks you to press Save. Apps that save while you type still do so.
