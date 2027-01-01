@@ -754,10 +754,18 @@ final class Hands implements AutoCloseable {
             if (window != null && !own && SkydiveWindowsKt.navigationAllowed(window.getType(), app, root)) return root;
             // While a screen is being built, its window or its content is missing for a moment.
             long waited = SystemClock.elapsedRealtime() - began;
-            if (window == null && waited > 1500) throw new Refused("nothing readable in front");
+            if (window == null && waited > 1500) throw new Refused(hidden()
+                    ? "left to the user's own hand: a window kept from this assistant is in front" : "nothing readable in front");
             if (window != null && !own && waited > 500) throw new Refused("left to the user's own hand: a system prompt is in front");
             SystemClock.sleep(30);
         }
+    }
+
+    /** Android keeps the content of some windows from this service, permission dialogs among them, but not the window. */
+    private boolean hidden() {
+        for (AccessibilityWindowInfo window : ax.getWindows())
+            if (window.isActive() && window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION && window.getRoot() == null) return true;
+        return false;
     }
 
     /** This app is in front. Straight after a step it was the step that opened it: he asked for it, and nothing is pressed here. */

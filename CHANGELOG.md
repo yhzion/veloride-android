@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.12
+
+- When a screen that Joy is not allowed to read is in front, such as a permission question, Joy now asks you to handle it yourself. Before, Joy only said that the screen could not be read.
+
 ## 0.10.11
 
 - Typing a number into a time or number wheel now sets it. Before, the new number was reported as typed while the wheel stayed where it was, so an alarm could be left at 6:00 instead of 6:45.

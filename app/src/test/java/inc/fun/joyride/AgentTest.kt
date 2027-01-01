@@ -206,6 +206,28 @@ class AgentTest {
         assertEquals(1, orders.size)
     }
 
+    @Test fun heIsAskedToHandleAWindowThatCannotBeRead() {
+        val said = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "start" -> JSONObject().put("error", "left to the user's own hand: a window kept from this assistant is in front")
+            else -> JSONObject()
+        } }, { _, _ -> "TASK" }, phrase = { it.told.name }).run("시작해 줘")
+        assertEquals("UNREADABLE_WINDOW", said)
+    }
+
+    @Test fun heIsAskedToHandleAWindowThatOpensBeforeAPress() {
+        val kept = JSONObject().put("error", "left to the user's own hand: a window kept from this assistant is in front")
+        var pressed = false
+        val said = Agent({ order -> when (order.getString("op")) {
+            "apps" -> JSONObject().put("apps", JSONArray())
+            "act" -> kept.also { pressed = true }
+            "look" -> if (pressed) kept else stopped
+            else -> stopped
+        } }, { m, _ -> if (m.routing()) "TASK" else "tap \"시작\"" }, phrase = { it.told.name }).run("시작해 줘")
+        assertTrue(pressed)
+        assertEquals("UNREADABLE_WINDOW", said)
+    }
+
     private val stopped = view("button|시작|")
     private val runs = view("button|일시중지|", "item|12|", look = 2)
 
