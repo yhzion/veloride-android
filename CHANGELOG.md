@@ -2,8 +2,8 @@
 
 ## 0.10.9
 
-- A task from another app leaves the Save button to you. It fills in the form and asks you to press it, so new alarms, events and notes are no longer saved without you.
-- Filling in a time or number from another app no longer stops when the model puts quotation marks around it, and Joy no longer types those marks.
+- A task from another app no longer presses a Save button. It fills in the form and asks you to press Save. Apps that save while you type still do so.
+- Filling in a time or number from another app no longer stops when the model puts quotation marks around it.
 - A task from another app goes on instead of stopping when the model tries to press Enter. Enter is still never sent.
 
 ## 0.10.8

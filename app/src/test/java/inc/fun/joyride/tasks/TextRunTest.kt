@@ -508,7 +508,7 @@ class TextRunTest {
     }
 
     @Test fun aButtonThatOnlyNamesSavedThingsIsStillTapped() {
-        for (name in listOf("저장한 장소", "저장공간", "Saved places")) {
+        for (name in listOf("저장한 장소", "저장공간", "Saved places", "Save the date: Kim wedding", "Save 20% on shoes")) {
             val phone = Phone("Find details").apply {
                 label = name
                 plan = "tap \"$name\""
@@ -523,7 +523,8 @@ class TextRunTest {
         // What he can press himself is told apart; what gives access is never suggested to him.
         val his = listOf("Approve" to false, "Send" to true, "Delete" to true, "OK" to true, "Permissions" to false, "Sign in" to false,
             "확인" to true, "완료" to true, "보내기" to true, "승인" to false, "동의" to false, "권한 허용" to false,
-            "저장" to true, "알람 저장" to true, "저장하고 닫기" to true, "Save" to true, "Save changes" to true)
+            "저장" to true, "알람 저장" to true, "저장하고 닫기" to true, "Save" to true, "Save changes" to true,
+            "저장 버튼" to true, "저장/닫기" to true, "Save, button" to true, "Save&close" to true, "S\u00adave" to true, "Event · Save" to true)
         for ((name, press) in his) {
             val phone = Phone("Find details").apply {
                 assertTrue(work.pause(owner))

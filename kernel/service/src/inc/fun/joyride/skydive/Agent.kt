@@ -361,9 +361,7 @@ internal fun understand(reply: String, view: JSONObject, turn: Asked.Revision? =
             }
             type -> {
                 val field = id(g[1])
-                // The format gives TEXT bare, but a model may quote it as it quotes names. Quotes the owner said stay.
-                val text = if (g[2].count { it == '"' } == 2 && turn?.words?.contains(g[2]) != true) g[2].removeSurrounding("\"") else g[2]
-                val value = if (turn == null) text else addressValue(elements[field - 1], text, turn.words, turn.originals)
+                val value = if (turn == null) g[2] else addressValue(elements[field - 1], g[2], turn.words, turn.originals)
                 steps += Step(order("type", "id" to field, "text" to value), "type ${g[1]} $value")
             }
             scroll -> {

@@ -117,8 +117,12 @@ private val restricted = Regex(
 private val possibleCode = Regex("""(?<!\d)\d{3}[- ]?\d{3,}(?!\d)""")
 
 /** A button that keeps what was filled in is the owner's too: a task from another app may have filled it in wrong. */
-private val keeps = Regex("""(?:.*저장(?:하기)?|저장(?:하고| 후| 및) .*|save(?: .*)?)""", RegexOption.IGNORE_CASE)
-private fun keeping(field: JSONObject) = listOf("head", "label").any { keeps.matches(field.optString(it).trim()) }
+private val keeps = Regex("""(?:.*저\s?장(?:하기)?|저장(?:하고| 후| 및|\s?[/&]).*|save(?: (?:changes|draft|event|alarm|note|contact)| (?:and|as) .*| ?[&/].*)?)(?:,? ?(?:버튼|button))?""",
+    RegexOption.IGNORE_CASE)
+private fun keeping(field: JSONObject) = listOf("head", "label").any { key ->
+    val caption = field.optString(key).filterNot { it in "\u00ad\u2060\u200b\u200d\ufeff" }
+    (caption.split(" · ") + caption.replace(" · ", "")).any { keeps.matches(it.trim()) }
+}
 
 internal fun textPackageAllowed(pkg: String, own: String) = pkg.isNotBlank() && pkg != own && pkg != "android" &&
     pkg != "com.android.systemui" && !pkg.endsWith(".permissioncontroller") && !pkg.endsWith(".packageinstaller") &&
@@ -128,6 +132,13 @@ internal fun textAnswer(text: String): TextResult = when {
     !validText(text) -> TextResult.Uncertain
     credentials.containsMatchIn(text) || possibleCode.containsMatchIn(text) -> TextResult.Blocked
     else -> TextResult.Reply(text)
+}
+
+/** The plan's form gives typed text bare, but a model may quote it as it quotes names. Quotes he said or asked for stay. */
+private fun unquote(step: JSONObject, turn: Asked.Revision) {
+    val text = step.optString("text")
+    if (step.getString("do") == "type" && text.count { it == '"' } == 2 && text.startsWith('"') && text.endsWith('"') &&
+        turn.said.none { text in it || "따옴표" in it || it.contains("quot", ignoreCase = true) }) step.put("text", text.removeSurrounding("\""))
 }
 
 /** This is a veto, never an override of Hands' own live checks. These orders cannot carry clearances or guessed points. */
@@ -337,6 +348,7 @@ internal class TextEngine(
             if (batch.length() != 1 || order.getInt("look") != seen.getInt("look") ||
                 order.optJSONArray("cleared")?.length() != 0) throw Stop(TextResult.Blocked, "input batch shape")
             val input = batch.getJSONObject(0)
+            unquote(input, turn)
             if (!permitted(input, seen, turn)) {
                 val press = ownersPress(input, seen)
                 throw Stop(if (press) TextResult.Press else TextResult.Blocked, if (press) "owner presses" else "input not permitted")
