@@ -55,6 +55,14 @@ class LaunchTest {
         assertEquals(listOf("example.bird/Main"), opened)
     }
 
+    @Test fun aWindowThatCannotBeReadAfterTheLaunchIsLeftToHim() {
+        val agent = Agent({ order ->
+            if (order.getString("op") != "launch") phone(order)
+            else JSONObject().put("error", "left to the user's own hand: a window kept from this assistant is in front")
+        }, replies("APP Tori"), phrase = { it.told.name })
+        assertEquals("UNREADABLE_WINDOW", agent.run("Open Tori"))
+    }
+
     @Test fun aMissingNameNeedsNeitherTheScreenNorTheCatalog() {
         val agent = Agent({ order ->
             assertEquals("start", order.getString("op"))

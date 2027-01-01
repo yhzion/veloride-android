@@ -533,6 +533,26 @@ class TouchTest {
         assertEquals("", hits())
     }
 
+    @Test fun aWindowThatCannotBeReadIsLeftToHim() {
+        val other = driver.context.packageName
+        val kept = "left to the user's own hand: a window kept from this assistant is in front"
+        // Gradle grants every permission on install. Taken back, the other app asks for it again.
+        command("pm revoke $other android.permission.POST_NOTIFICATIONS")
+        command("pm clear-permission-flags $other android.permission.POST_NOTIFICATIONS user-set user-fixed")
+        val view = looked("rows", "Row 1")
+        command("am start -W -n $other/inc.fun.joyride.touch.Ask")
+        try {
+            until("the permission dialog did not open") {
+                command("dumpsys activity activities").lineSequence().any { "topResumedActivity" in it && "GrantPermissionsActivity" in it }
+            }
+            // The dialog opened between the look and the press.
+            assertEquals(kept, press(view, "Row 1").optString("error"))
+            assertEquals(kept, ask("look").optString("error"))
+        } finally {
+            command("input keyevent BACK")
+        }
+    }
+
     @Test fun atTheTopOfTheInnerListTheOuterOneDoesNotMoveInstead() {
         val start = looked("nested", "Outside")
         val moved = scroll(start, "down 500,230")

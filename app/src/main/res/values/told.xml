@@ -39,6 +39,7 @@
     <string name="told_system_prompt">A system prompt is open. Please press it yourself.</string>
     <string name="told_own_screen">I stopped because Veloride’s own screen stayed open.</string>
     <string name="told_unreadable_screen">I stopped because I couldn’t read the screen.</string>
+    <string name="told_unreadable_window">A screen I’m not allowed to read is open. Please handle it yourself.</string>
     <string name="checking_reply">Checking…</string>
     <string name="ended_locked">Screen locked</string>
     <string name="ended_taken">Another app took the microphone</string>

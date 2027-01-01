@@ -932,7 +932,7 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
         if (confirmed) return null
         // The launch was sent: noise while this is worded is no reason to send it again. New wording is.
         return steadily({ if (words() !== revision) throw VoiceInterrupted() }) {
-            if ("locked" in error || "system prompt" in error) blocked(error) else told(Told.APP_UNCONFIRMED, label)
+            if ("locked" in error || "system prompt" in error || "kept from this assistant" in error) blocked(error) else told(Told.APP_UNCONFIRMED, label)
         }
     }
 
@@ -1778,6 +1778,7 @@ Reply with exactly one word: ANSWER or UNKNOWN. Do not add a colon, punctuation,
         "screen sharing" in error -> Told.SHARING_ENDED
         "locked" in error -> Told.PHONE_LOCKED
         "system prompt" in error -> Told.SYSTEM_PROMPT
+        "kept from this assistant" in error -> Told.UNREADABLE_WINDOW
         "own screen" in error -> Told.OWN_SCREEN
         else -> Told.UNREADABLE_SCREEN
     }).also { if (textOnly) evidence = TextResult.Blocked }
