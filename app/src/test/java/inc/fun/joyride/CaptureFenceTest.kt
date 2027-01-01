@@ -6,6 +6,44 @@ import org.junit.Test
 class CaptureFenceTest {
     private val fence = CaptureFence()
 
+    @Test fun onlyPicturesFromAfterHomeOrAWindowReturnCanReachTheHandoff() {
+        val caller = fence.newSource()
+        val lateCaller = { if (fence.accepts(caller)) "caller" else null }
+        assertTrue(fence.enterHandoffWindow(7, 0))
+        assertNull(lateCaller())
+        val home = fence.newSource()
+        assertTrue(fence.accepts(home))
+        assertFalse(fence.enterHandoffWindow(7, 0))
+        assertTrue(fence.accepts(home))
+        assertNull(lateCaller())
+
+        // The same window can return after the owner visited the caller to approve a clarification.
+        assertTrue(fence.enterHandoffWindow(7, 2))
+        assertFalse(fence.accepts(home))
+        val back = fence.newSource()
+        assertTrue(fence.accepts(back))
+        assertTrue(fence.enterHandoffWindow(8, 2))
+        assertFalse(fence.accepts(back))
+        val target = fence.newSource()
+        assertNull(lateCaller())
+        assertTrue(fence.accepts(target))
+    }
+
+    @Test fun changingHandoffWindowsCannotLiftANoticeOrReopenAClosedProjection() {
+        fence.newSource()
+        val notice = fence.drawn()
+        assertTrue(fence.enterHandoffWindow(7, 1))
+        val covered = fence.newSource()
+        assertFalse(fence.accepts(covered))
+        assertTrue(fence.cleared(notice))
+        val fresh = fence.newSource()
+        assertFalse(fence.accepts(covered))
+        assertTrue(fence.accepts(fresh))
+        fence.close()
+        assertFalse(fence.enterHandoffWindow(8, 2))
+        assertFalse(fence.accepts(fresh))
+    }
+
     @Test fun aNoticeDismissedBeforeDrawingLeavesTheCurrentPictureUsable() {
         val source = fence.newSource()
         assertFalse(fence.cleared(null))

@@ -829,6 +829,7 @@ final class Hands implements AutoCloseable {
             Look now = observed == null ? read(MAX_ELEMENTS) : observed;
             now.capture = capture;
             now.frameAfter = Math.max(lastWindowAt, frameAfterAction);
+            if (avoid != null) onMain(() -> capture.enterHandoffWindow(now.window, now.snapshot.version));
             Picture shot = picture(capture, now.area, now.frameAfter);
             if (observed == null) ax.clearCache();
             AccessibilityNodeInfo live = observed == null ? front() : currentRoot(observed);
@@ -838,6 +839,7 @@ final class Hands implements AutoCloseable {
                 throw new Refused("another application window is visible");
             }
             if (shot == null || live.getWindowId() != now.window || !now.app.equals(String.valueOf(live.getPackageName()))
+                    || (avoid != null && now.snapshot.version != windowListChanges)
                     || now.windowVersion != windowChanges || !area().equals(now.area)) {
                 if (observed == null && SystemClock.elapsedRealtime() < until) continue;
                 throw new Refused(shot == null ? "no matching shared screen frame" : "screen changed while looking");

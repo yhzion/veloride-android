@@ -33,10 +33,21 @@ internal class CaptureFence {
     @Volatile private var notice: Notice? = null
     @Volatile var closed = false
         private set
+    private var handoffWindow: Int? = null
+    private var handoffVersion = 0
 
     fun close() { closed = true }
     fun newSource() = Source().also { source = it }
     fun drawn() = Notice().also { notice = it }
+
+    /** A late callback from the previous window must never supply the first picture of this one. */
+    fun enterHandoffWindow(window: Int, version: Int): Boolean {
+        if (closed || handoffWindow == window && handoffVersion == version) return false
+        source = null
+        handoffWindow = window
+        handoffVersion = version
+        return true
+    }
 
     fun cleared(ticket: Notice?): Boolean {
         if (ticket == null || ticket !== notice) return false
@@ -106,6 +117,11 @@ internal class SharedScreen private constructor(
     private var height = 0
 
     fun coveredByNotice() = fence.drawn()
+
+    /** Main thread, after reading the destination window. Reuse the projection, not the old reader. */
+    fun enterHandoffWindow(window: Int, version: Int) {
+        if (fence.enterHandoffWindow(window, version)) changeSize(width, height)
+    }
 
     fun noticeCleared(ticket: CaptureFence.Notice?) {
         // Image timestamps have a producer-specific time base. Start a fresh queue on the same display.
