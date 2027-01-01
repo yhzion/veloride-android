@@ -132,6 +132,11 @@ public final class Stage extends Activity {
             case "append", "suffix", "movingEdit", "movingSuffix", "changedOnFocus", "wrapped", "privateEdit", "disabledEdit", "protectedEdit" -> note(all, getIntent().getStringExtra("scene"));
             case "contacts", "afterTap", "afterHold", "acrossPrice" -> contacts(all, getIntent().getStringExtra("scene"));
             case "adjust" -> controls(all);
+            case "sendingAdjust" -> {
+                controls(all);
+                for (int i = 0; i < minute.getChildCount(); i++)
+                    if (minute.getChildAt(i) instanceof EditText field) field.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
+            }
             case "waiting" -> waiting(all);
             case "guide" -> guide(all);
             case "unnamed" -> unnamed(all);

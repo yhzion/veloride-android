@@ -1102,6 +1102,16 @@ class TouchTest {
         assertEquals("분=1", hits())
     }
 
+    @Test fun aNumberIsNotTypedWhereConfirmingItSends() {
+        val view = looked("sendingAdjust", "밝기")
+        val id = view.list("elements").indexOfFirst { it.getString("role") == "input" && it.getString("head") == "29" } + 1
+        assertTrue("no minute field: ${names(view)}", id > 0)
+        val typed = ask("act", "look" to view.getInt("look"), "steps" to JSONArray().put(JSONObject().put("do", "type").put("id", id).put("text", "45")))
+        assertTrue(typed.toString().take(300), "own hand" in typed.optString("refused"))
+        assertEquals("25,40,8,29,0", displayed("CONTROLS"))
+        assertEquals("", hits())
+    }
+
     @Test fun neitherAChangedValueNorAPaymentControlIsAdjusted() {
         rejected(looked("adjust", "밀어서 결제"), "slider \"밀어서 결제\" 100%", "own hand")
         assertEquals("", hits())

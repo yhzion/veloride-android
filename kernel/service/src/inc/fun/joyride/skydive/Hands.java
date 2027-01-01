@@ -2377,11 +2377,18 @@ final class Hands implements AutoCloseable {
         if (!e.node.isEditable() || e.node.isPassword() || sensitive(e.node.getInputType())) throw new Refused("not a text field for this");
         if (e.head().isEmpty()) checkContext(read(Integer.MAX_VALUE), e, true);
         // A picker shows its own value. Text only set on its field is read back by accessibility and changes nothing there:
-        // the number has to be opened as a touch opens it, typed and confirmed.
+        // the number has to be opened as a touch opens it, typed and confirmed. An open picker's field no longer stands
+        // directly in it, and is told by its name among the app's views.
         AccessibilityNodeInfo around = e.node.getParent();
-        boolean picker = around != null && String.valueOf(around.getClassName()).endsWith("NumberPicker");
-        if (picker) {
-            tap(on, new JSONObject().put("id", in.getInt("id")), false);
+        String named = e.node.getViewIdResourceName();
+        boolean picker = around != null && String.valueOf(around.getClassName()).endsWith("NumberPicker")
+                || named != null && named.endsWith(":id/numberpicker_input");
+        if (picker && !(e.node.isFocused() && e.node.getActionList().contains(AccessibilityAction.ACTION_IME_ENTER))) {
+            try {
+                tap(on, new JSONObject().put("id", in.getInt("id")), false);
+            } catch (TimeoutException late) {
+                // Only the field itself tells whether the touch opened it.
+            }
             long until = SystemClock.elapsedRealtime() + 1500;
             while (!e.node.refresh() || !e.node.isFocused() || !e.node.getActionList().contains(AccessibilityAction.ACTION_IME_ENTER)) {
                 interrupted();
@@ -2394,6 +2401,8 @@ final class Hands implements AutoCloseable {
         grant();
         stale = e.node.isFocused() || method == null ? null : method.getCurrentInputEditorInfo();
         e.node.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+        // Confirming the number is an enter: kept from whatever that sends, as the enter step is.
+        if (picker && (e.node.getWindowId() != on.window || sends(e.node))) throw new Refused(LEFT + "a number that is sent from here");
         Bundle text = new Bundle();
         shared();
         text.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, in.getString("text"));
