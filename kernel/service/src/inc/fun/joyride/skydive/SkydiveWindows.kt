@@ -2,6 +2,7 @@ package inc.`fun`.joyride.skydive
 
 import android.accessibilityservice.AccessibilityService
 import android.app.KeyguardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
@@ -25,14 +26,36 @@ class SkydiveWindows : AccessibilityService() {
     internal val hands = Hands(this, clean)
 
     /** Full-display capture also covers other visible apps. Never use a password, owner or unreadable window. */
-    internal fun textReadable(): Boolean {
+    internal fun textReadable(avoid: String?): Boolean {
         if (instance !== this || !getSystemService(PowerManager::class.java).isInteractive ||
-            getSystemService(KeyguardManager::class.java).isKeyguardLocked || screen(this) != Sight.CLEAN) return false
+            getSystemService(KeyguardManager::class.java).isKeyguardLocked) return false
+        if (avoid != null && front() == avoid) return false
+        if (screen(this) != Sight.CLEAN) return false
         val root = rootInActiveWindow ?: return false
         if (root.window?.type != AccessibilityWindowInfo.TYPE_APPLICATION || !root.isVisibleToUser) return false
-        return textPackageAllowed(root.packageName?.toString().orEmpty(), packageName) && windows.none {
+        val app = root.packageName?.toString().orEmpty()
+        return app != avoid && textPackageAllowed(app, packageName) && windows.none {
             it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.id != root.windowId
         }
+    }
+
+    /** A bound accessibility service can bring back a task after its owner has approved it in another app. */
+    internal fun resumeTask(app: String?, returnToCaller: Boolean = false): Boolean = try {
+        val intent = if (app == null || !returnToCaller && app == launcher()) {
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        } else {
+            packageManager.getLaunchIntentForPackage(app)?.apply {
+                if (returnToCaller) addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+        }
+        // Recheck after intent resolution. Skipping a return must not close the caller's polling session.
+        if (intent == null) false else launchHandoff(handoffScreenReady(), instance === this) {
+            startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    } catch (_: android.content.ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
+        false
     }
 
     /** The app in front, whether a text task may read it or not, also under a prompt of the system: [SYSTEM_UI] for the open notification panel. */
@@ -94,6 +117,20 @@ class SkydiveWindows : AccessibilityService() {
         endAlert = pill
         pill.postDelayed({ if (endAlert === pill) dismissEndAlert() }, durationMs)
     }
+}
+
+internal fun Context.handoffScreenReady(): Boolean {
+    val lock = getSystemService(KeyguardManager::class.java)
+    return handoffScreenReady(getSystemService(PowerManager::class.java).isInteractive, lock.isKeyguardLocked, lock.isDeviceLocked)
+}
+
+internal fun handoffScreenReady(interactive: Boolean, keyguardLocked: Boolean, deviceLocked: Boolean) =
+    interactive && !keyguardLocked && !deviceLocked
+
+internal inline fun launchHandoff(screenReady: Boolean, current: Boolean, launch: () -> Unit): Boolean {
+    if (!current || !screenReady) return false
+    launch()
+    return true
 }
 
 internal const val SYSTEM_UI = "com.android.systemui"

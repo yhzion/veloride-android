@@ -7,6 +7,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal interface TextRun {
+    val avoid: String? get() = null
     fun ready()
     fun progressed(count: Int)
     fun finished(result: TextResult)
@@ -30,6 +31,13 @@ internal class TextWork(private val owner: TextRun) {
     private val permit = MutableStateFlow<Asked.Revision?>(null)
     private var reported = 0
 
+    val avoid = owner.avoid
+    /** Only the current revision can change which app a clarification returns to. */
+    private var lastApp: String? = null
+    @Synchronized fun observed(turn: Asked.Revision, pkg: String) {
+        if (avoid != null && current(turn) && pkg != avoid) lastApp = pkg
+    }
+
     val sharing get() = phase == Phase.SHARING
     fun ready() {
         if (!sharing) return
@@ -37,8 +45,9 @@ internal class TextWork(private val owner: TextRun) {
         owner.ready()
     }
 
-    fun start(run: TextRun, goal: String): Asked? {
+    fun start(run: TextRun, goal: String, home: () -> Boolean = { true }): Asked? {
         if (owner !== run || phase != Phase.READY || !validText(goal)) return null
+        if (avoid != null && !home()) return null
         val request = Asked(goal)
         wish = request
         phase = Phase.RUNNING
@@ -46,15 +55,16 @@ internal class TextWork(private val owner: TextRun) {
         return request
     }
 
-    fun pause(run: TextRun): Boolean {
+    @Synchronized fun pause(run: TextRun): Boolean {
         if (owner !== run || phase != Phase.RUNNING) return false
         permit.value = null
         phase = Phase.PAUSED
         return true
     }
 
-    fun guide(run: TextRun, text: String): Boolean {
+    fun guide(run: TextRun, text: String, resume: (String?) -> Boolean = { true }): Boolean {
         if (owner !== run || phase != Phase.PAUSED || !validText(text)) return false
+        if (avoid != null && !resume(lastApp)) return false
         val request = checkNotNull(wish)
         request.guide(text)
         phase = Phase.RUNNING
@@ -106,7 +116,7 @@ private fun validText(text: String) = text.length in 1..1600 && text.isNotBlank(
     text.codePoints().noneMatch { it in 0xd800..0xdfff || it != 10 && Character.isISOControl(it) }
 
 private val credentials = Regex(
-    """\b(?:otp|mfa|2fa|pass(?:word|code|key)|pin|cvv|cvc|secret|token|api key|private key|(?:one.time|verification|authentication|security|recovery|login|access) (?:code|number))\b|비밀\s*번호|인증\s*(?:번호|코드)|일회용|보안\s*코드|복구\s*코드|인증서|생체\s*인증|지문\s*인식|(?:https?|intent|file|content|data|javascript|vr1):|[A-Za-z0-9_-]{40,}""",
+    """\b(?:otp|mfa|2fa|pass(?:word|code|key)|pin|cvv|cvc|secret|(?:access[_-]?)?token|api key|private key|(?:one.time|verification|authentication|security|recovery|login|access) (?:code|number))\b|비밀\s*번호|인증\s*(?:번호|코드)|일회용|보안\s*코드|복구\s*코드|인증서|생체\s*인증|지문\s*인식|(?:https?|intent|file|content|data|javascript|vr1):|[A-Za-z0-9_-]{40,}""",
     RegexOption.IGNORE_CASE
 )
 private val restricted = Regex(
@@ -128,9 +138,11 @@ internal fun textPackageAllowed(pkg: String, own: String) = pkg.isNotBlank() && 
     pkg != "com.android.systemui" && !pkg.endsWith(".permissioncontroller") && !pkg.endsWith(".packageinstaller") &&
     !pkg.endsWith(".settings")
 
+internal fun sensitiveAnswer(text: String) = credentials.containsMatchIn(text) || possibleCode.containsMatchIn(text)
+
 internal fun textAnswer(text: String): TextResult = when {
     !validText(text) -> TextResult.Uncertain
-    credentials.containsMatchIn(text) || possibleCode.containsMatchIn(text) -> TextResult.Blocked
+    sensitiveAnswer(text) -> TextResult.Blocked
     else -> TextResult.Reply(text)
 }
 
@@ -195,6 +207,7 @@ internal class TextEngine(
     private val nap: () -> Unit = { Thread.sleep(80) },
     /** Where the task stopped, for the phone's log: fixed reasons only, never a word of the screen, the request or an answer. */
     private val note: (String) -> Unit = {},
+    private val avoid: String? = work.avoid,
 ) {
     /** [left]: the task's app was not there to be read. He may only be looking at something else. */
     private class Stop(val result: TextResult, val why: String, val left: Boolean = false) : Exception()
@@ -213,9 +226,18 @@ internal class TextEngine(
         if (!work.current(turn)) throw Stop(TextResult.Uncertain, "superseded")
     }
 
-    /** An input can open another app, and slowly: what comes to the front soon after it is still the task's. Only he goes to the home screen. */
-    private fun followed() = front() != launcher && sentAt?.let { moved() - it in 0..FOLLOW_MS } == true
-    private fun here() = readable() && (place == null || front() == place?.first || followed())
+    /** A window can follow an input slowly. Neither the caller nor Home can be adopted this way. */
+    private fun followed(app: String?) = app != launcher && sentAt?.let { moved() - it in 0..FOLLOW_MS } == true
+    private fun allowedFront(app: String?) = app != null && app != avoid && (place != null || app == launcher)
+
+    private fun here(): Boolean {
+        if (avoid != null && !allowedFront(front())) return false
+        if (!readable()) return false
+        // The live readability check can itself span a window change.
+        val app = front()
+        if (avoid != null && !allowedFront(app)) return false
+        return place == null || app == place?.first || followed(app)
+    }
 
     /** Another app is in front, and no prompt of the system that the task has to end for. */
     private fun elsewhere(): Boolean {
@@ -304,24 +326,28 @@ internal class TextEngine(
         if (next.optBoolean("truncated") || next.optBoolean("incomplete")) throw Stop(TextResult.Blocked, "look truncated or incomplete", left = !here())
         if (next.optBoolean("notificationPanel")) throw Stop(TextResult.Blocked, "notification panel showing", left = !here())
         if ((next.opt("image") as? String).isNullOrBlank()) throw Stop(TextResult.Blocked, "no picture", left = !here())
-        if (!textPackageAllowed(next.opt("package") as? String ?: "", own)) throw Stop(TextResult.Blocked, "app not allowed", left = !here())
+        val pkg = next.opt("package") as? String ?: ""
+        if (pkg == avoid || !textPackageAllowed(pkg, own) || avoid != null && (pkg != front() || place == null && pkg != launcher))
+            throw Stop(TextResult.Blocked, "app not allowed", left = !here())
         if (!frameReadable(next.getString("image"))) throw Stop(TextResult.Blocked, "picture not readable", left = !here())
         if (next.optJSONArray("elements") == null || next.optJSONArray("texts") == null) throw Stop(TextResult.Blocked, "no element list", left = !here())
         if (next.getJSONArray("elements").length() == 0 && next.getJSONArray("texts").length() == 0) throw Stop(TextResult.Blocked, "nothing on screen", left = !here())
         if (credentials.containsMatchIn(describe(next))) throw Stop(TextResult.Blocked, "secret-like text on screen")
         if ((next.opt("look") as? Int ?: 0) <= (view?.optInt("look") ?: 0)) throw Stop(TextResult.Uncertain, "look not newer")
         view = next
-        place = next.getString("package") to next.optString("app")
+        place = pkg to next.optString("app")
+        work.observed(turn, pkg)
         return next
     }
 
     private fun catalog(): JSONObject {
-        val list = send(JSONObject().put("op", "launchers"), ::checkTurn).optJSONObject("launchers")
+        val list = send(JSONObject().put("op", "launchers"), if (avoid == null) ::checkTurn else ::checkScreen).optJSONObject("launchers")
             ?: throw Stop(TextResult.Blocked, "no launcher list")
         val safe = JSONObject()
         for (label in list.keys()) {
             val component = list.optString(label)
-            if ('/' in component && textPackageAllowed(component.substringBefore('/'), own) &&
+            val pkg = component.substringBefore('/')
+            if ('/' in component && pkg != avoid && textPackageAllowed(pkg, own) &&
                 !restricted.containsMatchIn(label) && !credentials.containsMatchIn(label)) safe.put(label, component)
         }
         return safe
@@ -349,6 +375,9 @@ internal class TextEngine(
                 order.optJSONArray("cleared")?.length() != 0) throw Stop(TextResult.Blocked, "input batch shape")
             val input = batch.getJSONObject(0)
             unquote(input, turn)
+            // A launcher icon bypasses the signed package exclusion in the app list. Open by component only.
+            if (avoid != null && seen.optString("package") == launcher && input.optString("do") !in listOf("open", "wait"))
+                throw Stop(TextResult.Blocked, "launcher input")
             if (!permitted(input, seen, turn)) {
                 val press = ownersPress(input, seen)
                 throw Stop(if (press) TextResult.Press else TextResult.Blocked, if (press) "owner presses" else "input not permitted")
@@ -394,12 +423,13 @@ internal class TextEngine(
             val pkg = command.getString("component").substringBefore('/')
             if (result.optString("package") != pkg) throw Stop(TextResult.Uncertain, "opened app not the launched one")
             place = pkg to command.getString("name")
+            work.observed(turn, pkg)
             val current = send(JSONObject().put("op", "look"), ::checkScreen)
             sentAt?.let { note("first look in the opened app after ${now() - it} ms") }
             if (current.optString("package") != pkg) throw Stop(TextResult.Uncertain, "opened app not in front")
             current.put("did", 1)
         } else result
-        if (!readable()) throw Stop(TextResult.Blocked, "screen not readable")
+        if (avoid != null) checkScreen() else if (!readable()) throw Stop(TextResult.Blocked, "screen not readable")
         inspect(after)
         if (append != null) {
             if (!after.has("checked")) throw Stop(TextResult.Uncertain, "input not read back")

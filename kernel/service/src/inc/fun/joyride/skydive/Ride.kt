@@ -69,23 +69,24 @@ object Ride {
     internal fun shareText(consent: Intent, run: TextRun) = share(consent, TextWork(run))
 
     internal fun awaitingText(mine: Int) = mine != 0 && mine == number && text?.sharing == true
+    internal fun handoff(mine: Int) = mine != 0 && mine == number && text?.avoid != null
 
     internal fun startText(run: TextRun, goal: String): Boolean {
         val work = text ?: return false
         val ax = SkydiveWindows.instance ?: return false
         val capture = screen?.takeIf { it.isOpen() } ?: return false
-        val wish = work.start(run, goal) ?: return false
+        val wish = work.start(run, goal) { ax.resumeTask(null) } ?: return false
         // Do not enter carryOut: no trace, public record, speech correction, translated notices or announcement.
         job = scope.launch {
             val server by lazy(LazyThreadSafetyMode.NONE) { ModelServer(ax, null) }
             var waiting: Toast? = null
-            val engine = TextEngine(work, ax.packageName, { screen === capture && capture.isOpen() && ax.textReadable() },
+            val engine = TextEngine(work, ax.packageName, { screen === capture && capture.isOpen() && ax.textReadable(work.avoid) },
                 frameReadable = ::textFrameReadable,
                 send = { order, guard ->
                     synchronized(ax.hands) {
                         ensureActive()
                         guard()
-                        ax.hands.ask(order)
+                        ax.hands.askText(order, work.avoid)
                     }
                 },
                 ask = { messages, think -> ensureActive(); server.ask(messages, think) },
@@ -99,7 +100,7 @@ object Ride {
                 moved = ax.hands::movedAt,
                 now = SystemClock::elapsedRealtime,
                 paused = { app ->
-                    scope.launch {
+                    if (work.avoid == null) scope.launch {
                         // It would be in the picture of the screen that the task goes on with.
                         waiting?.cancel()
                         waiting = app?.takeIf { text === work }?.let {
@@ -139,7 +140,9 @@ object Ride {
     }
 
     internal fun guideText(run: TextRun, text: String): Boolean =
-        screen?.isOpen() == true && this.text?.guide(run, text) == true
+        screen?.isOpen() == true && this.text?.guide(run, text) { app ->
+            SkydiveWindows.instance?.resumeTask(app) == true
+        } == true
 
     internal fun cancelText(run: TextRun) {
         if (text?.cancel(run) != true) return

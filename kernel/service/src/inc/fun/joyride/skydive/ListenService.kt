@@ -97,7 +97,11 @@ class ListenService : Service() {
                     if (voice && !Ride.muted && !listen(mine)) Ride.end(Told.ENDED_MICROPHONE)
                     else Ride.shared(mine, screen)
                     if (mine != Ride.number) screen.close()
-                    else if (Ride.screen !== screen) { screen.close(); stopSelf(startId) }
+                    else if (Ride.screen !== screen) {
+                        screen.close()
+                        if (Ride.handoff(mine)) Ride.shareFailed()
+                        stopSelf(startId)
+                    }
                 } catch (_: RuntimeException) {
                     if (mine == Ride.number) Ride.shareFailed()
                     stopSelf(startId)
@@ -210,14 +214,16 @@ class ListenService : Service() {
     }
 
     private fun note(voice: Boolean): Notification {
-        val channel = if (voice) CHANNEL else TEXT
+        val local = !voice && Ride.handoff(session)
+        val channel = if (voice) CHANNEL else if (local) HANDOFF else TEXT
+        val name = if (voice) atOnce(Told.LISTENING_CHANNEL) else if (local) "Velody tasks" else "Text tasks"
         getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(channel, if (voice) atOnce(Told.LISTENING_CHANNEL) else "Text tasks", NotificationManager.IMPORTANCE_LOW))
+            NotificationChannel(channel, name, NotificationManager.IMPORTANCE_LOW))
         val stop = PendingIntent.getService(this, session, Intent(this, javaClass).setAction(STOP)
             .putExtra(SESSION, session), PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(this, channel).setSmallIcon(R.drawable.notification_cursor)
-            .setContentTitle(if (voice) atOnce(Told.SESSION_ACTIVE) else "Veloride text session active")
-            .setContentText(if (voice) atOnce(Told.LISTENING_STOP) else "Tap to stop this session.")
+        return Notification.Builder(this, channel).setSmallIcon(if (local) R.drawable.notification_task else R.drawable.notification_cursor)
+            .setContentTitle(if (voice) atOnce(Told.SESSION_ACTIVE) else if (local) "Velody가 휴대폰에서 작업 중이에요" else "Veloride text session active")
+            .setContentText(if (voice) atOnce(Told.LISTENING_STOP) else if (local) "탭하면 작업이 중지돼요." else "Tap to stop this session.")
             .setContentIntent(stop).setOngoing(true)
             .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE).build()
     }
@@ -261,6 +267,7 @@ class ListenService : Service() {
         const val UNMUTE = "unmute"
         private const val STOP = "stop"
         private const val CHANNEL = "listening"
+        private const val HANDOFF = "velody tasks"
         private const val NOTE = 1
     }
 }

@@ -11,7 +11,7 @@ import org.json.JSONObject
 import kotlin.math.roundToInt
 
 /** The cursor, ink and messages never intercept user touches. */
-internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: Long) : AutoCloseable {
+internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: Long, val quiet: Boolean) : AutoCloseable {
     private val wm = ax.getSystemService(WindowManager::class.java)!!
     private fun dp(v: Int) = (v * ax.resources.displayMetrics.density).roundToInt()
     private fun layout(w: Int, h: Int, flags: Int) = WindowManager.LayoutParams(w, h, TYPE_ACCESSIBILITY_OVERLAY,
@@ -22,9 +22,9 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     }
     private val topInset = wm.maximumWindowMetrics.windowInsets.getInsetsIgnoringVisibility(
         WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
-    private val banner = SkydiveAnnouncement(ax, announcementMs)
-    private val ink = SkydiveInk(ax)
-    private val pointer = SkydivePointer(ax)
+    private val banner by lazy(LazyThreadSafetyMode.NONE) { SkydiveAnnouncement(ax, announcementMs) }
+    private val ink by lazy(LazyThreadSafetyMode.NONE) { SkydiveInk(ax) }
+    private val pointer by lazy(LazyThreadSafetyMode.NONE) { SkydivePointer(ax) }
     private var checking = false
     private var covered: SharedScreen? = null
     private var notice: CaptureFence.Notice? = null
@@ -73,16 +73,18 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     }.apply {
         clipChildren = false
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        addView(ink, MATCH_PARENT, MATCH_PARENT)
-        addView(pointer, MATCH_PARENT, MATCH_PARENT)
-        addView(banner, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
-            .apply { setMargins(dp(16), topInset + dp(8), dp(16), dp(48)) })
+        if (!quiet) {
+            addView(ink, MATCH_PARENT, MATCH_PARENT)
+            addView(pointer, MATCH_PARENT, MATCH_PARENT)
+            addView(banner, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+                .apply { setMargins(dp(16), topInset + dp(8), dp(16), dp(48)) })
+        }
     }
     /** Joy says "Connecting..." until [ready] or [begin]. */
     private var connecting = true
     init {
         ax.dismissEndAlert()
-        pointer.connecting()
+        if (!quiet) pointer.connecting()
         wm.addView(layer, layout(MATCH_PARENT, MATCH_PARENT, FLAG_NOT_TOUCHABLE or FLAG_KEEP_SCREEN_ON))
     }
 
@@ -103,6 +105,8 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
 
     /** A request begins: the greeting and what was said are gone. Joy stays where it is. Whether a message was up. */
     fun begin(): Boolean {
+        // Only the empty screen-on layer is attached on a handoff.
+        if (quiet) return false
         val said = banner.visibility == View.VISIBLE
         connecting = false
         targetChanged(true)
@@ -111,11 +115,13 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     }
 
     fun announce(value: String): Boolean {
+        if (quiet) return false
         checking(null)
         return banner.show(value).also { if (it) pointer.dismissGreeting() }
     }
 
     fun checking(words: String?) {
+        if (quiet) return
         if (words != null) {
             if (banner.visibility != View.VISIBLE) {
                 checking = banner.show(words, persistent = true)
@@ -133,7 +139,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     }
 
     fun draw(params: JSONObject, width: Int, height: Int): Boolean {
-        if (!layer.isAttachedToWindow) return false
+        if (quiet || !layer.isAttachedToWindow) return false
         if (params.optBoolean("clear")) {
             ink.clear()
             dismissBanner()
@@ -143,12 +149,13 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     }
 
     fun point(x: Float, y: Float, press: Boolean, travelMs: Long = 100) {
-        pointer.point(x, y, press, travelMs)
+        if (!quiet) pointer.point(x, y, press, travelMs)
     }
 
     fun pass() = pointer.pass()
 
     fun targetChanged(available: Boolean) {
+        if (quiet) return
         ink.clear()
         pointer.targetChanged(available)
         dismissBanner()

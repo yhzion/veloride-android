@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.0
+
+- When Velody asks for help on this phone, you can approve the request and its answer together, then allow Android to share the screen. There is no invitation to copy. You still press buttons such as Save and Send yourself.
+
 ## 0.10.12
 
 - When a screen that Joy is not allowed to read is in front, such as a permission question, Joy now asks you to handle it yourself. Before, Joy only said that the screen could not be read.
