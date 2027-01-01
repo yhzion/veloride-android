@@ -445,6 +445,33 @@ class TextRunTest {
         assertEquals(listOf("ready", 1, 2, TextResult.Verified), phone.owner.events)
     }
 
+    @Test fun quotesTheModelPutsAroundTextAreNotTyped() {
+        val phone = Phone("Write Café 1 in my private draft").apply {
+            role = "input"
+            label = "Title"
+            plan = "type \"Title\" \"Café 1\""
+            onInput = { step ->
+                facts = step.getString("text")
+                plan = "done"
+            }
+        }
+        assertSame(TextResult.Verified, phone.execute())
+        assertEquals(listOf("Café 1"), phone.actions)
+    }
+
+    @Test fun enterIsNeverSentAndTheTaskGoesOnWithoutIt() {
+        val phone = Phone("Write Café 1 in my private draft").apply {
+            plan = "enter"
+            onPlan = { if (plans.size > 1) plan = "done" }
+        }
+        assertSame(TextResult.Verified, phone.execute())
+        assertTrue(phone.actions.isEmpty())
+        assertTrue(phone.plans[1].contains("enter is not available"))
+        val stubborn = Phone().apply { plan = "enter" }
+        assertSame(TextResult.Uncertain, stubborn.execute())
+        assertTrue(stubborn.actions.isEmpty())
+    }
+
     @Test fun queuedInputMustStillOwnThisExactRevisionInsideHandsLock() {
         for (loss in listOf("pause", "guide", "cancel", "close", "unreadable")) {
             var queued = false
@@ -480,10 +507,24 @@ class TextRunTest {
         assertEquals(listOf("ready"), phone.owner.events)
     }
 
+    @Test fun aButtonThatOnlyNamesSavedThingsIsStillTapped() {
+        for (name in listOf("저장한 장소", "저장공간", "Saved places", "Save the date: Kim wedding", "Save 20% on shoes")) {
+            val phone = Phone("Find details").apply {
+                label = name
+                plan = "tap \"$name\""
+                onInput = { plan = "done" }
+            }
+            phone.execute()
+            assertEquals(name, listOf("tap"), phone.actions)
+        }
+    }
+
     @Test fun ownerControlsAndSecurityAreNotUnlockedByGuidanceOrModel() {
         // What he can press himself is told apart; what gives access is never suggested to him.
         val his = listOf("Approve" to false, "Send" to true, "Delete" to true, "OK" to true, "Permissions" to false, "Sign in" to false,
-            "확인" to true, "완료" to true, "보내기" to true, "승인" to false, "동의" to false, "권한 허용" to false)
+            "확인" to true, "완료" to true, "보내기" to true, "승인" to false, "동의" to false, "권한 허용" to false,
+            "저장" to true, "알람 저장" to true, "저장하고 닫기" to true, "Save" to true, "Save changes" to true,
+            "저장 버튼" to true, "저장/닫기" to true, "Save, button" to true, "Save&close" to true, "S\u00adave" to true, "Event · Save" to true)
         for ((name, press) in his) {
             val phone = Phone("Find details").apply {
                 assertTrue(work.pause(owner))
@@ -505,7 +546,7 @@ class TextRunTest {
             assertSame("$words $asText", TextResult.Blocked, phone.execute())
             assertTrue(phone.actions.isEmpty())
         }
-        for (command in listOf("tap 40,500 \"Details\"", "tap \"Details\" \"Details\"", "notifications", "enter", "open Owner")) {
+        for (command in listOf("tap 40,500 \"Details\"", "tap \"Details\" \"Details\"", "notifications", "open Owner")) {
             val phone = Phone().apply { plan = command }
             assertSame(command, TextResult.Blocked, phone.execute())
             assertTrue(command, phone.actions.isEmpty())

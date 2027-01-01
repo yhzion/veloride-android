@@ -74,13 +74,14 @@ class TaskRecordsTest {
         return engine.execute(asked, asked.revision)
     }
 
-    @Test fun onePrivateRecordIsCreatedThenEditedInPlaceAndVerifiedFromItsVisibleState() {
-        assertSame(TextResult.Verified, apply("두 시 연습 일정을 비공개로 등록해 줘", "비공개 연습 두 시", "비공개", "저장"))
-        assertEquals(listOf("비공개 연습 두 시"), rows)
+    @Test fun onePrivateRecordIsFilledInThenEditedInPlaceOnceTheOwnerHasSavedIt() {
+        assertSame(TextResult.Press, apply("두 시 연습 일정을 비공개로 등록해 줘", "비공개 연습 두 시", "비공개", "저장"))
+        assertTrue(rows.isEmpty())
+        rows += "비공개 연습 두 시" // The owner presses Save.
         assertSame(TextResult.Verified, apply("기존 연습 일정을 세 시로 변경하고 비공개를 유지해 줘", "비공개 연습 세 시", "세 시로 변경"))
         assertEquals(listOf("비공개 연습 세 시"), rows)
         assertEquals(1, modifications)
-        assertEquals(listOf("비공개", "저장", "세 시로 변경"), delivered)
+        assertEquals(listOf("비공개", "세 시로 변경"), delivered)
     }
 
     @Test fun aVisibleRecordWithTheWrongPrivacyDoesNotProveCompletion() {

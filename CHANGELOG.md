@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.9
+
+- A task from another app no longer presses a Save button. It fills in the form and asks you to press Save. Apps that save while you type still do so.
+- Filling in a time or number from another app no longer stops when the model puts quotation marks around it.
+- A task from another app goes on instead of stopping when the model tries to press Enter. Enter is still never sent.
+
 ## 0.10.8
 
 - A question from another app could end without a result when Joy read a suggestion card, such as the sleep mode card among your alarms, as the first item. When the check now refuses such an answer, Joy writes it once more from a second reading of the screen, and the check runs again.
