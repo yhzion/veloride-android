@@ -165,6 +165,8 @@ final class Hands implements AutoCloseable {
     private String avoid;
     /** Input of the step under way has gone to the phone. */
     private boolean delivered;
+    /** When the first input of this order went to the phone; 0 before. */
+    private volatile long inputAt;
     /** What came of an interrupted order is being looked at: once, without waiting, and the hold does not end that. */
     private boolean observing;
     private static final String INTERRUPTED = "interrupted after input was sent";
@@ -472,6 +474,7 @@ final class Hands implements AutoCloseable {
     private void deliver() throws Held {
         grant();
         delivered = true;
+        if (inputAt == 0) inputAt = SystemClock.elapsedRealtime();
     }
 
     /** For what is only shown: dropped if the order was overtaken before the main thread came to it. */
@@ -590,6 +593,7 @@ final class Hands implements AutoCloseable {
     private JSONObject carryOut(JSONObject in, DispatchGate.Ticket ticket) {
         order = ticket;
         delivered = false;
+        inputAt = 0;
         observing = false;
         ms = new JSONObject();
         long start = SystemClock.elapsedRealtime();
@@ -658,6 +662,7 @@ final class Hands implements AutoCloseable {
                 out = new JSONObject().put("error", e.toString());
             }
             ms.put("device_total", SystemClock.elapsedRealtime() - start);
+            if (inputAt != 0) ms.put("since_input", SystemClock.elapsedRealtime() - inputAt);
             return out.put("ms", ms);
         } catch (JSONException e) {
             throw new IllegalStateException(e);

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.1
+
+- Nothing changes in how Joy works. For finding out where the time goes, Android's log now has one line per spoken request. It tells how long each part took, from the end of the sentence to the checked result. It holds durations only, none of your words, no app names and nothing from the screen. The README explains how to read it.
+
 ## 0.11.0
 
 - When Velody asks for help on this phone, you can approve the request and its answer together, then allow Android to share the screen. There is no invitation to copy. You still press buttons such as Save and Send yourself.

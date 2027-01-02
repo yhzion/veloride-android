@@ -827,12 +827,14 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
     /** No inference from a silent end, generic message or model failure. Only the evidence sites may set success. */
     private fun verified(): String? {
         dropIfInterrupted()
+        revision.pace?.reached(Stage.CONFIRMED)
         if (textOnly) evidence = TextResult.Verified
         return null
     }
 
     private fun answerWith(text: String): String {
         dropIfInterrupted()
+        revision.pace?.reached(Stage.CONFIRMED)
         if (textOnly) {
             evidence = textAnswer(text)
             if (evidence !is TextResult.Reply) note("answer refused by the text filter")
@@ -911,6 +913,7 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
         val component = label?.let { catalog.optString(it) }.orEmpty()
         record?.add("selection", "name" to name, "label" to label, "component" to component, "ms" to ms(began))
         if (label == null || component.isEmpty()) return told(Told.APP_UNDECIDED, name)
+        revision.pace?.reached(Stage.APP)
         if (words() !== revision) {
             // A steered run takes the new wording on itself: returning would end it with nothing done.
             if (steering != null) throw VoiceInterrupted()
@@ -918,6 +921,7 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
         }
         val opening = System.nanoTime()
         val opened = hands(op("launch").put("name", label).put("component", component))
+        opened.inputAgo()?.let { revision.pace?.acted(it, open = false) }
         val error = opened.optString("error")
         val confirmed = error.isEmpty() && opened.optString("package") == component.substringBefore('/')
         // Opening again only brings the app forward, so what he spoke over is tried once more unless it is confirmed.
@@ -929,7 +933,10 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
             val now = hands(op("look"))
             return if (words() === revision && steadyText(opened, now)) verified() else unconfirmed("opened app changed after the check")
         }
-        if (confirmed) return null
+        if (confirmed) {
+            revision.pace?.reached(Stage.CONFIRMED)
+            return null
+        }
         // The launch was sent: noise while this is worded is no reason to send it again. New wording is.
         return steadily({ if (words() !== revision) throw VoiceInterrupted() }) {
             if ("locked" in error || "system prompt" in error || "kept from this assistant" in error) blocked(error) else told(Told.APP_UNCONFIRMED, label)
@@ -986,6 +993,7 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
                         RequestRoute.App(name)
                     }
                 }
+                revision.pace?.routed(route)
                 record?.add("route", "route" to route.toString(), "ms" to ms(routing))
                 if (words() !== revision) {
                     if (steering == null) return null
@@ -1005,6 +1013,7 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
         }
         var progress = revision.progress()
         var goal = if (textOnly) progress.wish else steadily(settle) { goal(progress.wish) }
+        revision.pace?.reached(Stage.GOAL)
         var speech = revision.rawSpeech.takeIf { !textOnly && route == RequestRoute.Task }
         val cleared = mutableSetOf<String>()
         val kept = mutableSetOf<String>()
@@ -1020,6 +1029,7 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
         var acted = false
         var panelPending = route == RequestRoute.MediaPanel
         var view = steadily(settle) { hands(op("start").put("look", true)) }
+        revision.pace?.reached(Stage.LOOKED)
         val apps by lazy(LazyThreadSafetyMode.NONE) { hands(op("apps")).words("apps") }
 
         /** A precondition or a delivery alone never establishes the whole outcome. */
@@ -1131,6 +1141,7 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
                 if (textOnly) return unconfirmed("request changed")
                 until = System.nanoTime() + LIMIT_MS * 1_000_000
                 val revised = requestRoute(wish) { ask(it, false) }
+                turn.pace?.routed(revised)
                 if (current() !== turn) return@repeat
                 val repeated = lastPress?.takeUnless { revised is RequestRoute.App }
                 val scope = if (repeated != null) scope(repeated, turn) else PressScope.KEEP
@@ -1138,7 +1149,8 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
                 // All that he can interrupt comes before the change is taken on, so that it is taken on only once.
                 val done = done()
                 val updated = turn.progress()
-                val aim = if (revised is RequestRoute.App || repeated?.revisable(scope) == false) goal else goal(updated.wish, done)
+                val aim = if (revised is RequestRoute.App || repeated?.revisable(scope) == false) goal
+                    else goal(updated.wish, done).also { turn.pace?.reached(Stage.GOAL) }
                 if (current() !== turn) return@repeat
                 panelPending = revised == RequestRoute.MediaPanel
                 rejectedCompletion = false
@@ -1201,7 +1213,7 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
             val answer = if (panelPending && !view.optBoolean("notificationPanel")) "notifications" else {
                 val messages = conversation(apps, view, earlier() + steps, plan, view.getString("image"), literal = textOnly)
                 if (current() !== turn) return@repeat
-                ask(messages, thinking)
+                ask(messages, thinking).also { turn.pace?.reached(Stage.PLANNED) }
             }
             panelPending = false
             record?.add("step", "app" to view.getString("app"), "screen" to describe(view).take(1500), "asked" to wish, "thinking" to thinking,
@@ -1475,6 +1487,10 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
             }
             val start = System.nanoTime()
             val after = hands(op("act").put("look", view.getInt("look")).put("steps", JSONArray(reply.steps.map { it.order })).put("cleared", JSONArray(cleared)))
+            after.inputAgo()?.let { ago ->
+                // A step that failed after its input left is not among those that were done.
+                turn.pace?.acted(ago, open = reply.steps.take(maxOf(1, after.optInt("did"))).any { it.order.getString("do") == "open" })
+            }
             // He spoke meanwhile. What reached the phone is kept all the same, and nothing else is made of this answer.
             val cut = after.optBoolean("held") || interrupted
             if (cut && after.optInt("did") == 0) {
@@ -1787,6 +1803,9 @@ Reply with exactly one word: ANSWER or UNKNOWN. Do not add a colon, punctuation,
     private fun reason(answer: JSONObject) = (answer.optString("error").ifEmpty { answer.optString("refused") }).substringBefore(':').let { if (it.isEmpty()) "" else ", $it" }
 
     private fun ms(since: Long) = (System.nanoTime() - since) / 1_000_000
+
+    /** How many milliseconds ago the first input of this order left for the phone; null if none did. */
+    private fun JSONObject.inputAgo(): Long? = optJSONObject("ms")?.takeIf { it.has("since_input") }?.getLong("since_input")
 
     private companion object {
         const val MAX_STEPS = 40

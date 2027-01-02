@@ -106,6 +106,15 @@ adb shell "am broadcast -n $V --es record read --ei skip 100000"   # those befor
 adb shell "am broadcast -n $V --es record clear"                   # deletes it
 ```
 
+To see where the time went, read the log. Each sentence that became a request leaves one line, without any words of it:
+
+```sh
+adb logcat -s Ride:I | grep "pace "
+# pace speech open+screen: ended 520, recognized 810, sorted 1100, routed 1390, …, acted 2020, confirmed 4300, done 4320 ms
+```
+
+The numbers are milliseconds since the last sound of the sentence, or since the request came in for `text`. `ended` is when the microphone took the sentence for finished, `acted` when the first input left for the phone, and `confirmed` when the result was checked. The kind is `open`, `media`, `screen`, or `open+screen` for opening an app and going on in it. The last word is `done`, `told` with a message, `changed` by a correction, which has a line of its own, or `stopped`.
+
 ### Recordings for replay
 
 Off until you turn it on under **••• → Recordings for replay**. It keeps each request as it went out: what was sent to the model, the speech service and the decision bridge, with the pictures and sounds in it, their answers, and what Joy did. So a request can be sent again, to compare models or settings. It also keeps a video of the shared screen while a request is carried out, for people to look at; no model gets it. Recordings stay on the phone for 7 days, at most 2 GB, outside Android’s backup.

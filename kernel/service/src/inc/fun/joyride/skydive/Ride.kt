@@ -157,11 +157,14 @@ object Ride {
     fun start(request: String): Boolean {
         val ax = SkydiveWindows.instance ?: return false
         if (!voice || connecting || screen == null || job?.isActive == true || request.isBlank()) return false
-        val wish = Asked(request.trim()).also { asked = it }
+        val wish = Asked(request.trim(), pace = pace("text")).also { asked = it }
         wish.trace = Recordings.of(ax).open()
         job = begin(ax, wish)
         return true
     }
+
+    /** Durations and kinds only: requests, screens and answers stay out of the log. */
+    private fun pace(source: String) = Pace(source) { Log.i(TAG, it) }
 
     /** Carries out [wish] in a job that lets go of its trace when it is over. What was carried out before is stopped. */
     private fun begin(ax: SkydiveWindows, wish: Asked): Job {
@@ -289,7 +292,7 @@ object Ride {
             recognize = { sound, preview, calls, trace -> recognize(ax, sound, preview, calls, trace) },
             classify = { text, context, calls, trace -> classify(ax, text, context, calls, trace) },
             beginTrace = { Recordings.of(ax).open() },
-            commit = { text, meaning, context, calls, trace -> commit(ax, mine, text, meaning, context, calls, trace) },
+            commit = { text, meaning, context, calls, trace, pace -> commit(ax, mine, text, meaning, context, calls, trace, pace) },
             failed = { failure -> failed(ax, mine, failure) },
             timing = { Log.i(TAG, it) },
             previewClassify = { text, context, calls -> classify(ax, text, context, calls, null, preview = true) })
@@ -382,7 +385,7 @@ object Ride {
      * goes on meanwhile, whatever else he is saying.
      */
     private suspend fun commit(ax: SkydiveWindows, mine: Int, text: String, meaning: Heard, context: SpeechContext,
-                               calls: VoiceCall, trace: Replay.Trace?) {
+                               calls: VoiceCall, trace: Replay.Trace?, pace: Pace) {
         currentCoroutineContext().ensureActive()
         if (calls.cancelled || mine != number || context.session != mine) return
         val about = context.request
@@ -426,13 +429,14 @@ object Ride {
                     misunderstood(ax, trace, text) { say(Sentence(Told.MISHEARD)) }
                     return
                 }
-                about.change(text, whole.orEmpty())
+                pace.reached(Stage.JOINED)
+                about.change(text, whole.orEmpty(), pace)
                 Record(ax.noBackupFilesDir).add("changed", "to" to about.words)
                 return
             }
             val turn = about.revision
             val wish = try {
-                withContext(Dispatchers.IO) { ModelServer(ax, trace, calls).let { server -> followUp(text, about) { server.ask(it, false) } } }
+                withContext(Dispatchers.IO) { ModelServer(ax, trace, calls).let { server -> followUp(text, about, pace) { server.ask(it, false) } } }
             } catch (e: ServerFailure) {
                 currentCoroutineContext().ensureActive()
                 if (!stale() && turn === about.revision) announce(ax, trace, text) { say(e) }
@@ -445,6 +449,7 @@ object Ride {
                 if (floor.open <= 1) ax.hands.pass()
                 return
             }
+            pace.reached(Stage.JOINED)
             // Only the last message about the finished request may still be on its way.
             job?.cancel()
             asked = wish
@@ -463,7 +468,7 @@ object Ride {
         // A request that was stopped is over: nothing said later is about it.
         asked = null
         if (decision == Heard.NEW) {
-            val wish = Asked(text, rawSpeech = text).also { asked = it }
+            val wish = Asked(text, rawSpeech = text, pace = pace).also { asked = it }
             wish.trace = trace?.also { it.hold() }
             job = begin(ax, wish)
         }
@@ -507,6 +512,8 @@ object Ride {
         try {
             whileFilmed(wish.trace, screen) { respond(ax, wish, floor, work, feedback) }
         } finally {
+            // Nothing once it has come to its end.
+            wish.revision.pace?.over("stopped")
             feedback.cancel()
             if (notice === feedback) notice = null
         }
@@ -621,6 +628,7 @@ object Ride {
                 if (finished.restate && asked === wish) asked = null
                 doneAt = SystemClock.elapsedRealtime()
                 outcome = if (said == null) "done" else "said: $said"
+                latest.pace?.over(if (said == null) "done" else "told")
                 trace?.outcome(outcome)
                 Log.i(TAG, "finished ${if (said == null) "silently" else "with a message"} in ${SystemClock.elapsedRealtime() - began} ms")
                 return

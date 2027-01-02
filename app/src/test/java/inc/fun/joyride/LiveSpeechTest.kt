@@ -45,6 +45,10 @@ class LiveSpeechTest {
         val log = mutableListOf<String>()
         val previewSortings = mutableListOf<Sorting>()
         var held = 0
+        /** Milliseconds, moved on by the test alone. */
+        var now = 0L
+        val paces = mutableListOf<Pace>()
+        val told = mutableListOf<String>()
         var releases = 0
 
         private val previewer: suspend (String, SpeechContext, VoiceCall) -> Heard = { words, context, calls ->
@@ -72,7 +76,8 @@ class LiveSpeechTest {
             },
             { words, context, calls, trace -> answered(Sorting(words, context, calls, trace).also { sortings += it }.meaning) },
             { replay?.open() },
-            { words, meaning, context, _, _ ->
+            { words, meaning, context, _, _, pace ->
+                paces += pace
                 gates[words]?.await()
                 currentCoroutineContext().ensureActive()
                 commits += Done(words, meaning, context)
@@ -85,7 +90,9 @@ class LiveSpeechTest {
                 log += "failed"
                 onFailure()
             },
+            timing = { told += it },
             previewClassify = previewer.takeIf { previewed },
+            clock = { now * 1_000_000 },
         )
 
         fun onset(id: Long) = speech.accept(Speech.Onset(id))
@@ -148,7 +155,7 @@ class LiveSpeechTest {
                     ""
                 }
             },
-            { _, _, _, _ -> Heard.NONE }, { null }, { _, _, _, _, _ -> }, {},
+            { _, _, _, _ -> Heard.NONE }, { null }, { _, _, _, _, _, _ -> }, {},
         )
         try {
             runBlocking(serial) {
@@ -647,5 +654,34 @@ class LiveSpeechTest {
         rig.end(7, truncated = true)
         assertEquals(7, opened)
         assertEquals(7, closed)
+    }
+
+    @Test fun theTimeIsCountedFromTheLastSoundOfTheSentence() {
+        val rig = Rig()
+        rig.now = 10_000
+        rig.say(1)
+        rig.now += 300
+        rig.recognitions.last().words.complete("white ones")
+        rig.now += 200
+        rig.sortings.last().meaning.complete(Heard.MORE)
+        rig.now += 50
+        rig.paces.single().over("done")
+        // The silence that ended it is 13 frames of 40 ms.
+        assertEquals("pace speech unrouted: ended 520, recognized 820, sorted 1020, done 1070 ms", rig.told.last())
+    }
+
+    @Test fun waitingForAnEarlierSentenceCountsAsSorting() {
+        val rig = Rig()
+        rig.say(1)
+        rig.say(2)
+        rig.now += 100
+        rig.understood("black ones", Heard.MORE)
+        assertTrue(rig.paces.isEmpty())
+        rig.now += 900
+        rig.recognitions.first().words.complete("white ones")
+        rig.sortings.last().meaning.complete(Heard.MORE)
+        rig.paces.last().over("done")
+        assertEquals(2, rig.paces.size)
+        assertEquals("pace speech unrouted: ended 520, recognized 620, sorted 1520, done 1520 ms", rig.told.last())
     }
 }
