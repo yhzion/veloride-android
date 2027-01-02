@@ -920,8 +920,9 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
             return null
         }
         val opening = System.nanoTime()
-        val opened = hands(op("launch").put("name", label).put("component", component))
-        opened.inputAgo()?.let { revision.pace?.acted(it, open = false) }
+        val opened = revision.pace.ordering {
+            hands(op("launch").put("name", label).put("component", component)).also { it.inputAgo()?.let { ago -> revision.pace?.acted(ago, open = false) } }
+        }
         val error = opened.optString("error")
         val confirmed = error.isEmpty() && opened.optString("package") == component.substringBefore('/')
         // Opening again only brings the app forward, so what he spoke over is tried once more unless it is confirmed.
@@ -1486,10 +1487,12 @@ internal class Agent(hands: (JSONObject) -> JSONObject, ask: (JSONArray, Boolean
                 if (current() !== turn) return@repeat
             }
             val start = System.nanoTime()
-            val after = hands(op("act").put("look", view.getInt("look")).put("steps", JSONArray(reply.steps.map { it.order })).put("cleared", JSONArray(cleared)))
-            after.inputAgo()?.let { ago ->
-                // A step that failed after its input left is not among those that were done.
-                turn.pace?.acted(ago, open = reply.steps.take(maxOf(1, after.optInt("did"))).any { it.order.getString("do") == "open" })
+            val after = turn.pace.ordering {
+                hands(op("act").put("look", view.getInt("look")).put("steps", JSONArray(reply.steps.map { it.order })).put("cleared", JSONArray(cleared))).also {
+                    // A step that failed after its input left is not among those that were done.
+                    val sent = reply.steps.take(maxOf(1, it.optInt("did")))
+                    it.inputAgo()?.let { ago -> turn.pace?.acted(ago, open = sent.any { step -> step.order.getString("do") == "open" }) }
+                }
             }
             // He spoke meanwhile. What reached the phone is kept all the same, and nothing else is made of this answer.
             val cut = after.optBoolean("held") || interrupted

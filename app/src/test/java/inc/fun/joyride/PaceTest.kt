@@ -124,6 +124,58 @@ class PaceTest {
         assertTrue(lines.single(), Regex("pace speech screen: routed 200, goal \\d+, looked \\d+, stopped \\d+ ms").matches(lines.single()))
     }
 
+    @Test fun aCorrectionWhileAnInputIsLookedAtDoesNotHideThatInput() {
+        val wish = Asked("알파 켜 줘", pace = pace())
+        val phone = Phone()
+        var corrected = false
+        val agent = Agent({ order ->
+            phone.hands(order).also {
+                if (order.getString("op") == "act" && !corrected) {
+                    corrected = true
+                    // The input left 100 ms ago, and the order has not returned yet.
+                    wish.change("알파 켜라고", "알파 켜 줘", pace())
+                    assertTrue(lines.isEmpty())
+                    now += 40
+                    it.getJSONObject("ms").put("since_input", 140)
+                }
+            }
+        }, model("TASK", "tap \"알파\"", "done"))
+        // What he is told does not matter here: whether the press still counts is the model's to say.
+        agent.run(wish)
+        assertEquals(1, lines.size)
+        assertEquals(at("planned") + 5, at("acted"))
+        assertEquals(at("acted") + 100, at("changed"))
+    }
+
+    @Test fun anInputAfterTheEndIsNotCounted() {
+        val pace = pace()
+        pace.ordering {
+            now = 100
+            pace.over("stopped")
+            now = 300
+            pace.acted(ago = 50, open = true)
+        }
+        assertEquals("pace speech unrouted: stopped 100 ms", lines.single())
+    }
+
+    @Test fun anOrderAfterTheEndWritesNoSecondLine() {
+        val pace = pace()
+        pace.over("changed")
+        pace.ordering { pace.acted(ago = 0, open = true) }
+        assertEquals("pace speech unrouted: changed 0 ms", lines.single())
+    }
+
+    @Test fun anOrderThatFailsStillLetsTheLineGo() {
+        val pace = pace()
+        assertThrows(IllegalStateException::class.java) {
+            pace.ordering {
+                pace.over("stopped")
+                error("the phone is gone")
+            }
+        }
+        assertEquals("pace speech unrouted: stopped 0 ms", lines.single())
+    }
+
     @Test fun whatIsDoneOverAfterNoiseKeepsItsFirstTime() {
         val pace = pace()
         now = 100

@@ -1860,9 +1860,10 @@ final class Hands implements AutoCloseable {
                 default -> throw new Refused("unknown wheel direction");
             };
         }
+        if (!e.node.getActionList().contains(action)) throw new Refused("control did not accept the change");
         deliver();
         dispatched();
-        if (!e.node.getActionList().contains(action) || !e.node.performAction(action.getId(), args)) throw new Refused("control did not accept the change");
+        if (!e.node.performAction(action.getId(), args)) throw new Refused("control did not accept the change");
         if (e.role.equals("wheel")) {
             // A picker may animate before publishing the selected value. Observe, never turn again to find out.
             long until = SystemClock.elapsedRealtime() + 1000;
