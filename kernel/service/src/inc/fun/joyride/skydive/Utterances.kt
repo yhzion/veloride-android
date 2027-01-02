@@ -175,6 +175,8 @@ internal class Utterances {
         private const val BEGIN = 3
         private const val FEWEST = 4
         private const val END = 13
+        /** The silence after which an utterance is over. */
+        const val SILENCE_MS = END * FRAME * 1000L / RATE
         private const val LONGEST = 500
         private const val FIRST = 14
         private const val EVERY = 15

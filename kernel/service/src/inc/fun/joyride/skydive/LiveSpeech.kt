@@ -37,12 +37,13 @@ internal class LiveSpeech(
     private val recognize: suspend (ShortArray, Boolean, VoiceCall, Replay.Trace?) -> String,
     private val classify: suspend (String, SpeechContext, VoiceCall, Replay.Trace?) -> Heard,
     private val beginTrace: () -> Replay.Trace?,
-    private val commit: suspend (String, Heard, SpeechContext, VoiceCall, Replay.Trace?) -> Unit,
+    private val commit: suspend (String, Heard, SpeechContext, VoiceCall, Replay.Trace?, Pace) -> Unit,
     /** With null, the work is to be stopped and he is to say it again. */
     private val failed: (Throwable?) -> Unit,
     private val timing: (String) -> Unit = {},
     /** Sorts unfinished words in place of [classify]. When it fails there is no guess, and [classify] is not tried. */
     private val previewClassify: (suspend (String, SpeechContext, VoiceCall) -> Heard)? = null,
+    private val clock: () -> Long = System::nanoTime,
 ) {
     private class Guess(val words: String, val context: SpeechContext, val meaning: Heard)
 
@@ -238,10 +239,14 @@ internal class LiveSpeech(
 
     private suspend fun understand(utterance: Utterance, sound: ShortArray) {
         val began = System.nanoTime()
+        // It was over when the silence began that ended it.
+        val pace = Pace("speech", Utterances.SILENCE_MS, clock, timing)
+        pace.reached(Stage.ENDED)
         try {
             val words = recognize(sound, false, utterance.calls, utterance.trace)
             ensureWanted(utterance)
             timing("speech ${utterance.id} recognized ${since(began)} ms")
+            pace.reached(Stage.RECOGNIZED)
             if (words.isBlank()) return
             var context = state()
             if (context.session != utterance.session) return
@@ -270,10 +275,11 @@ internal class LiveSpeech(
                 meaning = meant(utterance, words, context)
             }
             timing("speech ${utterance.id} intent ${since(began)} ms" + if (guessed != null && again == 0) ", guessed" else "")
+            pace.reached(Stage.SORTED)
             if (meaning.cancels()) supersede(utterance)
             ensureWanted(utterance)
             currentCoroutineContext().ensureActive()
-            commit(words, meaning, context, utterance.calls, utterance.trace)
+            commit(words, meaning, context, utterance.calls, utterance.trace, pace)
             timing("speech ${utterance.id} acted ${since(began)} ms")
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()

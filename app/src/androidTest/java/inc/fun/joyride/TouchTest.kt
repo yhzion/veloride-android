@@ -171,7 +171,11 @@ class TouchTest {
     @Test fun aPressReachesWhateverListensForIt() {
         var view = looked("buttons", "Plain")
         for (name in listOf("Plain", "Touch only", "Tap in a frame", "Accepts and ignores", "Row", "Inside")) {
-            assertEquals("", press(view, name).optString("refused"))
+            val pressed = press(view, name)
+            assertEquals("", pressed.optString("refused"))
+            // The input left after the order came and before the screen was looked at again.
+            val ms = pressed.getJSONObject("ms")
+            assertTrue("$ms", ms.getLong("since_input") in ms.getLong("settle")..ms.getLong("device_total"))
             view = ask("look")
         }
         assertEquals("frame=1, inside=1, lies=1, plain=1, row=1, touch=1", hits())
@@ -1201,6 +1205,7 @@ class TouchTest {
         val never = perform(view, "wait appear \"다운로드 완료\"")
         assertTrue("timed out" in never.getString("error"))
         assertTrue(never.getJSONObject("ms").getLong("device_total") in 5000L..6000L)
+        assertFalse(never.getJSONObject("ms").has("since_input"))
         val current = ask("look")
         val stop = Thread { SystemClock.sleep(250); SkydiveWindows.instance!!.hands.halt() }.apply { start() }
         val cancelled = try { perform(current, "wait gone \"불러오는 중\"") } finally { stop.join() }

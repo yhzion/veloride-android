@@ -93,7 +93,7 @@ class SpeechOverlapTest {
             },
             classify = { text, _, _, _ -> classified += text; meanings[text] ?: Heard.NONE },
             beginTrace = { traces++; replay?.open() },
-            commit = { text, meaning, _, _, _ ->
+            commit = { text, meaning, _, _, _, _ ->
                 changing[text]?.let { gate ->
                     changeStarted.trySend(text)
                     withContext(NonCancellable) { gate.await() }

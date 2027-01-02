@@ -192,8 +192,8 @@ internal fun joined(text: String, before: Asked, ask: (JSONArray) -> String) =
     answer(JOINED, WERE_JOINED.map { "$it" to it.whole }, "${Following(before.words, before.reply, text)}", ask).ifEmpty { text }
 
 /** A completed request supplies wording for literal edits, never a press count or delivery state. */
-internal fun followUp(text: String, before: Asked, ask: (JSONArray) -> String): Asked? = try {
-    Asked(joined(text, before, ask), text, before.revision.originals + text)
+internal fun followUp(text: String, before: Asked, pace: Pace? = null, ask: (JSONArray) -> String): Asked? = try {
+    Asked(joined(text, before, ask), text, before.revision.originals + text, pace)
 } catch (_: UnfinishedReply) {
     null
 }
@@ -311,13 +311,16 @@ internal class Listening {
 }
 
 /** A request and what has become of it by what its owner said since. */
-internal class Asked(val first: String, rawSpeech: String? = null, originals: List<String> = listOf(rawSpeech ?: first)) {
-    /** Publish the interpretation and its source together, even if two turns have the same interpretation. */
-    class Revision(val words: String, val said: List<String>, val rawSpeech: String?, originals: List<String>) {
+internal class Asked(val first: String, rawSpeech: String? = null, originals: List<String> = listOf(rawSpeech ?: first), pace: Pace? = null) {
+    /**
+     * Publish the interpretation and its source together, even if two turns have the same interpretation.
+     * [pace] is that of the latest sentence.
+     */
+    class Revision(val words: String, val said: List<String>, val rawSpeech: String?, originals: List<String>, val pace: Pace? = null) {
         // Only the recent original turns inform literal edits. Press corrections need the full active history.
         val originals = originals.takeLast(8)
     }
-    @Volatile var revision = Revision(first, listOf(first), rawSpeech, originals)
+    @Volatile var revision = Revision(first, listOf(first), rawSpeech, originals, pace)
         private set
     val words get() = revision.words
     val said get() = revision.said
@@ -331,10 +334,11 @@ internal class Asked(val first: String, rawSpeech: String? = null, originals: Li
         private set
 
     /** It means [whole] now. When nobody could tell what that is, his own words are put behind the request. */
-    fun change(text: String, whole: String = "") {
+    fun change(text: String, whole: String = "", pace: Pace? = null) {
         val prior = revision
         revision = Revision(whole.ifBlank { "${prior.words}\nWhile you were at it he added: $text" },
-            prior.said + text, text, prior.originals + text)
+            prior.said + text, text, prior.originals + text, pace)
+        prior.pace?.over("changed")
     }
 
     /** Text approved on this phone, not a transcript or permission to answer a prompt. */
